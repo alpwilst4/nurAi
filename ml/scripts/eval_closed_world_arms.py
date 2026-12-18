@@ -221,7 +221,7 @@ def call_openai_compatible_chat(
     system_prompt: str,
     user_prompt: str,
     api_key: str | None = None,
-    max_tokens: int = 320,
+    max_tokens: int = 384,
     temperature: float = 0.0,
     timeout_s: float = 60.0,
     use_json_mode: bool = True,
@@ -262,7 +262,7 @@ def run_arm_inference(
     base_url: str | None = None,
     model: str | None = None,
     api_key: str | None = None,
-    max_tokens: int = 320,
+    max_tokens: int = 384,
     temperature: float = 0.0,
     timeout_s: float = 60.0,
     use_json_mode: bool = True,
@@ -336,7 +336,8 @@ def run_hf_local_eval(
     hf_adapter_dir: Path | None = None,
     arm_name: str,
     out_preds: Path | None = None,
-    max_tokens: int = 320,
+    max_tokens: int = 384,
+    repetition_penalty: float = 1.08,
     limit: int | None = None,
 ) -> tuple[list[dict[str, Any]], ArmEvalReport]:
     """Evaluates a base HF model (Arm A) or base+LoRA adapter (Arm E) directly on GPU."""
@@ -392,6 +393,7 @@ def run_hf_local_eval(
                 **inputs,
                 max_new_tokens=max_tokens,
                 do_sample=False,
+                repetition_penalty=repetition_penalty,
                 pad_token_id=tokenizer.pad_token_id,
             )
         gen_ids = out_ids[0][inputs["input_ids"].shape[1] :]
@@ -449,7 +451,8 @@ def main() -> None:
     parser.add_argument("--base-url", type=str, default=None)
     parser.add_argument("--model", type=str, default=None)
     parser.add_argument("--api-key-env", type=str, default=None)
-    parser.add_argument("--max-tokens", type=int, default=320)
+    parser.add_argument("--max-tokens", type=int, default=384)
+    parser.add_argument("--repetition-penalty", type=float, default=1.08)
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--timeout-s", type=float, default=60.0)
     parser.add_argument("--limit", type=int, default=None)
@@ -481,6 +484,7 @@ def main() -> None:
                 arm_name=args.arm_name,
                 out_preds=args.out_preds,
                 max_tokens=args.max_tokens,
+                repetition_penalty=args.repetition_penalty,
                 limit=args.limit,
             )
             result = _report_to_dict(rep)
