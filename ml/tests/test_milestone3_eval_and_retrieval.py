@@ -22,9 +22,14 @@ from benchmark_retrieval_embeddings import (  # noqa: E402
     run_retrieval_benchmark,
 )
 from eval_closed_world_arms import (  # noqa: E402
+    _extract_json_block,
     extract_allowed_passage_ids,
     load_eval_cases_from_raft_jsonl,
     run_arm_inference,
+)
+from train_qlora_raft import (  # noqa: E402
+    CHATML_GENERATION_TEMPLATE,
+    ensure_assistant_generation_chat_template,
 )
 
 
@@ -300,6 +305,24 @@ class Milestone3RetrievalAndEvalTests(unittest.TestCase):
             )
             cli_summary = json.loads(cli_out)
             self.assertEqual(cli_summary["supported_accuracy_pct"], 100.0)
+
+    def test_chatml_generation_template_and_json_block_extractor(self) -> None:
+        class _DummyTok:
+            def __init__(self, tpl: str) -> None:
+                self.chat_template = tpl
+
+        chatml_tok = _DummyTok("{% for m in messages %}<|im_start|>{{ m.role }}{% endfor %}")
+        self.assertTrue(ensure_assistant_generation_chat_template(chatml_tok))
+        self.assertEqual(chatml_tok.chat_template, CHATML_GENERATION_TEMPLATE)
+
+        non_chatml_tok = _DummyTok("<bos><start_of_turn>{{ role }}")
+        self.assertFalse(ensure_assistant_generation_chat_template(non_chatml_tok))
+
+        fenced = '```json\n{"detected_theme_codes":[],"claims":[],"abstain":true}\n```'
+        self.assertEqual(
+            _extract_json_block(fenced),
+            '{"detected_theme_codes":[],"claims":[],"abstain":true}',
+        )
 
 
 if __name__ == "__main__":

@@ -316,6 +316,106 @@ def run_arm_inference(
     return predictions, report
 
 
+def _extract_json_block(text: str) -> str:
+    stripped = text.strip()
+    if stripped.startswith("```"):
+        lines = stripped.splitlines()
+        if len(lines) >= 3 and lines[-1].strip().startswith("```"):
+            stripped = "\n".join(lines[1:-1]).strip()
+    start = stripped.find("{")
+    end = stripped.rfind("}")
+    if start >= 0 and end > start:
+        return stripped[start : end + 1]
+    return stripped
+
+
+def run_hf_local_eval(
+    *,
+    cases: list[dict[str, Any]],
+    hf_model: str,
+    hf_adapter_dir: Path | None = None,
+    arm_name: str,
+    out_preds: Path | None = None,
+    max_tokens: int = 320,
+    limit: int | None = None,
+) -> tuple[list[dict[str, Any]], ArmEvalReport]:
+    """Evaluates a base HF model (Arm A) or base+LoRA adapter (Arm E) directly on GPU."""
+    import torch  # type: ignore[import-not-found]
+    from transformers import (  # type: ignore[import-not-found]
+        AutoModelForCausalLM,
+        AutoTokenizer,
+        BitsAndBytesConfig,
+    )
+
+    use_bf16 = torch.cuda.is_available() and torch.cuda.is_bf16_supported()
+    compute_dtype = torch.bfloat16 if use_bf16 else torch.float16
+    load_source = str(hf_adapter_dir) if hf_adapter_dir else hf_model
+    tokenizer = AutoTokenizer.from_pretrained(load_source, use_fast=True)
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+
+    if torch.cuda.is_available():
+        bnb_cfg = BitsAndBytesConfig(
+            load_in_4bit=True,
+            bnb_4bit_quant_type="nf4",
+            bnb_4bit_use_double_quant=True,
+            bnb_4bit_compute_dtype=compute_dtype,
+        )
+        model = AutoModelForCausalLM.from_pretrained(
+            hf_model,
+            quantization_config=bnb_cfg,
+            device_map="auto",
+            torch_dtype=compute_dtype,
+        )
+    else:
+        model = AutoModelForCausalLM.from_pretrained(hf_model, device_map="auto")
+
+    if hf_adapter_dir is not None:
+        from peft import PeftModel  # type: ignore[import-not-found]
+
+        model = PeftModel.from_pretrained(model, str(hf_adapter_dir))
+    model.eval()
+
+    selected = cases[:limit] if limit is not None and limit > 0 else cases
+    predictions: list[dict[str, Any]] = []
+    for case in selected:
+        messages = [
+            {"role": "system", "content": str(case["system_prompt"])},
+            {"role": "user", "content": str(case["user_prompt"])},
+        ]
+        prompt_text = tokenizer.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True
+        )
+        inputs = tokenizer(prompt_text, return_tensors="pt").to(model.device)
+        with torch.no_grad():
+            out_ids = model.generate(
+                **inputs,
+                max_new_tokens=max_tokens,
+                do_sample=False,
+                pad_token_id=tokenizer.pad_token_id,
+            )
+        gen_ids = out_ids[0][inputs["input_ids"].shape[1] :]
+        raw_text = tokenizer.decode(gen_ids, skip_special_tokens=True)
+        predictions.append(
+            {
+                "example_id": case["example_id"],
+                "allowed_passage_ids": case["allowed_passage_ids"],
+                "expected_abstain": case["expected_abstain"],
+                "raw_model_output": _extract_json_block(raw_text),
+            }
+        )
+
+    if out_preds is not None:
+        out_preds.parent.mkdir(parents=True, exist_ok=True)
+        out_preds.write_text(
+            json.dumps(predictions, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+
+    report = score_arm_predictions(arm_name, predictions)
+    return predictions, report
+
+
 def _report_to_dict(report: ArmEvalReport) -> dict[str, Any]:
     return {
         "arm_name": report.arm_name,
@@ -344,6 +444,8 @@ def main() -> None:
     parser.add_argument("--out-preds", type=Path, default=None)
     parser.add_argument("--arm-name", type=str, default="candidate_arm")
     parser.add_argument("--oracle-reference", action="store_true")
+    parser.add_argument("--hf-model", type=str, default=None)
+    parser.add_argument("--hf-adapter-dir", type=Path, default=None)
     parser.add_argument("--base-url", type=str, default=None)
     parser.add_argument("--model", type=str, default=None)
     parser.add_argument("--api-key-env", type=str, default=None)
@@ -370,27 +472,39 @@ def main() -> None:
         rep = score_arm_predictions(args.arm_name, preds)
         result = _report_to_dict(rep)
     elif args.eval_jsonl:
-        if not args.oracle_reference and (not args.base_url or not args.model):
-            parser.error(
-                "--eval-jsonl requires either --oracle-reference or both --base-url and --model"
-            )
         cases = load_eval_cases_from_raft_jsonl(args.eval_jsonl)
-        api_key = os.environ.get(args.api_key_env) if args.api_key_env else None
-        _, rep = run_arm_inference(
-            cases=cases,
-            arm_name=args.arm_name,
-            out_preds=args.out_preds,
-            oracle_reference=args.oracle_reference,
-            base_url=args.base_url,
-            model=args.model,
-            api_key=api_key,
-            max_tokens=args.max_tokens,
-            temperature=args.temperature,
-            timeout_s=args.timeout_s,
-            use_json_mode=not args.no_json_mode,
-            limit=args.limit,
-        )
-        result = _report_to_dict(rep)
+        if args.hf_model:
+            _, rep = run_hf_local_eval(
+                cases=cases,
+                hf_model=args.hf_model,
+                hf_adapter_dir=args.hf_adapter_dir,
+                arm_name=args.arm_name,
+                out_preds=args.out_preds,
+                max_tokens=args.max_tokens,
+                limit=args.limit,
+            )
+            result = _report_to_dict(rep)
+        else:
+            if not args.oracle_reference and (not args.base_url or not args.model):
+                parser.error(
+                    "--eval-jsonl requires --hf-model, --oracle-reference, or --base-url + --model"
+                )
+            api_key = os.environ.get(args.api_key_env) if args.api_key_env else None
+            _, rep = run_arm_inference(
+                cases=cases,
+                arm_name=args.arm_name,
+                out_preds=args.out_preds,
+                oracle_reference=args.oracle_reference,
+                base_url=args.base_url,
+                model=args.model,
+                api_key=api_key,
+                max_tokens=args.max_tokens,
+                temperature=args.temperature,
+                timeout_s=args.timeout_s,
+                use_json_mode=not args.no_json_mode,
+                limit=args.limit,
+            )
+            result = _report_to_dict(rep)
     else:
         parser.error(
             "Specify --base-preds + --candidate-preds, --score-preds, or --eval-jsonl"
