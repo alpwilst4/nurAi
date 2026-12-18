@@ -125,14 +125,18 @@ def decode_int8_blob(blob: bytes) -> list[int]:
     return list(struct.unpack(f"{len(blob)}b", blob))
 
 
-def search_fts5(conn: sqlite3.Connection, query: str, limit: int = 30) -> list[str]:
+def search_fts5(
+    conn: sqlite3.Connection,
+    query: str,
+    limit: int = 30,
+    lang_code: str | None = None,
+) -> list[str]:
     base_tokens = tokenize_query(query)
     expanded = expand_tokens_with_lexicon(conn, base_tokens)
     if not expanded:
         return []
     fts_expr = " OR ".join(f'"{t}"*' for t in expanded)
-    rows = conn.execute(
-        """
+    sql = """
         SELECT p.passage_id
         FROM passages_fts f
         JOIN passages p ON p.passage_id = f.passage_id
@@ -141,11 +145,14 @@ def search_fts5(conn: sqlite3.Connection, query: str, limit: int = 30) -> list[s
         WHERE passages_fts MATCH ?
           AND r.allow_display = 1
           AND r.allow_fts_index = 1
-        ORDER BY bm25(passages_fts) ASC
-        LIMIT ?
-        """,
-        [fts_expr, limit],
-    ).fetchall()
+    """
+    params: list[Any] = [fts_expr]
+    if lang_code:
+        sql += " AND e.lang_code = ?"
+        params.append(lang_code)
+    sql += " ORDER BY bm25(passages_fts) ASC LIMIT ?"
+    params.append(limit)
+    rows = conn.execute(sql, params).fetchall()
     return [str(r[0]) for r in rows]
 
 
@@ -157,17 +164,17 @@ def search_hybrid_rrf(
     embedding_model_rev: str,
     dimensions: int = 256,
     limit: int = 10,
+    lang_code: str | None = None,
 ) -> tuple[list[str], float]:
     rrf_k = 60.0
     scores: dict[str, float] = {}
 
-    fts_ids = search_fts5(conn, query, limit=30)
+    fts_ids = search_fts5(conn, query, limit=30, lang_code=lang_code)
     for rank, pid in enumerate(fts_ids):
         scores[pid] = scores.get(pid, 0.0) + (25.0 / (rrf_k + rank + 1))
 
     t0 = time.perf_counter()
-    vec_rows = conn.execute(
-        """
+    vec_sql = """
         SELECT p.passage_id, v.vector_blob
         FROM passage_vectors_meta v
         JOIN passages p ON p.passage_id = v.passage_id
@@ -177,9 +184,12 @@ def search_hybrid_rrf(
           AND v.dimensions = ?
           AND r.allow_display = 1
           AND r.allow_vector_index = 1
-        """,
-        [embedding_model_rev, dimensions],
-    ).fetchall()
+    """
+    vec_params: list[Any] = [embedding_model_rev, dimensions]
+    if lang_code:
+        vec_sql += " AND e.lang_code = ?"
+        vec_params.append(lang_code)
+    vec_rows = conn.execute(vec_sql, vec_params).fetchall()
 
     vec_scored: list[tuple[str, float]] = []
     for pid, blob in vec_rows:
@@ -342,6 +352,7 @@ def run_retrieval_benchmark(
     dimensions: int = 256,
     k: int = 10,
     min_ndcg_gain: float = 0.05,
+    lang_code: str | None = None,
 ) -> dict[str, Any]:
     if not queries:
         raise ValueError("Benchmark requires at least one query")
@@ -363,7 +374,7 @@ def run_retrieval_benchmark(
             rel = {str(x) for x in q.get("relevant_passage_ids", [])}
             is_exact = bool(q.get("is_exact_quote", False))
 
-            fts_top = search_fts5(conn, qtext, limit=k)
+            fts_top = search_fts5(conn, qtext, limit=k, lang_code=lang_code)
             hyb_top, scan_ms = search_hybrid_rrf(
                 conn,
                 query=qtext,
@@ -371,6 +382,7 @@ def run_retrieval_benchmark(
                 embedding_model_rev=embedding_model_rev,
                 dimensions=dimensions,
                 limit=k,
+                lang_code=lang_code,
             )
 
             fts_r = compute_recall_at_k(fts_top, rel, k=k)
@@ -412,6 +424,7 @@ def run_retrieval_benchmark(
     return {
         "query_count": n,
         "exact_quote_query_count": len(exact_fts_recalls),
+        "lang_code": lang_code,
         "embedding_model_rev": embedding_model_rev,
         "dimensions": dimensions,
         "baseline_fts5": {
@@ -447,6 +460,7 @@ def main() -> None:
     parser.add_argument("--query-prefix", default="query: ")
     parser.add_argument("--query-embeddings-json", type=Path, default=None)
     parser.add_argument("--min-ndcg-gain", type=float, default=0.05)
+    parser.add_argument("--lang-code", type=str, default=None)
     parser.add_argument("--out-json", type=Path, default=None)
     args = parser.parse_args()
 
@@ -472,6 +486,7 @@ def main() -> None:
         embedding_model_rev=args.embedding_model_rev,
         dimensions=args.dimensions,
         min_ndcg_gain=args.min_ndcg_gain,
+        lang_code=args.lang_code,
     )
 
     rendered = json.dumps(report, indent=2, ensure_ascii=False)

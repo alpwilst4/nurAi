@@ -114,13 +114,36 @@ def validate_target_output(
     return True, "ok"
 
 
-def format_user_prompt(user_text: str, context_passages: list[dict[str, Any]]) -> str:
+MAX_PASSAGE_CONTEXT_CHARS = 1100
+
+
+def truncate_passage_excerpt(
+    text: str, max_chars: int = MAX_PASSAGE_CONTEXT_CHARS
+) -> str:
+    cleaned = " ".join(str(text).split())
+    if len(cleaned) <= max_chars:
+        return cleaned
+    cutoff = cleaned[: max(1, max_chars - 3)].rstrip()
+    if " " in cutoff:
+        cutoff = cutoff.rsplit(" ", 1)[0]
+    return f"{cutoff}..."
+
+
+def format_user_prompt(
+    user_text: str,
+    context_passages: list[dict[str, Any]],
+    *,
+    max_passage_chars: int = MAX_PASSAGE_CONTEXT_CHARS,
+) -> str:
     lines = [f"KULLANICI_ANLATIMI:\n{user_text.strip()}\n\nIZINLI_PASAJLAR:"]
     for p in context_passages:
+        excerpt = truncate_passage_excerpt(
+            str(p["original_text"]), max_chars=max_passage_chars
+        )
         lines.append(
             f"[{p['passage_id']}] ({p.get('work_title', '')} / "
             f"{p.get('chapter_path', '')} / {p.get('page_ref', '')}): "
-            f"{p['original_text']}"
+            f"{excerpt}"
         )
     return "\n".join(lines)
 
@@ -132,7 +155,7 @@ def build_training_examples(
     arm: str = "E_raft_hard_negatives_and_abstention",
     seed: int = 42,
     distractors_per_raft_row: int = 2,
-    abstention_ratio: float = 0.15,
+    abstention_ratio: float = 0.22,
 ) -> tuple[list[dict[str, Any]], DatasetBuildStats]:
     rng = random.Random(seed)
     accepted_rows: list[dict[str, Any]] = []

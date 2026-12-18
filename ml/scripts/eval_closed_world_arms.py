@@ -337,7 +337,8 @@ def run_hf_local_eval(
     arm_name: str,
     out_preds: Path | None = None,
     max_tokens: int = 384,
-    repetition_penalty: float = 1.08,
+    repetition_penalty: float = 1.0,
+    batch_size: int = 8,
     limit: int | None = None,
 ) -> tuple[list[dict[str, Any]], ArmEvalReport]:
     """Evaluates a base HF model (Arm A) or base+LoRA adapter (Arm E) directly on GPU."""
@@ -354,6 +355,7 @@ def run_hf_local_eval(
     tokenizer = AutoTokenizer.from_pretrained(load_source, use_fast=True)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
+    tokenizer.padding_side = "left"
 
     if torch.cuda.is_available():
         bnb_cfg = BitsAndBytesConfig(
@@ -379,33 +381,49 @@ def run_hf_local_eval(
 
     selected = cases[:limit] if limit is not None and limit > 0 else cases
     predictions: list[dict[str, Any]] = []
-    for case in selected:
-        messages = [
-            {"role": "system", "content": str(case["system_prompt"])},
-            {"role": "user", "content": str(case["user_prompt"])},
-        ]
-        prompt_text = tokenizer.apply_chat_template(
-            messages, tokenize=False, add_generation_prompt=True
-        )
-        inputs = tokenizer(prompt_text, return_tensors="pt").to(model.device)
-        with torch.no_grad():
-            out_ids = model.generate(
-                **inputs,
-                max_new_tokens=max_tokens,
-                do_sample=False,
-                repetition_penalty=repetition_penalty,
-                pad_token_id=tokenizer.pad_token_id,
+    eff_batch = max(1, int(batch_size))
+    gen_kwargs: dict[str, Any] = {
+        "max_new_tokens": max_tokens,
+        "do_sample": False,
+        "pad_token_id": tokenizer.pad_token_id,
+    }
+    if abs(repetition_penalty - 1.0) > 1e-6:
+        gen_kwargs["repetition_penalty"] = repetition_penalty
+
+    for start in range(0, len(selected), eff_batch):
+        chunk = selected[start : start + eff_batch]
+        prompts = [
+            tokenizer.apply_chat_template(
+                [
+                    {"role": "system", "content": str(case["system_prompt"])},
+                    {"role": "user", "content": str(case["user_prompt"])},
+                ],
+                tokenize=False,
+                add_generation_prompt=True,
             )
-        gen_ids = out_ids[0][inputs["input_ids"].shape[1] :]
-        raw_text = tokenizer.decode(gen_ids, skip_special_tokens=True)
-        predictions.append(
-            {
-                "example_id": case["example_id"],
-                "allowed_passage_ids": case["allowed_passage_ids"],
-                "expected_abstain": case["expected_abstain"],
-                "raw_model_output": _extract_json_block(raw_text),
-            }
-        )
+            for case in chunk
+        ]
+        inputs = tokenizer(
+            prompts,
+            return_tensors="pt",
+            padding=True,
+            truncation=True,
+            max_length=1920,
+        ).to(model.device)
+        prompt_width = inputs["input_ids"].shape[1]
+        with torch.no_grad():
+            out_ids = model.generate(**inputs, **gen_kwargs)
+        for idx, case in enumerate(chunk):
+            gen_ids = out_ids[idx][prompt_width:]
+            raw_text = tokenizer.decode(gen_ids, skip_special_tokens=True)
+            predictions.append(
+                {
+                    "example_id": case["example_id"],
+                    "allowed_passage_ids": case["allowed_passage_ids"],
+                    "expected_abstain": case["expected_abstain"],
+                    "raw_model_output": _extract_json_block(raw_text),
+                }
+            )
 
     if out_preds is not None:
         out_preds.parent.mkdir(parents=True, exist_ok=True)
@@ -452,7 +470,8 @@ def main() -> None:
     parser.add_argument("--model", type=str, default=None)
     parser.add_argument("--api-key-env", type=str, default=None)
     parser.add_argument("--max-tokens", type=int, default=384)
-    parser.add_argument("--repetition-penalty", type=float, default=1.08)
+    parser.add_argument("--repetition-penalty", type=float, default=1.0)
+    parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--timeout-s", type=float, default=60.0)
     parser.add_argument("--limit", type=int, default=None)
@@ -485,6 +504,7 @@ def main() -> None:
                 out_preds=args.out_preds,
                 max_tokens=args.max_tokens,
                 repetition_penalty=args.repetition_penalty,
+                batch_size=args.batch_size,
                 limit=args.limit,
             )
             result = _report_to_dict(rep)
