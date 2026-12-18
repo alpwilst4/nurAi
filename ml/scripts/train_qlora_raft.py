@@ -245,14 +245,15 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         "evaluation_strategy": "steps" if val_count > 0 else "no",
         "eval_steps": effective_eval_steps,
         "load_best_model_at_end": can_load_best,
-        "metric_for_best_model": "eval_loss",
-        "greater_is_better": False,
         "save_total_limit": 3,
         "logging_steps": max(1, min(10, effective_eval_steps)),
         "seed": args.seed,
         "assistant_only_loss": supports_assistant_only_loss,
         "report_to": "none",
     }
+    if can_load_best:
+        raw_sft_kwargs["metric_for_best_model"] = "eval_loss"
+        raw_sft_kwargs["greater_is_better"] = False
     filtered_sft_kwargs = {
         k: v for k, v in raw_sft_kwargs.items() if k in sft_params
     }
