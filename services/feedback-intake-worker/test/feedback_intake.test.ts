@@ -5,6 +5,7 @@ import {
   SubmitFeedbackUseCase,
   type FeedbackSinkPort,
 } from '../src/application/submit_feedback_use_case.ts';
+import worker from '../src/infrastructure/worker.ts';
 
 class RecordingSink implements FeedbackSinkPort {
   readonly saved: PrivacySafeFeedbackReport[] = [];
@@ -50,4 +51,34 @@ test('rejects email, phone, TCKN, unexpected user_story field, or oversized note
     assert.equal(res.status, 400);
   }
   assert.equal(sink.saved.length, 0);
+});
+
+test('worker /health and POST /v1/feedback use UUID object keys in R2', async () => {
+  const health = await worker.fetch(new Request('https://feedback.nurai.app/health'));
+  assert.equal(health.status, 200);
+  const healthBody = (await health.json()) as { status: string; service: string };
+  assert.equal(healthBody.status, 'ok');
+  assert.equal(healthBody.service, 'feedback-intake-worker');
+
+  const storedKeys: string[] = [];
+  const res = await worker.fetch(
+    new Request('https://feedback.nurai.app/v1/feedback', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(VALID_PAYLOAD),
+    }),
+    {
+      FEEDBACK_ARCHIVE_R2: {
+        put: async (key: string) => {
+          storedKeys.push(key);
+        },
+      },
+    },
+  );
+  assert.equal(res.status, 202);
+  assert.equal(storedKeys.length, 1);
+  assert.match(
+    storedKeys[0]!,
+    /^feedback\/\d{4}-\d{2}-\d{2}\/typo_ocr\/[0-9a-f-]{36}\.json$/,
+  );
 });

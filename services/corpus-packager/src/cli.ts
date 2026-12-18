@@ -2,11 +2,13 @@ import { createPublicKey } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { auditCorpusPackRights } from './application/audit_pack_rights.ts';
 import {
   buildSignedCorpusPack,
   type CorpusSourceBundle,
   type PrecomputedEmbeddingsInput,
 } from './application/build_corpus_pack.ts';
+import { generateProductionEd25519KeypairFiles } from './application/generate_keypair_files.ts';
 import { importMultilingualJsonlToBundle } from './application/import_multilingual_jsonl.ts';
 import { importRawTextDirectoryToBundle } from './application/import_raw_corpus.ts';
 import { signUnsignedManifestFile } from './application/sign_manifest_file.ts';
@@ -51,6 +53,43 @@ function resolveSigningKeys(): {
 }
 
 const signManifestArg = getArg(args, '--sign-manifest');
+if (args.includes('--generate-keypair')) {
+  const outKeyDir = resolve(
+    getArg(args, '--out-key-dir') ?? resolve(repoRoot, 'release_keys'),
+  );
+  const generated = generateProductionEd25519KeypairFiles({
+    outKeyDir,
+    keyId: getArg(args, '--key-id') ?? 'prod-2026-01',
+    overwrite: args.includes('--overwrite'),
+  });
+  console.log(
+    JSON.stringify(
+      {
+        status: 'ok',
+        mode: 'generate-keypair',
+        keyId: generated.keyId,
+        privateKeyPath: generated.privateKeyPath,
+        publicKeyPath: generated.publicKeyPath,
+        dartDefinesExamplePath: generated.dartDefinesExamplePath,
+        selfVerified: generated.selfVerified,
+      },
+      null,
+      2,
+    ),
+  );
+  process.exit(0);
+}
+
+const auditRightsArg = getArg(args, '--audit-rights');
+if (auditRightsArg) {
+  const report = auditCorpusPackRights({
+    sqlitePath: resolve(auditRightsArg),
+    requireProductionSignoff: args.includes('--require-production-signoff'),
+  });
+  console.log(JSON.stringify(report, null, 2));
+  process.exit(report.passed ? 0 : 1);
+}
+
 if (signManifestArg) {
   const unsignedManifestPath = resolve(signManifestArg);
   const defaultOutManifest = unsignedManifestPath.includes('_unsigned.json')

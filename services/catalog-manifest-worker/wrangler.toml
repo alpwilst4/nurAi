@@ -1,6 +1,19 @@
 name = "nurai-catalog-manifest-worker"
 main = "src/infrastructure/worker.ts"
-compatibility_date = "2026-12-01"
+compatibility_date = "2026-12-18"
+compatibility_flags = ["nodejs_compat"]
+upload_source_maps = true
+
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.05
 
 [[r2_buckets]]
 binding = "CORPUS_PACKS_R2"

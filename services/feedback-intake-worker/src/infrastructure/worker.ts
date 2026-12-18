@@ -23,7 +23,7 @@ class R2ZeroPiiFeedbackSink implements FeedbackSinkPort {
     if (!this.#bucket) return;
     const now = new Date();
     const day = now.toISOString().slice(0, 10);
-    const id = `${now.getTime()}-${Math.random().toString(36).slice(2, 10)}`;
+    const id = crypto.randomUUID();
     const key = `feedback/${day}/${report.issue_category}/${id}.json`;
     await this.#bucket.put(
       key,
@@ -40,11 +40,15 @@ export default {
     request: Request,
     env?: FeedbackWorkerEnv,
   ): Promise<Response> {
+    const url = new URL(request.url);
+    if (request.method === 'GET' && url.pathname === '/health') {
+      return Response.json({ status: 'ok', service: 'feedback-intake-worker' });
+    }
+
     if (request.method !== 'POST') {
       return Response.json({ error: 'method_not_allowed' }, { status: 405 });
     }
 
-    const url = new URL(request.url);
     if (url.pathname !== '/v1/feedback') {
       return Response.json({ error: 'not_found' }, { status: 404 });
     }
@@ -56,10 +60,21 @@ export default {
       return Response.json({ error: 'invalid_json' }, { status: 400 });
     }
 
-    const useCase = new SubmitFeedbackUseCase(
-      new R2ZeroPiiFeedbackSink(env?.FEEDBACK_ARCHIVE_R2),
-    );
-    const result = await useCase.execute(payload);
-    return Response.json(result.body, { status: result.status });
+    try {
+      const useCase = new SubmitFeedbackUseCase(
+        new R2ZeroPiiFeedbackSink(env?.FEEDBACK_ARCHIVE_R2),
+      );
+      const result = await useCase.execute(payload);
+      return Response.json(result.body, { status: result.status });
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          message: 'feedback_intake_worker_error',
+          path: url.pathname,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+      return Response.json({ error: 'internal_error' }, { status: 500 });
+    }
   },
 };

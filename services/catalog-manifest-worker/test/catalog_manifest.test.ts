@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { SignedPackManifest } from '@nurai/shared-contracts';
 import { GetManifestUseCase } from '../src/application/get_manifest_use_case.ts';
+import worker from '../src/infrastructure/worker.ts';
 import type {
   ManifestStorePort,
   StoredManifestRecord,
@@ -129,4 +130,14 @@ test('serves /v1/revocations list with ETag 304 caching for emergency card/pack 
   const res304 = await useCase.executeRevocations('"rev-2026-01"');
   assert.equal(res304.status, 304);
   assert.equal(res304.body, null);
+});
+
+test('worker /health endpoint returns 200 ok JSON', async () => {
+  const res = await worker.fetch(new Request('https://manifest.nurai.app/health'), {
+    CORPUS_PACKS_R2: { get: async () => null },
+  });
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as { status: string; service: string };
+  assert.equal(body.status, 'ok');
+  assert.equal(body.service, 'catalog-manifest-worker');
 });

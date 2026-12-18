@@ -5,6 +5,7 @@ import {
   type BlindVaultStorePort,
   type StoredBlindVault,
 } from '../src/application/sync_vault_use_case.ts';
+import worker from '../src/infrastructure/worker.ts';
 
 class InMemoryVaultStore implements BlindVaultStorePort {
   readonly #map = new Map<string, StoredBlindVault>();
@@ -54,4 +55,14 @@ test('strictly rejects any plaintext fields like bookmarks or user notes', async
   });
   assert.equal(bad.status, 400);
   assert.match(String(bad.body.error), /forbidden_or_plaintext_field/);
+});
+
+test('worker /health endpoint returns 200 ok JSON', async () => {
+  const res = await worker.fetch(new Request('https://sync.nurai.app/health'), {
+    BLIND_VAULT_R2: { get: async () => null, put: async () => {} },
+  });
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as { status: string; service: string };
+  assert.equal(body.status, 'ok');
+  assert.equal(body.service, 'e2ee-sync-worker');
 });
