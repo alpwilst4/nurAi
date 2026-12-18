@@ -1,0 +1,12 @@
+name: core_domain
+description: Shared pure Dart value objects, Result type, failures, and device capability tiers.
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.6.0
+
+dev_dependencies:
+  lints: ^5.1.1
+  test: ^1.25.0

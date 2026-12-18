@@ -1,0 +1,27 @@
+name: app_composition
+description: Application DI composition root wiring pure domain ports to concrete data adapters via GetIt.
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.6.0
+
+dependencies:
+  audio_data: any
+  audio_domain: any
+  core_domain: any
+  corpus_data: any
+  corpus_domain: any
+  feature_guidance: any
+  get_it: ^8.0.3
+  guidance_data: any
+  guidance_domain: any
+  updater_data: any
+  updater_domain: any
+  vault_data: any
+  vault_domain: any
+
+dev_dependencies:
+  lints: ^5.1.1
+  test: ^1.25.0

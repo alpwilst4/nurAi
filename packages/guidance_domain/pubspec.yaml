@@ -1,0 +1,16 @@
+name: guidance_domain
+description: Pure Dart Closed-World Narrative-to-Risale AI domain logic, safety firewall, entailment gate, and Stateless Re-Grounding.
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.6.0
+
+dependencies:
+  core_domain: any
+  corpus_domain: any
+
+dev_dependencies:
+  lints: ^5.1.1
+  test: ^1.25.0

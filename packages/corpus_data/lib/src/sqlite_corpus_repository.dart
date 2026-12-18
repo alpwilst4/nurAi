@@ -1,0 +1,653 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:core_domain/core_domain.dart';
+import 'package:corpus_domain/corpus_domain.dart';
+import 'package:sqlite3/sqlite3.dart';
+
+import 'int8_vector_math.dart';
+import 'turkish_text_normalizer.dart';
+
+/// Production SQLite + FTS5 + INT8 Vector + Situation-Graph read-only adapter for signed corpus_pack.db.
+/// Opens the database strictly in read-only mode so no application code or AI flow can ever mutate text.
+final class SqliteCorpusRepository
+    implements
+        CorpusReadPort,
+        HybridSearchPort,
+        SituationGraphPort,
+        LexiconLookupPort,
+        PassageAlignmentPort {
+  SqliteCorpusRepository._({
+    required Database db,
+    TurkishTextNormalizer? normalizer,
+    QueryEmbedderPort? queryEmbedder,
+  })  : _db = db,
+        _normalizer = normalizer ?? const TurkishTextNormalizer(),
+        _queryEmbedder = queryEmbedder;
+
+  factory SqliteCorpusRepository.openReadOnly(
+    String dbPath, {
+    TurkishTextNormalizer? normalizer,
+    QueryEmbedderPort? queryEmbedder,
+  }) {
+    final db = sqlite3.open(dbPath, mode: OpenMode.readOnly);
+    return SqliteCorpusRepository._(
+      db: db,
+      normalizer: normalizer,
+      queryEmbedder: queryEmbedder,
+    );
+  }
+
+  final Database _db;
+  final TurkishTextNormalizer _normalizer;
+  final QueryEmbedderPort? _queryEmbedder;
+
+  void close() => _db.dispose();
+
+  /// Reads pack metadata (`pack_id`, `manifest_version`, `lang_code`) from the active SQLite file.
+  Map<String, String> readPackMetadata() {
+    try {
+      final rows = _db.select('SELECT key, value FROM pack_metadata');
+      return <String, String>{
+        for (final r in rows) (r['key'] as String): (r['value'] as String),
+      };
+    } catch (_) {
+      return const <String, String>{};
+    }
+  }
+
+  /// Lists distinct vector `embedding_model_rev` identifiers indexed inside this pack.
+  Set<String> listInstalledEmbeddingRevisions() {
+    try {
+      final rows = _db.select(
+        'SELECT DISTINCT embedding_model_rev FROM passage_vectors_meta',
+      );
+      return rows.map((r) => r['embedding_model_rev'] as String).toSet();
+    } catch (_) {
+      return const <String>{};
+    }
+  }
+
+  @override
+  Future<Result<List<WorkSummary>, DomainFailure>> listWorks() async {
+    try {
+      final rows = _db.select('''
+        SELECT
+          w.work_id,
+          w.canonical_title,
+          e.edition_id,
+          e.publisher_name,
+          e.lang_code,
+          e.publication_year,
+          r.license_doc_ref,
+          COUNT(p.passage_id) AS passage_count
+        FROM works w
+        JOIN passages p ON p.work_id = w.work_id
+        JOIN editions e ON e.edition_id = p.edition_id
+        JOIN rights_matrix r ON r.edition_id = e.edition_id
+        WHERE r.allow_display = 1 AND e.is_canonical = 1
+        GROUP BY w.work_id, e.edition_id
+        ORDER BY w.sort_order ASC, w.canonical_title ASC
+      ''');
+
+      final list = rows
+          .map(
+            (row) => WorkSummary(
+              workId: row['work_id'] as String,
+              canonicalTitle: row['canonical_title'] as String,
+              editionId: row['edition_id'] as String,
+              publisherName: row['publisher_name'] as String,
+              langCode: row['lang_code'] as String,
+              passageCount: row['passage_count'] as int,
+              publicationYear: row['publication_year'] as int?,
+              licenseDocRef: row['license_doc_ref'] as String?,
+            ),
+          )
+          .toList(growable: false);
+
+      return Success<List<WorkSummary>, DomainFailure>(list);
+    } catch (e) {
+      return FailureResult<List<WorkSummary>, DomainFailure>(
+        CorpusNotFoundFailure('Failed to list works from SQLite: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<Result<List<Passage>, DomainFailure>> listPassagesForWork(
+    String workId,
+  ) async {
+    try {
+      final rows = _db.select(
+        '''
+        SELECT
+          p.*,
+          w.canonical_title,
+          e.publisher_name
+        FROM passages p
+        JOIN works w ON w.work_id = p.work_id
+        JOIN editions e ON e.edition_id = p.edition_id
+        JOIN rights_matrix r ON r.edition_id = e.edition_id
+        WHERE p.work_id = ? AND r.allow_display = 1
+        ORDER BY p.seq_no ASC
+        ''',
+        <Object?>[workId],
+      );
+      return Success<List<Passage>, DomainFailure>(
+        rows.map(_mapPassage).toList(growable: false),
+      );
+    } catch (e) {
+      return FailureResult<List<Passage>, DomainFailure>(
+        CorpusNotFoundFailure('Failed to read passages for work $workId: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<Result<Passage, DomainFailure>> getPassageById(PassageId id) async {
+    try {
+      final rows = _db.select(
+        '''
+        SELECT
+          p.*,
+          w.canonical_title,
+          e.publisher_name
+        FROM passages p
+        JOIN works w ON w.work_id = p.work_id
+        JOIN editions e ON e.edition_id = p.edition_id
+        JOIN rights_matrix r ON r.edition_id = e.edition_id
+        WHERE p.passage_id = ? AND r.allow_display = 1
+        LIMIT 1
+        ''',
+        <Object?>[id.value],
+      );
+      if (rows.isEmpty) {
+        return FailureResult<Passage, DomainFailure>(
+          CorpusNotFoundFailure('Passage not found or not licensed: $id'),
+        );
+      }
+      return Success<Passage, DomainFailure>(_mapPassage(rows.first));
+    } catch (e) {
+      return FailureResult<Passage, DomainFailure>(
+        CorpusNotFoundFailure('SQLite read error for $id: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<Result<List<Passage>, DomainFailure>> getPassagesByIds(
+    List<PassageId> ids,
+  ) async {
+    if (ids.isEmpty) {
+      return const Success<List<Passage>, DomainFailure>(<Passage>[]);
+    }
+    try {
+      final placeholders = List<String>.filled(ids.length, '?').join(',');
+      final rows = _db.select(
+        '''
+        SELECT
+          p.*,
+          w.canonical_title,
+          e.publisher_name
+        FROM passages p
+        JOIN works w ON w.work_id = p.work_id
+        JOIN editions e ON e.edition_id = p.edition_id
+        JOIN rights_matrix r ON r.edition_id = e.edition_id
+        WHERE p.passage_id IN ($placeholders) AND r.allow_display = 1
+        ''',
+        ids.map((id) => id.value).toList(growable: false),
+      );
+      return Success<List<Passage>, DomainFailure>(
+        rows.map(_mapPassage).toList(growable: false),
+      );
+    } catch (e) {
+      return FailureResult<List<Passage>, DomainFailure>(
+        CorpusNotFoundFailure('SQLite batch read error: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<Result<List<Passage>, DomainFailure>> getNeighborPassages({
+    required PassageId centerId,
+    int window = 1,
+  }) async {
+    final centerRes = await getPassageById(centerId);
+    if (centerRes case FailureResult<Passage, DomainFailure>(:final failure)) {
+      return FailureResult<List<Passage>, DomainFailure>(failure);
+    }
+    final center = (centerRes as Success<Passage, DomainFailure>).value;
+    try {
+      final rows = _db.select(
+        '''
+        SELECT
+          p.*,
+          w.canonical_title,
+          e.publisher_name
+        FROM passages p
+        JOIN works w ON w.work_id = p.work_id
+        JOIN editions e ON e.edition_id = p.edition_id
+        JOIN rights_matrix r ON r.edition_id = e.edition_id
+        WHERE p.edition_id = ?
+          AND p.work_id = ?
+          AND p.seq_no BETWEEN ? AND ?
+          AND r.allow_display = 1
+        ORDER BY p.seq_no ASC
+        ''',
+        <Object?>[
+          center.editionId,
+          center.workId,
+          center.seqNo - window,
+          center.seqNo + window,
+        ],
+      );
+      return Success<List<Passage>, DomainFailure>(
+        rows.map(_mapPassage).toList(growable: false),
+      );
+    } catch (e) {
+      return FailureResult<List<Passage>, DomainFailure>(
+        CorpusNotFoundFailure('SQLite neighbor read error: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<Result<List<VerifiedCitation>, DomainFailure>> searchPassages({
+    required String query,
+    required List<String> themeCodes,
+    int limit = 5,
+  }) async {
+    try {
+      // Reciprocal Rank Fusion (k = 60) across Situation-Graph + FTS5/BM25 (with lexicon expansion).
+      const rrfK = 60.0;
+      final rrfScores = <String, double>{};
+      final passageById = <String, Passage>{};
+
+      // Signal 1: Curated Situation-to-Passage Graph
+      if (themeCodes.isNotEmpty) {
+        final placeholders =
+            List<String>.filled(themeCodes.length, '?').join(',');
+        final themeRows = _db.select(
+          '''
+          SELECT
+            p.*,
+            w.canonical_title,
+            e.publisher_name,
+            spl.relevance_rank
+          FROM situation_passage_links spl
+          JOIN passages p ON p.passage_id = spl.passage_id
+          JOIN works w ON w.work_id = p.work_id
+          JOIN editions e ON e.edition_id = p.edition_id
+          JOIN rights_matrix r ON r.edition_id = e.edition_id
+          WHERE spl.theme_code IN ($placeholders) AND r.allow_display = 1
+          ORDER BY spl.relevance_rank ASC
+          LIMIT 30
+          ''',
+          themeCodes,
+        );
+        for (var i = 0; i < themeRows.length; i++) {
+          final passage = _mapPassage(themeRows[i]);
+          passageById[passage.id.value] = passage;
+          // Higher weight for editorial-approved situation matches
+          rrfScores[passage.id.value] =
+              (rrfScores[passage.id.value] ?? 0.0) + (35.0 / (rrfK + i + 1));
+        }
+      }
+
+      // Signal 2: Lexicon-expanded FTS5 BM25 search
+      final expandedTerms = _expandTokensWithLexicon(query);
+      if (expandedTerms.isNotEmpty) {
+        final ftsExpr = expandedTerms.map((t) => '"$t"*').join(' OR ');
+        final ftsRows = _db.select(
+          '''
+          SELECT
+            p.*,
+            w.canonical_title,
+            e.publisher_name,
+            bm25(passages_fts) AS rank_score
+          FROM passages_fts f
+          JOIN passages p ON p.passage_id = f.passage_id
+          JOIN works w ON w.work_id = p.work_id
+          JOIN editions e ON e.edition_id = p.edition_id
+          JOIN rights_matrix r ON r.edition_id = e.edition_id
+          WHERE passages_fts MATCH ? AND r.allow_display = 1 AND r.allow_fts_index = 1
+          ORDER BY rank_score ASC
+          LIMIT 30
+          ''',
+          <Object?>[ftsExpr],
+        );
+
+        for (var i = 0; i < ftsRows.length; i++) {
+          final passage = _mapPassage(ftsRows[i]);
+          passageById[passage.id.value] = passage;
+          rrfScores[passage.id.value] =
+              (rrfScores[passage.id.value] ?? 0.0) + (25.0 / (rrfK + i + 1));
+        }
+      }
+
+      // Signal 3: Flat INT8 Vector Scan (strictly matching embedding_model_rev + rights flag)
+      final embedder = _queryEmbedder;
+      if (embedder != null && query.trim().isNotEmpty) {
+        final queryVec = await embedder.embedQueryInt8(
+          _normalizer.normalize(query),
+        );
+        final vecRows = _db.select(
+          '''
+          SELECT
+            p.*,
+            w.canonical_title,
+            e.publisher_name,
+            v.vector_blob
+          FROM passage_vectors_meta v
+          JOIN passages p ON p.passage_id = v.passage_id
+          JOIN works w ON w.work_id = p.work_id
+          JOIN editions e ON e.edition_id = p.edition_id
+          JOIN rights_matrix r ON r.edition_id = e.edition_id
+          WHERE v.embedding_model_rev = ?
+            AND v.dimensions = ?
+            AND r.allow_display = 1
+            AND r.allow_vector_index = 1
+          ''',
+          <Object?>[embedder.modelRevision, embedder.dimensions],
+        );
+
+        final vecScored = <({Passage passage, double sim})>[];
+        for (final row in vecRows) {
+          final rawBlob = row['vector_blob'] as Uint8List;
+          final int8Vec = Int8List.sublistView(rawBlob);
+          final sim = Int8VectorMath.cosineSimilarity(queryVec, int8Vec);
+          if (sim > 0.05) {
+            vecScored.add((passage: _mapPassage(row), sim: sim));
+          }
+        }
+        vecScored.sort((a, b) => b.sim.compareTo(a.sim));
+
+        for (var i = 0; i < vecScored.length && i < 30; i++) {
+          final passage = vecScored[i].passage;
+          passageById[passage.id.value] = passage;
+          rrfScores[passage.id.value] =
+              (rrfScores[passage.id.value] ?? 0.0) + (20.0 / (rrfK + i + 1));
+        }
+      }
+
+      final ranked = rrfScores.entries.toList()
+        ..sort((a, b) => b.value.compareTo(a.value));
+
+      final results = ranked.take(limit).map((entry) {
+        final normalizedScore = entry.value.clamp(0.0, 1.0);
+        return VerifiedCitation(
+          passage: passageById[entry.key]!,
+          retrievalScore: normalizedScore,
+        );
+      }).toList(growable: false);
+
+      return Success<List<VerifiedCitation>, DomainFailure>(results);
+    } catch (e) {
+      return FailureResult<List<VerifiedCitation>, DomainFailure>(
+        CorpusNotFoundFailure('SQLite FTS5 hybrid search failed: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<Result<List<SituationTheme>, DomainFailure>> getAllThemes() async {
+    try {
+      final rows = _db.select('SELECT * FROM situation_themes ORDER BY theme_code ASC');
+      final themes = rows.map((row) {
+        final conceptsRaw = (row['risale_concepts_csv'] as String?) ?? '';
+        final triggersRaw =
+            (row['trigger_keywords_normalized'] as String?) ?? '';
+        return SituationTheme(
+          themeCode: row['theme_code'] as String,
+          parentCategory: row['parent_category'] as String,
+          displayTitleTr: row['display_title_tr'] as String,
+          risaleConcepts: conceptsRaw
+              .split(',')
+              .map((s) => s.trim())
+              .where((s) => s.isNotEmpty)
+              .toList(growable: false),
+          triggerKeywordsNormalized: triggersRaw
+              .split(',')
+              .map((s) => s.trim())
+              .where((s) => s.isNotEmpty)
+              .toList(growable: false),
+        );
+      }).toList(growable: false);
+      return Success<List<SituationTheme>, DomainFailure>(themes);
+    } catch (e) {
+      return FailureResult<List<SituationTheme>, DomainFailure>(
+        CorpusNotFoundFailure('Failed to load situation themes: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<Result<List<VerifiedBridgeCard>, DomainFailure>>
+      getActiveCardsForThemes(List<String> themeCodes) async {
+    if (themeCodes.isEmpty) {
+      return const Success<List<VerifiedBridgeCard>, DomainFailure>(
+        <VerifiedBridgeCard>[],
+      );
+    }
+    try {
+      final placeholders = List<String>.filled(themeCodes.length, '?').join(',');
+      final rows = _db.select(
+        '''
+        SELECT * FROM verified_bridge_cards
+        WHERE theme_code IN ($placeholders) AND is_revoked = 0
+        ''',
+        themeCodes,
+      );
+
+      final cards = rows.map((row) {
+        final decoded =
+            jsonDecode(row['cited_passage_ids_json'] as String) as List<dynamic>;
+        final citedIds = decoded
+            .whereType<String>()
+            .map(PassageId.new)
+            .toList(growable: false);
+        return VerifiedBridgeCard(
+          cardId: row['card_id'] as String,
+          themeCode: row['theme_code'] as String,
+          titleTr: row['title_tr'] as String,
+          summaryStrictTr: row['summary_strict_tr'] as String,
+          citedPassageIds: citedIds,
+          reviewer1Id: row['reviewer_1_id'] as String,
+          reviewer2Id: row['reviewer_2_id'] as String,
+          isRevoked: (row['is_revoked'] as int) == 1,
+        );
+      }).toList(growable: false);
+
+      return Success<List<VerifiedBridgeCard>, DomainFailure>(cards);
+    } catch (e) {
+      return FailureResult<List<VerifiedBridgeCard>, DomainFailure>(
+        CorpusNotFoundFailure('Failed to load bridge cards: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<Result<List<LexiconEntry>, DomainFailure>> lookupTerm(
+    String rawTerm,
+  ) async {
+    final norm = _normalizer.normalize(rawTerm);
+    if (norm.isEmpty) {
+      return const Success<List<LexiconEntry>, DomainFailure>(<LexiconEntry>[]);
+    }
+    try {
+      final rows = _db.select(
+        '''
+        SELECT DISTINCT l.*
+        FROM lexicon_entries l
+        LEFT JOIN lexicon_synonyms s ON s.entry_id = l.entry_id
+        WHERE l.normalized_headword = ?
+           OR s.synonym_normalized = ?
+           OR l.normalized_headword LIKE ?
+        LIMIT 10
+        ''',
+        <Object?>[norm, norm, '$norm%'],
+      );
+
+      final entries = rows
+          .map(
+            (row) => LexiconEntry(
+              entryId: row['entry_id'] as String,
+              headword: row['headword'] as String,
+              shortGloss: row['short_gloss'] as String,
+              sourceLicense: row['source_license'] as String,
+              ottomanScript: row['ottoman_script'] as String?,
+              rootOrigin: row['root_origin'] as String?,
+              contextualNote: row['contextual_note'] as String?,
+            ),
+          )
+          .toList(growable: false);
+
+      return Success<List<LexiconEntry>, DomainFailure>(entries);
+    } catch (e) {
+      return FailureResult<List<LexiconEntry>, DomainFailure>(
+        CorpusNotFoundFailure('Lexicon lookup failed: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<Result<List<AlignedTranslation>, DomainFailure>>
+      getApprovedAlignments({
+    required PassageId sourcePassageId,
+    String? targetLangCode,
+  }) async {
+    try {
+      final args = <Object?>[sourcePassageId.value];
+      final langClause = targetLangCode != null ? 'AND te.lang_code = ?' : '';
+      if (targetLangCode != null) args.add(targetLangCode);
+
+      final rows = _db.select(
+        '''
+        SELECT
+          a.alignment_id,
+          a.source_passage_id,
+          a.target_passage_id,
+          a.relation_type,
+          a.confidence_score,
+          a.approval_status,
+          sp.sha256_utf8 AS source_sha,
+          se.lang_code AS source_lang,
+          tp.original_text AS target_text,
+          tp.sha256_utf8 AS target_sha,
+          te.lang_code AS target_lang,
+          te.script_code AS target_script,
+          te.publisher_name AS target_publisher,
+          te.translator_name AS target_translator
+        FROM passage_alignments a
+        JOIN passages sp ON sp.passage_id = a.source_passage_id
+        JOIN editions se ON se.edition_id = sp.edition_id
+        JOIN passages tp ON tp.passage_id = a.target_passage_id
+        JOIN editions te ON te.edition_id = tp.edition_id
+        JOIN rights_matrix tr ON tr.edition_id = te.edition_id
+        WHERE a.source_passage_id = ?
+          AND a.approval_status = 'approved'
+          AND tr.allow_display = 1
+          $langClause
+        ORDER BY te.lang_code ASC
+        ''',
+        args,
+      );
+
+      final aligned = <AlignedTranslation>[];
+      for (final row in rows) {
+        final sourceLang = row['source_lang'] as String;
+        final targetLang = row['target_lang'] as String;
+        final sourceSha = row['source_sha'] as String;
+        final targetSha = row['target_sha'] as String;
+        // R47 Guard: Reject Turkish fallback text disguised as another language.
+        if (sourceLang != targetLang && sourceSha == targetSha) {
+          continue;
+        }
+        aligned.add(
+          AlignedTranslation(
+            alignmentId: row['alignment_id'] as String,
+            sourcePassageId: PassageId(row['source_passage_id'] as String),
+            targetPassageId: PassageId(row['target_passage_id'] as String),
+            targetLangCode: targetLang,
+            targetScriptCode: row['target_script'] as String,
+            targetText: row['target_text'] as String,
+            publisherName: row['target_publisher'] as String,
+            translatorName: row['target_translator'] as String?,
+            relationType: _parseRelation(row['relation_type'] as String),
+            confidenceScore: (row['confidence_score'] as num).toDouble(),
+            approvalStatus: AlignmentApprovalStatus.approved,
+          ),
+        );
+      }
+
+      return Success<List<AlignedTranslation>, DomainFailure>(aligned);
+    } catch (e) {
+      return FailureResult<List<AlignedTranslation>, DomainFailure>(
+        CorpusNotFoundFailure('SQLite alignment lookup failed: $e'),
+      );
+    }
+  }
+
+  AlignmentRelationType _parseRelation(String raw) {
+    return switch (raw) {
+      '1:n' => AlignmentRelationType.oneToMany,
+      'n:m' => AlignmentRelationType.manyToMany,
+      'approximate' => AlignmentRelationType.approximate,
+      _ => AlignmentRelationType.oneToOne,
+    };
+  }
+
+  List<String> _expandTokensWithLexicon(String rawQuery) {
+    final baseTokens = _normalizer.tokenize(rawQuery);
+    if (baseTokens.isEmpty) return const <String>[];
+    final expanded = <String>{...baseTokens};
+
+    final placeholders = List<String>.filled(baseTokens.length, '?').join(',');
+    final rows = _db.select(
+      '''
+      SELECT DISTINCT l.normalized_headword
+      FROM lexicon_synonyms s
+      JOIN lexicon_entries l ON l.entry_id = s.entry_id
+      WHERE s.synonym_normalized IN ($placeholders)
+      ''',
+      baseTokens.toList(growable: false),
+    );
+    for (final row in rows) {
+      final hw = (row['normalized_headword'] as String?) ?? '';
+      if (hw.length >= 2) expanded.add(hw);
+    }
+
+    return expanded.toList(growable: false);
+  }
+
+  Passage _mapPassage(Row row) {
+    return Passage(
+      id: PassageId(row['passage_id'] as String),
+      editionId: row['edition_id'] as String,
+      workId: row['work_id'] as String,
+      workTitle: row['canonical_title'] as String,
+      publisherName: row['publisher_name'] as String,
+      chapterPath: row['chapter_path'] as String,
+      seqNo: row['seq_no'] as int,
+      pageRef: row['page_ref'] as String,
+      originalText: row['original_text'] as String,
+      sha256Utf8: Sha256Hex(row['sha256_utf8'] as String),
+      speakerRole: _parseSpeakerRole(row['speaker_role'] as String),
+      speakerName: row['speaker_name'] as String,
+      recipientName: row['recipient_name'] as String?,
+      duplicateClusterId: row['duplicate_cluster_id'] as String?,
+    );
+  }
+
+  SpeakerRole _parseSpeakerRole(String raw) {
+    return switch (raw) {
+      'recipient' => SpeakerRole.recipient,
+      'quoted_person' => SpeakerRole.quotedPerson,
+      'quran_verse' => SpeakerRole.quranVerse,
+      'hadith' => SpeakerRole.hadith,
+      'prayer' => SpeakerRole.prayer,
+      'editorial_header' => SpeakerRole.editorialHeader,
+      _ => SpeakerRole.author,
+    };
+  }
+}

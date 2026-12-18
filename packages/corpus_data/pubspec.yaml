@@ -1,0 +1,17 @@
+name: corpus_data
+description: Data adapters for corpus reading, SQLite FTS5 hybrid search, Turkish/Ottoman normalization, lexicon, and synthetic test repository.
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.6.0
+
+dependencies:
+  core_domain: any
+  corpus_domain: any
+  sqlite3: ^2.7.5
+
+dev_dependencies:
+  lints: ^5.1.1
+  test: ^1.25.0

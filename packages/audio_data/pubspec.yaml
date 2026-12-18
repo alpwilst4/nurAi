@@ -1,0 +1,17 @@
+name: audio_data
+description: Data adapters for sentence-synced audio catalog (SQLite & synthetic) and playback controller enforcing sacred-text verification.
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.6.0
+
+dependencies:
+  audio_domain: any
+  core_domain: any
+  sqlite3: ^2.7.5
+
+dev_dependencies:
+  lints: ^5.1.1
+  test: ^1.25.0

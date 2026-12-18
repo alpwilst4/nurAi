@@ -1,0 +1,16 @@
+name: corpus_domain
+description: Pure Dart domain entities, narrow ISP ports, and SHA-256 citation verification for Risale-i Nur corpus.
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.6.0
+
+dependencies:
+  core_domain: any
+  crypto: ^3.0.6
+
+dev_dependencies:
+  lints: ^5.1.1
+  test: ^1.25.0

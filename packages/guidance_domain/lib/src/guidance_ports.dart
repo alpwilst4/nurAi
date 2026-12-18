@@ -1,0 +1,37 @@
+import 'package:core_domain/core_domain.dart';
+import 'package:corpus_domain/corpus_domain.dart';
+
+import 'guidance_models.dart';
+
+/// Extracts closed-taxonomy situation theme codes from a user's personal story.
+abstract interface class NarrativeThemeExtractorPort {
+  Future<List<String>> extractThemeCodes({
+    required String userText,
+    required List<SituationTheme> availableThemes,
+  });
+}
+
+/// Request object passed to any Liskov-substitutable GroundedResponderPort.
+final class GroundedResponseRequest {
+  const GroundedResponseRequest({
+    required this.userText,
+    required this.detectedThemeCodes,
+    required this.verifiedCitations,
+    required this.approvedEditorCards,
+    this.boundaryNotice,
+  });
+
+  final String userText;
+  final List<String> detectedThemeCodes;
+  final List<VerifiedCitation> verifiedCitations;
+  final List<VerifiedBridgeCard> approvedEditorCards;
+  final String? boundaryNotice;
+}
+
+/// LSP Port: Both EditorCardOnlyResponder (3-4 GB) and LocalLlmGroundedResponder (6 GB+)
+/// satisfy this identical contract without leaking hardware branches to callers.
+abstract interface class GroundedResponderPort {
+  Future<Result<GroundedAnswer, DomainFailure>> composeAnswer(
+    GroundedResponseRequest request,
+  );
+}

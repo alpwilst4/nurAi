@@ -1,0 +1,18 @@
+name: vault_data
+description: Isolated local SQLite personal vault and client-side AES-256-GCM E2EE backup crypto adapter.
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.6.0
+
+dependencies:
+  core_domain: any
+  cryptography: ^2.7.0
+  sqlite3: ^2.7.5
+  vault_domain: any
+
+dev_dependencies:
+  lints: ^5.1.1
+  test: ^1.25.0
