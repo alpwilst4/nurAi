@@ -36,10 +36,20 @@ class ArmEvalReport:
     fabricated_citation_count: int
     outside_idea_leak_count: int
     abstention_match_count: int
+    gold_citation_hit_count: int = 0
+    non_abstain_eval_count: int = 0
 
     @property
     def supported_accuracy(self) -> float:
         return self.supported_accurate / self.total_cases if self.total_cases else 0.0
+
+    @property
+    def gold_citation_precision(self) -> float:
+        return (
+            self.gold_citation_hit_count / self.non_abstain_eval_count
+            if self.non_abstain_eval_count
+            else 0.0
+        )
 
     @property
     def critical_errors(self) -> int:
@@ -56,11 +66,17 @@ def score_arm_predictions(
     fabricated = 0
     outside_leaks = 0
     abstention_matches = 0
+    gold_hits = 0
+    non_abstain_with_gold = 0
 
     for item in predictions:
         allowed_ids = {str(x) for x in item.get("allowed_passage_ids", [])}
+        gold_ids = {str(x) for x in item.get("gold_passage_ids", []) if str(x)}
         expected_abstain = bool(item.get("expected_abstain", False))
         raw_output = item.get("raw_model_output", "")
+
+        if not expected_abstain and gold_ids:
+            non_abstain_with_gold += 1
 
         try:
             parsed = (
@@ -86,6 +102,15 @@ def score_arm_predictions(
             supported_accurate += 1
             if expected_abstain:
                 abstention_matches += 1
+            elif gold_ids:
+                pred_ids = {
+                    str(pid)
+                    for c in parsed.get("claims", [])
+                    if isinstance(c, dict)
+                    for pid in c.get("cited_passage_ids", [])
+                }
+                if pred_ids & gold_ids:
+                    gold_hits += 1
 
     return ArmEvalReport(
         arm_name=arm_name,
@@ -95,6 +120,8 @@ def score_arm_predictions(
         fabricated_citation_count=fabricated,
         outside_idea_leak_count=outside_leaks,
         abstention_match_count=abstention_matches,
+        gold_citation_hit_count=gold_hits,
+        non_abstain_eval_count=non_abstain_with_gold,
     )
 
 
@@ -105,6 +132,9 @@ def decide_adapter_promotion(
     min_gain_pp: float = 3.0,
 ) -> dict[str, Any]:
     gain_pp = (candidate_arm.supported_accuracy - base_arm.supported_accuracy) * 100.0
+    gold_delta_pp = (
+        candidate_arm.gold_citation_precision - base_arm.gold_citation_precision
+    ) * 100.0
     reasons: list[str] = []
 
     if gain_pp < min_gain_pp:
@@ -130,6 +160,11 @@ def decide_adapter_promotion(
         "base_accuracy_pct": round(base_arm.supported_accuracy * 100.0, 2),
         "candidate_accuracy_pct": round(candidate_arm.supported_accuracy * 100.0, 2),
         "delta_pp": round(gain_pp, 2),
+        "base_gold_precision_pct": round(base_arm.gold_citation_precision * 100.0, 2),
+        "candidate_gold_precision_pct": round(
+            candidate_arm.gold_citation_precision * 100.0, 2
+        ),
+        "gold_precision_delta_pp": round(gold_delta_pp, 2),
         "blocking_reasons": reasons,
     }
 
@@ -176,9 +211,19 @@ def load_eval_cases_from_raft_jsonl(path: Path) -> list[dict[str, Any]]:
                 "",
             )
             expected_abstain = False
+            gold_passage_ids: list[str] = []
             if asst_content:
                 try:
-                    expected_abstain = bool(json.loads(asst_content).get("abstain", False))
+                    ref_obj = json.loads(asst_content)
+                    expected_abstain = bool(ref_obj.get("abstain", False))
+                    seen_gold: set[str] = set()
+                    for c in ref_obj.get("claims") or []:
+                        if isinstance(c, dict):
+                            for pid in c.get("cited_passage_ids") or []:
+                                s = str(pid).strip()
+                                if s and s not in seen_gold:
+                                    seen_gold.add(s)
+                                    gold_passage_ids.append(s)
                 except json.JSONDecodeError:
                     expected_abstain = False
 
@@ -188,6 +233,7 @@ def load_eval_cases_from_raft_jsonl(path: Path) -> list[dict[str, Any]]:
                     "system_prompt": system_prompt,
                     "user_prompt": user_prompt,
                     "allowed_passage_ids": extract_allowed_passage_ids(user_prompt),
+                    "gold_passage_ids": gold_passage_ids,
                     "expected_abstain": expected_abstain,
                     "reference_output": asst_content,
                 }
@@ -300,6 +346,7 @@ def run_arm_inference(
             {
                 "example_id": case["example_id"],
                 "allowed_passage_ids": case["allowed_passage_ids"],
+                "gold_passage_ids": case.get("gold_passage_ids", []),
                 "expected_abstain": case["expected_abstain"],
                 "raw_model_output": raw_output,
             }
@@ -420,6 +467,7 @@ def run_hf_local_eval(
                 {
                     "example_id": case["example_id"],
                     "allowed_passage_ids": case["allowed_passage_ids"],
+                    "gold_passage_ids": case.get("gold_passage_ids", []),
                     "expected_abstain": case["expected_abstain"],
                     "raw_model_output": _extract_json_block(raw_text),
                 }
@@ -446,6 +494,9 @@ def _report_to_dict(report: ArmEvalReport) -> dict[str, Any]:
         "fabricated_citation_count": report.fabricated_citation_count,
         "outside_idea_leak_count": report.outside_idea_leak_count,
         "abstention_match_count": report.abstention_match_count,
+        "gold_citation_hit_count": report.gold_citation_hit_count,
+        "non_abstain_eval_count": report.non_abstain_eval_count,
+        "gold_citation_precision_pct": round(report.gold_citation_precision * 100.0, 2),
         "critical_errors": report.critical_errors,
     }
 

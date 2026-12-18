@@ -489,6 +489,42 @@ class TrainingPipelineTests(unittest.TestCase):
         for cell in code_cells:
             ast.parse("".join(cell["source"]))
 
+    def test_teacher_v2b_prompt_parity_think_strip_and_chat_template_fallback(self) -> None:
+        from build_closed_world_dataset import MAX_PASSAGE_CONTEXT_CHARS
+        from teacher_draft_generator import (  # type: ignore
+            _apply_chat_template_no_think,
+            _build_teacher_user_prompt,
+            _extract_json_block,
+        )
+
+        # 1. Teacher user prompt strictly respects MAX_PASSAGE_CONTEXT_CHARS (1100)
+        long_p = {
+            "passage_id": "TR-SOZLER-00010",
+            "work_title": "Sözler",
+            "chapter_path": "Onuncu Söz",
+            "original_text": " ".join(["hakikat"] * 400),
+        }
+        prompt = _build_teacher_user_prompt(long_p)
+        self.assertIn("HEDEF_TUR:", prompt)
+        metin_body = prompt.split("METIN:\n", 1)[1]
+        self.assertLessEqual(len(metin_body), MAX_PASSAGE_CONTEXT_CHARS)
+
+        # 2. <think>...</think> blocks are stripped before JSON extraction
+        with_think = '<think>reasoning...</think>\n```json\n{"abstain": false}\n```'
+        self.assertEqual(_extract_json_block(with_think), '{"abstain": false}')
+
+        # 3. _apply_chat_template_no_think passes enable_thinking=False when supported and falls back cleanly
+        class _Qwen3Tok:
+            def apply_chat_template(self, msgs, tokenize=False, add_generation_prompt=True, enable_thinking=True):
+                return f"qwen3:thinking={enable_thinking}"
+
+        class _LegacyTok:
+            def apply_chat_template(self, msgs, tokenize=False, add_generation_prompt=True):
+                return "legacy:ok"
+
+        self.assertEqual(_apply_chat_template_no_think(_Qwen3Tok(), []), "qwen3:thinking=False")
+        self.assertEqual(_apply_chat_template_no_think(_LegacyTok(), []), "legacy:ok")
+
 
 if __name__ == "__main__":
     unittest.main()
