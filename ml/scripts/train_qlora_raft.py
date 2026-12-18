@@ -14,6 +14,7 @@ import argparse
 import hashlib
 import inspect
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -102,10 +103,27 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     train_sha = sha256_file(args.train_jsonl)
     val_sha = sha256_file(args.val_jsonl)
 
+    epochs = args.epochs or recipe["epochs"]
+    micro_batch = args.micro_batch or recipe["micro_batch_size"]
+    grad_accum = (
+        args.grad_accum
+        if args.grad_accum is not None
+        else max(1, recipe["effective_batch_size"] // max(1, micro_batch))
+    )
+    effective_batch_size = max(1, micro_batch * grad_accum)
+    estimated_total_steps = max(
+        1, math.ceil(train_count / effective_batch_size) * epochs
+    )
+    default_interval = min(
+        recipe["checkpoint_every_steps"], max(1, estimated_total_steps // 4)
+    )
+    effective_eval_steps = args.eval_steps or default_interval
+    effective_save_steps = args.save_steps or effective_eval_steps
+
     budget = forecast_colab_budget(
         num_examples=train_count,
         avg_seq_tokens=args.avg_tokens_estimate,
-        epochs=args.epochs or recipe["epochs"],
+        epochs=epochs,
         tokens_per_sec=args.est_tok_per_sec,
         cu_per_hour=args.cu_per_hour,
     )
@@ -116,12 +134,17 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         "base_model_id": args.base_model,
         "seed": args.seed,
         "learning_rate": args.lr,
-        "epochs": args.epochs or recipe["epochs"],
+        "epochs": epochs,
         "max_seq_len": recipe["max_seq_len"],
+        "micro_batch_size": micro_batch,
+        "gradient_accumulation_steps": grad_accum,
+        "effective_batch_size": effective_batch_size,
+        "estimated_total_steps": estimated_total_steps,
         "lora_r": recipe["lora_r"],
         "lora_alpha": recipe["lora_alpha"],
         "lora_dropout": recipe["lora_dropout"],
-        "checkpoint_every_steps": recipe["checkpoint_every_steps"],
+        "checkpoint_every_steps": effective_save_steps,
+        "eval_steps": effective_eval_steps,
         "loss_scope": recipe["loss_scope"],
         "train_examples": train_count,
         "val_examples": val_count,
@@ -196,16 +219,17 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         data_files={"train": str(args.train_jsonl), "validation": str(args.val_jsonl)},
     )
 
-    grad_accum = max(
-        1, recipe["effective_batch_size"] // max(1, recipe["micro_batch_size"])
-    )
-
     sft_params = inspect.signature(SFTConfig.__init__).parameters
+    can_load_best = (
+        val_count > 0
+        and effective_save_steps == effective_eval_steps
+        and effective_eval_steps <= estimated_total_steps
+    )
     raw_sft_kwargs: dict[str, Any] = {
         "output_dir": str(args.output_dir),
-        "num_train_epochs": args.epochs or recipe["epochs"],
-        "per_device_train_batch_size": recipe["micro_batch_size"],
-        "per_device_eval_batch_size": recipe["micro_batch_size"],
+        "num_train_epochs": epochs,
+        "per_device_train_batch_size": micro_batch,
+        "per_device_eval_batch_size": micro_batch,
         "gradient_accumulation_steps": grad_accum,
         "learning_rate": args.lr,
         "warmup_ratio": recipe["warmup_ratio"],
@@ -216,16 +240,20 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         "fp16": not use_bf16,
         "gradient_checkpointing": True,
         "save_strategy": "steps",
-        "save_steps": recipe["checkpoint_every_steps"],
-        "eval_strategy": "steps",
-        "evaluation_strategy": "steps",
-        "eval_steps": recipe["checkpoint_every_steps"],
+        "save_steps": effective_save_steps,
+        "eval_strategy": "steps" if val_count > 0 else "no",
+        "evaluation_strategy": "steps" if val_count > 0 else "no",
+        "eval_steps": effective_eval_steps,
+        "load_best_model_at_end": can_load_best,
         "save_total_limit": 3,
-        "logging_steps": 10,
+        "logging_steps": max(1, min(10, effective_eval_steps)),
         "seed": args.seed,
         "assistant_only_loss": supports_assistant_only_loss,
         "report_to": "none",
     }
+    if can_load_best:
+        raw_sft_kwargs["metric_for_best_model"] = "eval_loss"
+        raw_sft_kwargs["greater_is_better"] = False
     filtered_sft_kwargs = {
         k: v for k, v in raw_sft_kwargs.items() if k in sft_params
     }
@@ -274,6 +302,10 @@ def main() -> None:
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--lr", type=float, default=1e-4)
     parser.add_argument("--epochs", type=int, default=1)
+    parser.add_argument("--micro-batch", type=int, default=None)
+    parser.add_argument("--grad-accum", type=int, default=None)
+    parser.add_argument("--eval-steps", type=int, default=None)
+    parser.add_argument("--save-steps", type=int, default=None)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--dry-run", action="store_true")

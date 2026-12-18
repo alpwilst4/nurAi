@@ -13,7 +13,7 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
   const LocalLlmGroundedResponder({
     required LocalInferenceEnginePort engine,
     ClosedWorldEntailmentGate? entailmentGate,
-    this.maxOutputTokens = 280,
+    this.maxOutputTokens = 384,
   })  : _engine = engine,
         _entailmentGate = entailmentGate ?? const ClosedWorldEntailmentGate();
 
@@ -21,11 +21,15 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
   final ClosedWorldEntailmentGate _entailmentGate;
   final int maxOutputTokens;
 
-  static const String _closedWorldSystemPrompt =
+  static const String closedWorldSystemPrompt =
       'Sen yalnizca verilen Risale-i Nur pasajlarina dayanan kapali-dunya bir aciklama motorusun. '
-      'Asla alinti metni uretme; yalnizca verilen passage_id kimliklerine atif yap. '
+      'Asla alinti metni uretme; yalnizca IZINLI_PASAJLAR icindeki passage_id kimliklerine atif yap. '
       'Kulliyat disindan psikoloji, terapi, kisisel gelisim, baska kitap veya kisisel fetva uretme. '
-      'Yalnizca tanimli JSON semasini dondur.';
+      'Yalnizca su gecerli JSON semasini dondur (ekstra metin veya markdown yazma): '
+      '{"detected_theme_codes":["tema_kodu"],"claims":[{"claim_type":"passage_summary|lexical_gloss|situation_bridge",'
+      '"text":"kisa Turkce aciklama","cited_passage_ids":["PASAJ_ID"],"contains_personal_verdict":false}],"abstain":false}. '
+      'Verilen pasajlar soruyu dogrudan desteklemiyorsa claims dizisini bos birak ve abstain degerini true yap: '
+      '{"detected_theme_codes":[],"claims":[],"abstain":true}.';
 
   @override
   Future<Result<GroundedAnswer, DomainFailure>> composeAnswer(
@@ -51,7 +55,7 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
         'KULLANICI_ANLATIMI:\n${request.userText}\n\nIZINLI_PASAJLAR:\n$evidenceBuffer';
 
     final rawOutput = await _engine.generateConstrainedJson(
-      systemInstruction: _closedWorldSystemPrompt,
+      systemInstruction: closedWorldSystemPrompt,
       promptPayload: payload,
       jsonGrammarSchema: dynamicGrammar,
       maxOutputTokens: maxOutputTokens,
