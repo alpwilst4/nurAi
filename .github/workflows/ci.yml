@@ -38,6 +38,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install pnpm
+        run: npm install -g pnpm@11
+      - name: Build synthetic corpus pack for E2E test
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build-synthetic-pack
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
