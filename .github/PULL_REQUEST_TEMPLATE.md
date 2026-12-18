@@ -18,7 +18,7 @@ Closes #
 
 ## Review Kontrol Listesi
 
-- [ ] İlgili Issue açıldı / incelendi ve kodlamadan önce `/plan` ile planlandı
-- [ ] Commit mesajları kısa, açıklayıcı ve insan eliyle yazılmış gibi doğal (AI/bot imzası yok)
-- [ ] `risale_kulliyat/`, `.env`, `*.pem`, `*.key` gibi telifli/gizli dosyalar commit'e girmedi
-- [ ] Değişiklikler diff üzerinden gözden geçirildi; tekrar-review ve onay sonrası merge edilecek
+- [ ] İlgili Issue açıldı / incelendi ve kodlamadan önce planlandı
+- [ ] Commit mesajları kısa, açıklayıcı ve tutarlı
+- [ ] `risale_kulliyat/`, eğitim verileri, model ağırlıkları, `.env`, `*.pem`, `*.key` gibi dosyalar commit'e girmedi
+- [ ] Değişiklikler diff üzerinden gözden geçirildi; ikinci onay sonrası merge edilecek

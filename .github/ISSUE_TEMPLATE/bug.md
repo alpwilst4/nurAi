@@ -19,6 +19,6 @@ labels: bug
 - **Beklenen:** 
 - **Gerçekleşen:** 
 
-## `/plan` Çözüm Planı
+## Çözüm Planı
 
 <!-- Kök neden ve düzeltme adımları -->

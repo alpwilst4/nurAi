@@ -13,12 +13,12 @@ labels: enhancement
 
 - 
 
-## `/plan` Planlama Notları
+## Teknik Plan Notları
 
-<!-- İnceleme ve `/plan` sonrası netleşen adımlar, etkilenecek dosyalar ve riskler -->
+<!-- İnceleme sonrası netleşen adımlar, etkilenecek dosyalar ve riskler -->
 
 ## Kabul Kriterleri
 
-- [ ] `/plan` ile planlama yapıldı
+- [ ] Uygulama öncesi teknik plan netleştirildi
 - [ ] İlgili testler (`ml/tests`, `pnpm -r test`, `flutter analyze` / `flutter test`) eklendi ve geçti
-- [ ] PR açıldı, diff review edildi ve tekrar-review sonrası merge onayı alındı
+- [ ] PR açıldı, diff gözden geçirildi ve onay sonrası merge edildi
