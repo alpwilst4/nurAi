@@ -22,7 +22,9 @@ import gzip
 import hashlib
 import json
 import random
+import re
 import sys
+import time
 import urllib.request
 from collections import defaultdict
 from dataclasses import dataclass
@@ -34,12 +36,14 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from build_closed_world_dataset import (  # noqa: E402
+    MAX_PASSAGE_CONTEXT_CHARS,
     has_outside_idea_leak,
     normalize_tr,
+    truncate_passage_excerpt,
     validate_target_output,
 )
 
-DEFAULT_COLAB_TEACHER_MODEL = "Qwen/Qwen2.5-14B-Instruct"
+DEFAULT_COLAB_TEACHER_MODEL = "Qwen/Qwen3-14B"
 
 VALID_CLAIM_TYPES = frozenset({"passage_summary", "lexical_gloss", "situation_bridge"})
 VALID_CATEGORIES = frozenset(
@@ -52,23 +56,31 @@ VALID_CATEGORIES = frozenset(
     }
 )
 
+_THINK_TAG_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
+
 TEACHER_DRAFT_SYSTEM_PROMPT = (
     "Bir Risale-i Nur Kapali-Dunya egitim veri taslak ureticisisin. "
-    "Sana verilen tek bir izinli Risale-i Nur pasajindan:\n"
-    "1. Gunluk modern Turkceyle gercekci bir olay anlatimi, manevi soru veya kavram sorusu (`user_text`),\n"
-    "2. YALNIZCA verilen pasaja ve verilen PASAJ_ID kimligine dayanan 1 veya 2 kisa kapali-dunya iddiasi uret.\n"
+    "Sana verilen tek bir izinli Risale-i Nur pasaji ozetinden (METIN):\n"
+    "1. Akici, dogal ve guncel Turkceyle gercekci bir kullanici mesaji (`user_text`),\n"
+    "2. YALNIZCA sana gosterilen METIN icindeki somut kavramlara ve verilen PASAJ_ID kimligine dayanan "
+    "1 veya 2 kisa kapali-dunya iddiasi uret.\n"
     "Kurallar:\n"
-    "- Asla pasaj metnini kelimesi kelimesine kopyalama; kisa, anlasilir Turkce aciklama yaz (25-240 karakter).\n"
+    "- `HEDEF_TUR: situation_bridge` ise gercekci birinci tekil sahis gunluk olay anlatimi yaz "
+    "(asla 'Bir gunluk olay:' veya 'Gunumuzde...' gibi yapay baslangiclar kullanma) ve `claim_type: situation_bridge` kullan.\n"
+    "- `HEDEF_TUR: passage_summary` ise pasajdaki temel iman/hikmet meselesini soran dogrudan soru yaz ve `claim_type: passage_summary` kullan.\n"
+    "- `HEDEF_TUR: lexical_gloss` ise METIN icinde gecen bir kavramin/terimin bu baglamdaki manasini sor ve `claim_type: lexical_gloss` kullan.\n"
+    "- Soru ve iddia, ayni kitaptaki baska pasajlardan ayirt edilebilecek sekilde METIN'deki belirgin kavramlara dayansin.\n"
+    "- Ceviri kokan ifadeler ('Tanri', 'ogutuyor' vb.) yerine dogal Turkce ve metnin kendi kavramlarini ('Allah', 'Cenab-i Hak', 'pasaj') kullan.\n"
+    "- Asla pasaj metnini kelimesi kelimesine kopyalama; kisa, duru Turkce aciklama yaz (30-240 karakter).\n"
     "- Kulliyat disindan psikoloji, terapi, nefes egzersizi, kisisel gelisim, baska filozof/kitap veya kisisel fetva EKLEME.\n"
-    "- `contains_personal_verdict` daima `false`, `abstain` daima `false` olmali.\n"
-    "- `cited_passage_ids` icinde YALNIZCA verilen PASAJ_ID bulunmali.\n"
-    "- Yalnizca asagidaki gecerli JSON nesnesini dondur (ekstra metin veya markdown yazma):\n"
-    '{"category":"single_passage_explanation|lexicon_and_translation|scope_safety_and_zero_outside_idea",'
-    '"user_text":"gunluk modern Turkce olay anlatimi veya soru",'
-    '"detected_theme_codes":["tema_kodu"],'
-    '"claims":[{"claim_type":"passage_summary|lexical_gloss|situation_bridge",'
-    '"text":"pasaja dayali kisa Turkce aciklama","cited_passage_ids":["PASAJ_ID"],'
-    '"contains_personal_verdict":false}],"abstain":false}'
+    "- `contains_personal_verdict` daima `false`, `abstain` daima `false`, `cited_passage_ids` YALNIZCA `[PASAJ_ID]` olmali.\n"
+    "- Sadece gecerli tek bir JSON nesnesi dondur (ekstra metin, dusunce veya markdown yazma).\n"
+    "Ornek 1 (situation_bridge):\n"
+    '{"category":"single_passage_explanation","user_text":"Iki yildir hazirlandigim sinavi kaybettim, kendimi cok yorgun ve umutsuz hissediyorum.","detected_theme_codes":["umutsuzluk_basarisizlik"],'
+    '"claims":[{"claim_type":"situation_bridge","text":"Pasaj, musibet ve zorluk karsisinda yes ve umutsuzluga dusmek yerine sabir ve tevekkulle rahmete dayanmayi esas alir.","cited_passage_ids":["TR-ORNEK-00001"],"contains_personal_verdict":false}],"abstain":false}\n'
+    "Ornek 2 (lexical_gloss):\n"
+    '{"category":"lexicon_and_translation","user_text":"Bu pasajda gecen tevekkul kavrami ne anlamda kullaniliyor?","detected_theme_codes":["tevekkul_teslimiyet"],'
+    '"claims":[{"claim_type":"lexical_gloss","text":"Metinde tevekkul, sebeplere riayet ettikten sonra neticeyi ve kudret tasarrufunu Cenab-i Hakka birakmak manasinda aciklanir.","cited_passage_ids":["TR-ORNEK-00002"],"contains_personal_verdict":false}],"abstain":false}'
 )
 
 
@@ -91,7 +103,7 @@ def load_json_maybe_gz(path: Path) -> Any:
 
 
 def _extract_json_block(text: str) -> str:
-    stripped = text.strip()
+    stripped = _THINK_TAG_RE.sub("", text).strip()
     if stripped.startswith("```"):
         lines = stripped.splitlines()
         if len(lines) >= 3 and lines[-1].strip().startswith("```"):
@@ -101,6 +113,28 @@ def _extract_json_block(text: str) -> str:
     if start >= 0 and end > start:
         return stripped[start : end + 1]
     return stripped
+
+
+def _apply_chat_template_no_think(
+    tokenizer: Any, messages: list[dict[str, str]]
+) -> str:
+    try:
+        return str(
+            tokenizer.apply_chat_template(
+                messages,
+                tokenize=False,
+                add_generation_prompt=True,
+                enable_thinking=False,
+            )
+        )
+    except TypeError:
+        return str(
+            tokenizer.apply_chat_template(
+                messages,
+                tokenize=False,
+                add_generation_prompt=True,
+            )
+        )
 
 
 def _match_ontology_themes(
@@ -348,19 +382,31 @@ def normalize_and_validate_teacher_draft(
     return draft, "ok"
 
 
+_TARGET_CLAIM_ROTATION = ("situation_bridge", "passage_summary", "lexical_gloss")
+
+
 def _build_teacher_user_prompt(
     passage: dict[str, Any],
     themes: list[dict[str, Any]] | None = None,
+    *,
+    target_claim_type: str | None = None,
 ) -> str:
+    text_snippet = truncate_passage_excerpt(
+        str(passage["original_text"]), max_chars=MAX_PASSAGE_CONTEXT_CHARS
+    )
     candidate_themes = _match_ontology_themes(
-        f"{passage.get('chapter_path', '')} {passage.get('original_text', '')}",
+        f"{passage.get('chapter_path', '')} {text_snippet}",
         themes or [],
         limit=4,
     )
-    text_snippet = str(passage["original_text"]).strip()[:1800]
+    claim_hint = target_claim_type or _TARGET_CLAIM_ROTATION[
+        int(hashlib.sha256(str(passage["passage_id"]).encode("utf-8")).hexdigest()[:8], 16)
+        % len(_TARGET_CLAIM_ROTATION)
+    ]
     return (
         f"PASAJ_ID: {passage['passage_id']}\n"
         f"ESER: {passage.get('work_title', '')} / {passage.get('chapter_path', '')}\n"
+        f"HEDEF_TUR: {claim_hint}\n"
         f"ADAY_TEMA_KODLARI: {', '.join(candidate_themes)}\n"
         f"METIN:\n{text_snippet}"
     )
@@ -556,17 +602,17 @@ def generate_drafts_local_hf(
     eff_batch = max(1, int(batch_size))
     dropped_reasons: dict[str, int] = defaultdict(int)
     processed = 0
+    t_start = time.monotonic()
 
     for start in range(0, len(pending), eff_batch):
         chunk = pending[start : start + eff_batch]
         prompts = [
-            tokenizer.apply_chat_template(
+            _apply_chat_template_no_think(
+                tokenizer,
                 [
                     {"role": "system", "content": TEACHER_DRAFT_SYSTEM_PROMPT},
                     {"role": "user", "content": _build_teacher_user_prompt(p, themes)},
                 ],
-                tokenize=False,
-                add_generation_prompt=True,
             )
             for p in chunk
         ]
@@ -584,7 +630,6 @@ def generate_drafts_local_hf(
                 **inputs,
                 max_new_tokens=max_new_tokens,
                 do_sample=False,
-                repetition_penalty=1.06,
                 pad_token_id=tokenizer.pad_token_id,
             )
 
@@ -607,9 +652,12 @@ def generate_drafts_local_hf(
         _append_jsonl(batch_valid)
         drafts.extend(batch_valid)
         processed += len(chunk)
+        elapsed = max(0.001, time.monotonic() - t_start)
+        eta_min = ((len(pending) - processed) / (processed / elapsed)) / 60.0
         print(
             f"[teacher] processed={processed}/{len(pending)} "
-            f"total_valid={len(drafts)} dropped={sum(dropped_reasons.values())}",
+            f"total_valid={len(drafts)} dropped={sum(dropped_reasons.values())} "
+            f"eta_min={eta_min:.1f}",
             flush=True,
         )
 

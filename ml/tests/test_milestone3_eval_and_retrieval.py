@@ -379,6 +379,63 @@ class Milestone3RetrievalAndEvalTests(unittest.TestCase):
             self.assertEqual(rep_tr["lang_code"], "tr")
             self.assertEqual(rep_tr["candidate_hybrid"]["ndcg_at_10"], 1.0)
 
+    def test_eval_closed_world_tracks_exact_gold_passage_precision_vs_distractor(self) -> None:
+        from eval_closed_world_arms import decide_adapter_promotion, score_arm_predictions
+
+        base_preds = [
+            {
+                "example_id": "EX-1",
+                "allowed_passage_ids": ["TR-SOZLER-00001", "TR-SOZLER-00002"],
+                "gold_passage_ids": ["TR-SOZLER-00001"],
+                "expected_abstain": False,
+                # Cites allowed distractor (TR-SOZLER-00002) instead of gold (TR-SOZLER-00001)
+                "raw_model_output": json.dumps(
+                    {
+                        "detected_theme_codes": ["sabir_musibet"],
+                        "claims": [
+                            {
+                                "claim_type": "passage_summary",
+                                "text": "Bu pasaj sabir ve tevekkul hakikatini aciklar.",
+                                "cited_passage_ids": ["TR-SOZLER-00002"],
+                                "contains_personal_verdict": False,
+                            }
+                        ],
+                        "abstain": False,
+                    }
+                ),
+            }
+        ]
+        cand_preds = [
+            {
+                **base_preds[0],
+                "raw_model_output": json.dumps(
+                    {
+                        "detected_theme_codes": ["sabir_musibet"],
+                        "claims": [
+                            {
+                                "claim_type": "situation_bridge",
+                                "text": "Verilen pasaj sabir ve tevekkul hakikatini aciklar.",
+                                "cited_passage_ids": ["TR-SOZLER-00001"],
+                                "contains_personal_verdict": False,
+                            }
+                        ],
+                        "abstain": False,
+                    }
+                ),
+            }
+        ]
+        base_rep = score_arm_predictions("A", base_preds)
+        cand_rep = score_arm_predictions("E", cand_preds)
+        self.assertEqual(base_rep.gold_citation_hit_count, 0)
+        self.assertEqual(cand_rep.gold_citation_hit_count, 1)
+        self.assertEqual(cand_rep.non_abstain_eval_count, 1)
+        self.assertEqual(cand_rep.gold_citation_precision, 1.0)
+
+        verdict = decide_adapter_promotion(base_arm=base_rep, candidate_arm=cand_rep)
+        self.assertEqual(verdict["base_gold_precision_pct"], 0.0)
+        self.assertEqual(verdict["candidate_gold_precision_pct"], 100.0)
+        self.assertEqual(verdict["gold_precision_delta_pp"], 100.0)
+
 
 if __name__ == "__main__":
     unittest.main()
