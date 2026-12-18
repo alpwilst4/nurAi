@@ -81,3 +81,5 @@ venv/
 .env.*
 *.pem
 *.key
+release_keys/
+*.dart_defines.json

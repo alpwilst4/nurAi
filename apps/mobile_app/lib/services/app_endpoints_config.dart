@@ -43,4 +43,48 @@ final class AppEndpointsConfig {
   final Uri? e2eeSyncBaseUri;
   final String embeddedManifestPublicKeyPem;
   final String releaseChannel;
+
+  bool get isCloudUpdatesConfigured =>
+      manifestBaseUri != null &&
+      cdnBaseUri != null &&
+      embeddedManifestPublicKeyPem.isNotEmpty;
+
+  /// Validates release `--dart-define` configuration without blocking offline-only builds.
+  List<String> validateProductionConfig() {
+    final errors = <String>[];
+    if (releaseChannel != 'stable' && releaseChannel != 'canary') {
+      errors.add('NURAI_RELEASE_CHANNEL must be "stable" or "canary".');
+    }
+
+    final uris = <(String, Uri?)>[
+      ('NURAI_MANIFEST_BASE_URL', manifestBaseUri),
+      ('NURAI_CDN_BASE_URL', cdnBaseUri),
+      ('NURAI_FEEDBACK_URL', feedbackBaseUri),
+      ('NURAI_SYNC_URL', e2eeSyncBaseUri),
+    ];
+    for (final (name, uri) in uris) {
+      if (uri == null) continue;
+      if (uri.scheme != 'https') {
+        errors.add('$name must use https:// in production.');
+      }
+      if (uri.host == 'localhost' || uri.host == '127.0.0.1') {
+        errors.add('$name must not point to localhost in production.');
+      }
+    }
+
+    if (manifestBaseUri != null) {
+      if (cdnBaseUri == null) {
+        errors.add(
+          'NURAI_CDN_BASE_URL is required when NURAI_MANIFEST_BASE_URL is set.',
+        );
+      }
+      if (!embeddedManifestPublicKeyPem.contains('-----BEGIN PUBLIC KEY-----')) {
+        errors.add(
+          'NURAI_MANIFEST_PUBKEY_PEM must contain a valid SPKI PEM public key.',
+        );
+      }
+    }
+
+    return errors;
+  }
 }
