@@ -364,6 +364,130 @@ class TrainingPipelineTests(unittest.TestCase):
             self.assertFalse(rows[0]["expert_approved"])
             self.assertNotIn("model_id", rows[0])
             self.assertTrue(rows[0]["blind_candidate_slot"].startswith("CANDIDATE_"))
+            # Verify generated draft aligns with build_closed_world_dataset contract
+            self.assertIn("user_text", rows[0])
+            self.assertIn("context_passages", rows[0])
+            self.assertIn("detected_theme_codes", rows[0]["target_json"])
+            self.assertIn("abstain", rows[0]["target_json"])
+
+    def test_teacher_draft_generator_validates_stratifies_and_resumes_from_gz(self) -> None:
+        import gzip
+        from teacher_draft_generator import (  # type: ignore
+            normalize_and_validate_teacher_draft,
+            select_stratified_passages,
+        )
+
+        # Stratified selection balances across works
+        pool = [
+            {
+                "passage_id": f"TR-W{w}-{i:03d}",
+                "work_id": f"WORK-{w}",
+                "work_title": f"Work {w}",
+                "chapter_path": f"Ch {i}",
+                "page_ref": f"s. {i}",
+                "original_text": "İman ve tevekkül hakikati üzerine yeterince uzun örnek pasaj metni " * 2,
+                "allow_model_training": True,
+            }
+            for w in range(3)
+            for i in range(5)
+        ]
+        selected = select_stratified_passages(pool, limit=6, seed=42)
+        self.assertEqual(len(selected), 6)
+        works_picked = {p["work_id"] for p in selected}
+        self.assertEqual(works_picked, {"WORK-0", "WORK-1", "WORK-2"})
+
+        # Validation rejects outside-idea leaks and fabricated IDs
+        bad_leak, reason_leak = normalize_and_validate_teacher_draft(
+            {
+                "user_text": "Stresli bir gün geçirdim, ne yapmalıyım?",
+                "detected_theme_codes": ["hakiki_huzur_marifet"],
+                "claims": [
+                    {
+                        "claim_type": "situation_bridge",
+                        "text": "Her akşam nefes egzersizi ve meditasyon yapmalısın.",
+                        "cited_passage_ids": [pool[0]["passage_id"]],
+                        "contains_personal_verdict": False,
+                    }
+                ],
+                "abstain": False,
+            },
+            passage=pool[0],
+            model_id="Qwen/Qwen2.5-14B-Instruct",
+        )
+        self.assertIsNone(bad_leak)
+        self.assertEqual(reason_leak, "outside_idea_leak")
+
+        # Resumable JSONL CLI on .json.gz does not duplicate rows across runs
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            gz_path = tmp_path / "pool.json.gz"
+            with gzip.open(gz_path, "wt", encoding="utf-8") as fh:
+                json.dump(pool[:4], fh, ensure_ascii=False)
+            out_jsonl = tmp_path / "drafts.jsonl"
+            for _ in range(2):
+                subprocess.check_output(
+                    [
+                        sys.executable,
+                        str(ROOT / "scripts" / "teacher_draft_generator.py"),
+                        "--corpus-json",
+                        str(gz_path),
+                        "--out-jsonl",
+                        str(out_jsonl),
+                        "--limit",
+                        "4",
+                        "--resume",
+                        "--mock",
+                    ],
+                    text=True,
+                )
+            lines = [ln for ln in out_jsonl.read_text("utf-8").splitlines() if ln.strip()]
+            self.assertEqual(len(lines), 4)
+
+    def test_compute_corpus_embeddings_reads_gz_bundle_and_notebook_is_valid_python(self) -> None:
+        import ast
+        import gzip
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            gz_bundle = tmp_path / "bundle.json.gz"
+            with gzip.open(gz_bundle, "wt", encoding="utf-8") as fh:
+                json.dump(
+                    {
+                        "rights": [{"edition_id": "ED-1", "allow_vector_index": True}],
+                        "passages": [
+                            {
+                                "passage_id": "P-GZ-1",
+                                "edition_id": "ED-1",
+                                "chapter_path": "Sözler",
+                                "original_text": "Sıkıştırılmış korpus vektör testi.",
+                            }
+                        ],
+                    },
+                    fh,
+                    ensure_ascii=False,
+                )
+            out_emb = tmp_path / "emb.json"
+            stdout = subprocess.check_output(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts" / "compute_corpus_embeddings.py"),
+                    "--corpus-json",
+                    str(gz_bundle),
+                    "--out-json",
+                    str(out_emb),
+                    "--mock",
+                ],
+                text=True,
+            )
+            rep = json.loads(stdout)
+            self.assertEqual(rep["passage_count"], 1)
+
+        nb_path = ROOT / "notebooks" / "Risale_Nur_Colab_Ultra_QLoRA_RAFT.ipynb"
+        nb = json.loads(nb_path.read_text("utf-8"))
+        code_cells = [c for c in nb["cells"] if c.get("cell_type") == "code"]
+        self.assertGreaterEqual(len(code_cells), 8)
+        for cell in code_cells:
+            ast.parse("".join(cell["source"]))
 
 
 if __name__ == "__main__":

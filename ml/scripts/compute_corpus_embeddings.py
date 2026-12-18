@@ -24,11 +24,19 @@ from __future__ import annotations
 
 import argparse
 import base64
+import gzip
 import hashlib
 import json
 import math
 from pathlib import Path
 from typing import Any
+
+
+def load_json_maybe_gz(path: Path) -> Any:
+    if path.suffix == ".gz":
+        with gzip.open(path, "rt", encoding="utf-8") as fh:
+            return json.load(fh)
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def quantize_float_vector_int8(values: list[float], target_dim: int = 256) -> bytes:
@@ -91,6 +99,7 @@ def compute_embeddings_for_bundle(
         raw_vectors = [_deterministic_mock_vector(t, dim) for t in texts]
     else:
         try:
+            import torch  # type: ignore
             from sentence_transformers import SentenceTransformer  # type: ignore
         except ImportError as exc:
             raise SystemExit(
@@ -98,7 +107,14 @@ def compute_embeddings_for_bundle(
                 "Install via `pip install sentence-transformers torch` or pass --mock."
             ) from exc
 
-        encoder = SentenceTransformer(model_name)
+        if torch.cuda.is_available():
+            device = "cuda"
+        elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+            device = "mps"
+        else:
+            device = "cpu"
+
+        encoder = SentenceTransformer(model_name, device=device)
         encoded = encoder.encode(
             texts,
             batch_size=batch_size,
@@ -137,7 +153,7 @@ def main() -> None:
     parser.add_argument("--mock", action="store_true")
     args = parser.parse_args()
 
-    bundle = json.loads(Path(args.corpus_json).read_text(encoding="utf-8"))
+    bundle = load_json_maybe_gz(Path(args.corpus_json))
     result = compute_embeddings_for_bundle(
         bundle,
         model_name=args.model_name,

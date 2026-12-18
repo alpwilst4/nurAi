@@ -141,6 +141,188 @@ class CorpusTrainingBridgeTests(unittest.TestCase):
             ]
             res = subprocess.run(cmd, capture_output=True, text=True, check=True)
             self.assertIn('"mode": "dry_run"', res.stdout)
+            manifest = json.loads(res.stdout)
+            self.assertIn("eval_steps", manifest)
+            self.assertIn("estimated_total_steps", manifest)
+
+    def test_python_and_dart_closed_world_system_prompts_match_exact_schema_contract(
+        self,
+    ) -> None:
+        import re
+        from build_closed_world_dataset import CLOSED_WORLD_SYSTEM_PROMPT
+
+        dart_path = (
+            ROOT_DIR
+            / "packages"
+            / "guidance_data"
+            / "lib"
+            / "src"
+            / "local_llm_grounded_responder.dart"
+        )
+        dart_src = dart_path.read_text("utf-8")
+        m = re.search(
+            r"static const String closedWorldSystemPrompt\s*=\s*(.*?);\s*$",
+            dart_src,
+            re.DOTALL | re.MULTILINE,
+        )
+        self.assertIsNotNone(m, "closedWorldSystemPrompt not found in Dart responder")
+        assert m is not None
+        dart_prompt = "".join(re.findall(r"'([^']*)'", m.group(1)))
+        self.assertEqual(dart_prompt, CLOSED_WORLD_SYSTEM_PROMPT)
+
+        for required_key in (
+            "detected_theme_codes",
+            "claims",
+            "claim_type",
+            "cited_passage_ids",
+            "contains_personal_verdict",
+            "abstain",
+        ):
+            self.assertIn(required_key, CLOSED_WORLD_SYSTEM_PROMPT)
+
+    def test_bridge_ingests_terminology_and_merges_teacher_drafts_from_gz_pool(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            corpus_dir = tmp_path / "corpus"
+
+            tr_rows = []
+            term_rows = []
+            for i in range(1, 9):
+                slug = "muhakemat" if i > 6 else f"sozler_{i % 2}"
+                ak = f"{slug}::a{i:03d}"
+                tr_rows.append(
+                    {
+                        "id": f"{ak}::tr",
+                        "book_slug": slug,
+                        "book_title": f"Kitap {slug}",
+                        "unit": f"Makam {i}",
+                        "section_index": i,
+                        "section_title": "İttihad ve Tevekkül",
+                        "align_key": ak,
+                        "section_id": f"{slug}/s{i:03d}",
+                        "lang": "tr",
+                        "is_fallback": False,
+                        "text": f"İttihad ve sabır ile iman hakikatine dair izah pasajı ({i}).",
+                    }
+                )
+                term_rows.append(
+                    {
+                        "term_tr": f"ittihad-{i}",
+                        "term_ar": "اتحاد",
+                        "term_en": "unity",
+                        "source_align_keys": [ak],
+                    }
+                )
+
+            _write_jsonl(corpus_dir / "tr" / "sections.jsonl", tr_rows)
+            _write_jsonl(
+                corpus_dir / "ai_training" / "terminology_alignment_tr_ar_en.jsonl",
+                term_rows,
+            )
+
+            base_out = tmp_path / "base_out"
+            base_report = prepare_corpus_training_inputs(
+                corpus_dir=corpus_dir,
+                ontology_json=ONTOLOGY_PATH,
+                out_dir=base_out,
+                holdout_work_id="WORK-MUHAKEMAT",
+                allow_dev_training=True,
+                write_gz_pool=True,
+            )
+            self.assertEqual(base_report["source_counts"]["terminology_alignment"], 8)
+            self.assertTrue((base_out / "corpus_pool.json.gz").is_file())
+            self.assertTrue((base_out / "seed_examples.json.gz").is_file())
+
+            # Create 1 valid unapproved teacher draft + 1 invalid (hallucinated ID) draft
+            pool = json.loads((base_out / "corpus_pool.json").read_text("utf-8"))
+            target_p = next(p for p in pool if p["work_id"] != "WORK-MUHAKEMAT")
+            drafts_path = tmp_path / "teacher_drafts.jsonl"
+            _write_jsonl(
+                drafts_path,
+                [
+                    {
+                        "example_id": f"DRAFT-{target_p['passage_id']}",
+                        "passage_id": target_p["passage_id"],
+                        "category": "single_passage_explanation",
+                        "user_text": "Zor bir dönemden geçerken bu pasaj hangi hakikati vurgular?",
+                        "context_passages": [target_p],
+                        "target_json": {
+                            "detected_theme_codes": ["hakiki_huzur_marifet"],
+                            "claims": [
+                                {
+                                    "claim_type": "situation_bridge",
+                                    "text": "Verilen pasaj iman ve sabır perspektifini merkeze alır.",
+                                    "cited_passage_ids": [target_p["passage_id"]],
+                                    "contains_personal_verdict": False,
+                                }
+                            ],
+                            "abstain": False,
+                        },
+                        "allow_model_training": True,
+                        "is_turkish_fallback": False,
+                        "expert_approved": False,
+                    },
+                    {
+                        "example_id": "DRAFT-BAD",
+                        "passage_id": target_p["passage_id"],
+                        "user_text": "Bu pasajda ne anlatılıyor?",
+                        "context_passages": [target_p],
+                        "target_json": {
+                            "detected_theme_codes": ["hakiki_huzur_marifet"],
+                            "claims": [
+                                {
+                                    "claim_type": "passage_summary",
+                                    "text": "Uydurma pasaj atfı içeren geçersiz kayıt.",
+                                    "cited_passage_ids": ["TR-FAKE-99999"],
+                                    "contains_personal_verdict": False,
+                                }
+                            ],
+                            "abstain": False,
+                        },
+                        "allow_model_training": True,
+                        "is_turkish_fallback": False,
+                        "expert_approved": False,
+                    },
+                ],
+            )
+
+            # Strict mode from gz pool keeps unapproved teacher draft blocked
+            strict_merge_out = tmp_path / "strict_merge"
+            strict_merge = prepare_corpus_training_inputs(
+                from_pool_json=base_out / "corpus_pool.json.gz",
+                seed_examples_json=base_out / "seed_examples.json.gz",
+                teacher_drafts_jsonl=drafts_path,
+                ontology_json=ONTOLOGY_PATH,
+                out_dir=strict_merge_out,
+                holdout_work_id="WORK-MUHAKEMAT",
+                allow_dev_training=False,
+            )
+            self.assertEqual(strict_merge["source_counts"]["teacher_drafts"], 1)
+            self.assertEqual(strict_merge["source_counts"]["teacher_drafts_dropped"], 1)
+            self.assertEqual(strict_merge["source_counts"]["dev_unreviewed_teacher_drafts"], 0)
+            self.assertGreaterEqual(
+                strict_merge["splits"]["train"]["stats"]["dropped_unapproved"]
+                + strict_merge["splits"]["val"]["stats"]["dropped_unapproved"]
+                + strict_merge["splits"]["test"]["stats"]["dropped_unapproved"],
+                1,
+            )
+
+            # Dev mode accepts valid draft and tracks dev_unreviewed_teacher_drafts
+            dev_merge_out = tmp_path / "dev_merge"
+            dev_merge = prepare_corpus_training_inputs(
+                from_pool_json=base_out / "corpus_pool.json.gz",
+                seed_examples_json=base_out / "seed_examples.json.gz",
+                teacher_drafts_jsonl=drafts_path,
+                ontology_json=ONTOLOGY_PATH,
+                out_dir=dev_merge_out,
+                holdout_work_id="WORK-MUHAKEMAT",
+                allow_dev_training=True,
+            )
+            self.assertEqual(dev_merge["source_counts"]["teacher_drafts"], 1)
+            self.assertEqual(dev_merge["source_counts"]["dev_unreviewed_teacher_drafts"], 1)
+            self.assertGreater(dev_merge["splits"]["train"]["raft_rows"], 0)
 
 
 if __name__ == "__main__":
