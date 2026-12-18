@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { createPublicKey } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -8,6 +9,7 @@ import {
 } from './application/build_corpus_pack.ts';
 import { importMultilingualJsonlToBundle } from './application/import_multilingual_jsonl.ts';
 import { importRawTextDirectoryToBundle } from './application/import_raw_corpus.ts';
+import { signUnsignedManifestFile } from './application/sign_manifest_file.ts';
 import {
   generateEphemeralEd25519KeyPair,
   verifySignedPackManifest,
@@ -24,6 +26,63 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../..');
 const schemaSqlPath = resolve(repoRoot, 'docs/database/corpus_pack.sql');
 const outDir = resolve(getArg(args, '--out') ?? resolve(here, '../out'));
+
+const privateKeyPath = getArg(args, '--private-key-pem');
+const publicKeyPath = getArg(args, '--public-key-pem');
+const keyId = getArg(args, '--key-id') ?? 'dev-ephemeral-2026';
+
+function resolveSigningKeys(): {
+  privateKeyPem: string;
+  publicKeyPem?: string;
+} {
+  if (privateKeyPath) {
+    return {
+      privateKeyPem: readFileSync(resolve(privateKeyPath), 'utf8'),
+      publicKeyPem: publicKeyPath
+        ? readFileSync(resolve(publicKeyPath), 'utf8')
+        : undefined,
+    };
+  }
+  const keys = generateEphemeralEd25519KeyPair();
+  return {
+    privateKeyPem: keys.privateKeyPem,
+    publicKeyPem: keys.publicKeyPem,
+  };
+}
+
+const signManifestArg = getArg(args, '--sign-manifest');
+if (signManifestArg) {
+  const unsignedManifestPath = resolve(signManifestArg);
+  const defaultOutManifest = unsignedManifestPath.includes('_unsigned.json')
+    ? unsignedManifestPath.replace('_unsigned.json', '_signed.json')
+    : resolve(dirname(unsignedManifestPath), 'manifest.signed.json');
+  const outManifestPath = resolve(getArg(args, '--out-manifest') ?? defaultOutManifest);
+  const { privateKeyPem, publicKeyPem } = resolveSigningKeys();
+  const signed = signUnsignedManifestFile({
+    unsignedManifestPath,
+    outManifestPath,
+    privateKeyPem,
+    publicKeyPem,
+    keyId,
+  });
+  console.log(
+    JSON.stringify(
+      {
+        status: 'ok',
+        mode: 'sign-manifest',
+        manifestPath: signed.manifestPath,
+        packId: signed.manifest.pack_id,
+        keyId: signed.manifest.key_id,
+        fullArtifactSha256: signed.manifest.full_artifact_sha256,
+        chunkCount: signed.manifest.chunks.length,
+        ed25519Verified: signed.ed25519Verified,
+      },
+      null,
+      2,
+    ),
+  );
+  process.exit(0);
+}
 
 let bundle: CorpusSourceBundle;
 const importMultilingualDir = getArg(args, '--import-multilingual-dir');
@@ -68,6 +127,39 @@ if (importMultilingualDir) {
   bundle = JSON.parse(readFileSync(fixturePath, 'utf8')) as CorpusSourceBundle;
 }
 
+const exportBundleJsonArg = getArg(args, '--export-bundle-json');
+const exportBundleOnly = args.includes('--export-bundle-only');
+let exportedBundlePath: string | undefined;
+if (exportBundleJsonArg) {
+  exportedBundlePath = resolve(exportBundleJsonArg);
+  mkdirSync(dirname(exportedBundlePath), { recursive: true });
+  writeFileSync(exportedBundlePath, `${JSON.stringify(bundle, null, 2)}\n`, 'utf8');
+}
+
+if (exportBundleOnly) {
+  if (!exportedBundlePath) {
+    throw new Error('--export-bundle-only requires --export-bundle-json <path>');
+  }
+  console.log(
+    JSON.stringify(
+      {
+        status: 'ok',
+        mode: 'export-bundle-only',
+        bundlePath: exportedBundlePath,
+        works: bundle.works.length,
+        editions: bundle.editions.length,
+        passages: bundle.passages.length,
+        alignments: bundle.passage_alignments?.length ?? 0,
+        lexicon: bundle.lexicon.length,
+        themes: bundle.situation_themes.length,
+      },
+      null,
+      2,
+    ),
+  );
+  process.exit(0);
+}
+
 const embeddingsPath = getArg(args, '--embeddings-json');
 const precomputedEmbeddings = embeddingsPath
   ? (JSON.parse(
@@ -75,22 +167,7 @@ const precomputedEmbeddings = embeddingsPath
     ) as PrecomputedEmbeddingsInput)
   : undefined;
 
-const privateKeyPath = getArg(args, '--private-key-pem');
-const publicKeyPath = getArg(args, '--public-key-pem');
-const keyId = getArg(args, '--key-id') ?? 'dev-ephemeral-2026';
-
-let privateKeyPem: string;
-let publicKeyPem: string | undefined;
-if (privateKeyPath) {
-  privateKeyPem = readFileSync(resolve(privateKeyPath), 'utf8');
-  publicKeyPem = publicKeyPath
-    ? readFileSync(resolve(publicKeyPath), 'utf8')
-    : undefined;
-} else {
-  const keys = generateEphemeralEd25519KeyPair();
-  privateKeyPem = keys.privateKeyPem;
-  publicKeyPem = keys.publicKeyPem;
-}
+const { privateKeyPem, publicKeyPem } = resolveSigningKeys();
 
 const result = buildSignedCorpusPack({
   bundle,
@@ -101,12 +178,11 @@ const result = buildSignedCorpusPack({
   precomputedEmbeddings,
 });
 
-const verified = publicKeyPem
-  ? verifySignedPackManifest({
-      manifest: result.manifest,
-      publicKey: publicKeyPem,
-    })
-  : true;
+const verifierKey = publicKeyPem ?? createPublicKey(privateKeyPem);
+const verified = verifySignedPackManifest({
+  manifest: result.manifest,
+  publicKey: verifierKey,
+});
 
 if (!verified) {
   throw new Error('Ed25519 self-verification failed!');
@@ -118,6 +194,7 @@ console.log(
       status: 'ok',
       sqlitePath: result.sqlitePath,
       manifestPath: result.manifestPath,
+      ...(exportedBundlePath ? { bundlePath: exportedBundlePath } : {}),
       works: bundle.works.length,
       editions: bundle.editions.length,
       passages: result.passageCount,
