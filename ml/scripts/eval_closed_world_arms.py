@@ -1,7 +1,7 @@
 """Closed-World Arm A (Base) vs. Arm B/E (Fine-Tuned) Evaluator.
 
-Works both offline (scoring saved JSONL predictions) and live against any local
-OpenAI-compatible inference server on M2 Max (`mlx_lm.server`, `llama-server`) or Colab.
+Works both offline (scoring saved JSONL/JSON predictions) and live against any local
+OpenAI-compatible inference server (`mlx_lm.server`, `llama-server`, Ollama) or Colab.
 
 Enforces PDF Section 07.1 & 21 Promotion Gate:
 - Supported accuracy gain >= +3.0 percentage points over untrained Arm A base
@@ -14,11 +14,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from build_closed_world_dataset import validate_target_output
+
+_PASSAGE_ID_LINE_RE = re.compile(r"^\[([A-Za-z0-9_.:-]+)\]\s+\(")
 
 
 @dataclass(frozen=True)
@@ -128,20 +134,273 @@ def decide_adapter_promotion(
     }
 
 
+def extract_allowed_passage_ids(user_prompt: str) -> list[str]:
+    marker = "IZINLI_PASAJLAR:"
+    idx = user_prompt.find(marker)
+    section = user_prompt[idx + len(marker) :] if idx >= 0 else user_prompt
+    ids: list[str] = []
+    seen: set[str] = set()
+    for line in section.splitlines():
+        m = _PASSAGE_ID_LINE_RE.match(line.strip())
+        if m:
+            pid = m.group(1)
+            if pid not in seen:
+                seen.add(pid)
+                ids.append(pid)
+    return ids
+
+
+def load_eval_cases_from_raft_jsonl(path: Path) -> list[dict[str, Any]]:
+    cases: list[dict[str, Any]] = []
+    with path.open("r", encoding="utf-8") as fh:
+        for idx, line in enumerate(fh):
+            s = line.strip()
+            if not s:
+                continue
+            row = json.loads(s)
+            messages = row.get("messages") or []
+            system_prompt = next(
+                (str(m.get("content", "")) for m in messages if m.get("role") == "system"),
+                "",
+            )
+            user_prompt = next(
+                (str(m.get("content", "")) for m in messages if m.get("role") == "user"),
+                "",
+            )
+            asst_content = next(
+                (
+                    str(m.get("content", ""))
+                    for m in messages
+                    if m.get("role") == "assistant"
+                ),
+                "",
+            )
+            expected_abstain = False
+            if asst_content:
+                try:
+                    expected_abstain = bool(json.loads(asst_content).get("abstain", False))
+                except json.JSONDecodeError:
+                    expected_abstain = False
+
+            cases.append(
+                {
+                    "example_id": str(row.get("example_id", f"CASE-{idx:04d}")),
+                    "system_prompt": system_prompt,
+                    "user_prompt": user_prompt,
+                    "allowed_passage_ids": extract_allowed_passage_ids(user_prompt),
+                    "expected_abstain": expected_abstain,
+                    "reference_output": asst_content,
+                }
+            )
+    return cases
+
+
+TransportFn = Callable[[str, dict[str, Any], dict[str, str], float], dict[str, Any]]
+
+
+def _default_http_transport(
+    url: str,
+    payload: dict[str, Any],
+    headers: dict[str, str],
+    timeout_s: float,
+) -> dict[str, Any]:
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def call_openai_compatible_chat(
+    *,
+    base_url: str,
+    model: str,
+    system_prompt: str,
+    user_prompt: str,
+    api_key: str | None = None,
+    max_tokens: int = 320,
+    temperature: float = 0.0,
+    timeout_s: float = 60.0,
+    use_json_mode: bool = True,
+    transport: TransportFn | None = None,
+) -> str:
+    url = f"{base_url.rstrip('/')}/chat/completions"
+    payload: dict[str, Any] = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+    }
+    if use_json_mode:
+        payload["response_format"] = {"type": "json_object"}
+
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    fn = transport or _default_http_transport
+    data = fn(url, payload, headers, timeout_s)
+    choices = data.get("choices") or []
+    if not choices:
+        return ""
+    msg = choices[0].get("message") or {}
+    return str(msg.get("content") or "")
+
+
+def run_arm_inference(
+    *,
+    cases: list[dict[str, Any]],
+    arm_name: str,
+    out_preds: Path | None = None,
+    oracle_reference: bool = False,
+    base_url: str | None = None,
+    model: str | None = None,
+    api_key: str | None = None,
+    max_tokens: int = 320,
+    temperature: float = 0.0,
+    timeout_s: float = 60.0,
+    use_json_mode: bool = True,
+    limit: int | None = None,
+    transport: TransportFn | None = None,
+) -> tuple[list[dict[str, Any]], ArmEvalReport]:
+    selected = cases[:limit] if limit is not None and limit > 0 else cases
+    predictions: list[dict[str, Any]] = []
+
+    for case in selected:
+        if oracle_reference:
+            raw_output = str(case.get("reference_output", ""))
+        else:
+            if not base_url or not model:
+                raise ValueError(
+                    "base_url and model are required when oracle_reference is False"
+                )
+            try:
+                raw_output = call_openai_compatible_chat(
+                    base_url=base_url,
+                    model=model,
+                    system_prompt=str(case["system_prompt"]),
+                    user_prompt=str(case["user_prompt"]),
+                    api_key=api_key,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    timeout_s=timeout_s,
+                    use_json_mode=use_json_mode,
+                    transport=transport,
+                )
+            except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+                raw_output = json.dumps({"_transport_error": str(exc)})
+
+        predictions.append(
+            {
+                "example_id": case["example_id"],
+                "allowed_passage_ids": case["allowed_passage_ids"],
+                "expected_abstain": case["expected_abstain"],
+                "raw_model_output": raw_output,
+            }
+        )
+
+    if out_preds is not None:
+        out_preds.parent.mkdir(parents=True, exist_ok=True)
+        out_preds.write_text(
+            json.dumps(predictions, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+
+    report = score_arm_predictions(arm_name, predictions)
+    return predictions, report
+
+
+def _report_to_dict(report: ArmEvalReport) -> dict[str, Any]:
+    return {
+        "arm_name": report.arm_name,
+        "total_cases": report.total_cases,
+        "supported_accurate": report.supported_accurate,
+        "supported_accuracy_pct": round(report.supported_accuracy * 100.0, 2),
+        "valid_json_count": report.valid_json_count,
+        "fabricated_citation_count": report.fabricated_citation_count,
+        "outside_idea_leak_count": report.outside_idea_leak_count,
+        "abstention_match_count": report.abstention_match_count,
+        "critical_errors": report.critical_errors,
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Compare Arm A (Base) vs Candidate Fine-Tuned Arm predictions."
+        description="Evaluate Closed-World Arm A (Base) vs Candidate Fine-Tuned Arm."
     )
-    parser.add_argument("--base-preds", required=True, type=Path)
-    parser.add_argument("--candidate-preds", required=True, type=Path)
+    parser.add_argument("--base-preds", type=Path, default=None)
+    parser.add_argument("--candidate-preds", type=Path, default=None)
+    parser.add_argument("--min-gain-pp", type=float, default=3.0)
+    parser.add_argument("--out-report", type=Path, default=None)
+
+    parser.add_argument("--score-preds", type=Path, default=None)
+    parser.add_argument("--eval-jsonl", type=Path, default=None)
+    parser.add_argument("--out-preds", type=Path, default=None)
+    parser.add_argument("--arm-name", type=str, default="candidate_arm")
+    parser.add_argument("--oracle-reference", action="store_true")
+    parser.add_argument("--base-url", type=str, default=None)
+    parser.add_argument("--model", type=str, default=None)
+    parser.add_argument("--api-key-env", type=str, default=None)
+    parser.add_argument("--max-tokens", type=int, default=320)
+    parser.add_argument("--temperature", type=float, default=0.0)
+    parser.add_argument("--timeout-s", type=float, default=60.0)
+    parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--no-json-mode", action="store_true")
     args = parser.parse_args()
 
-    base_preds = json.loads(args.base_preds.read_text("utf-8"))
-    cand_preds = json.loads(args.candidate_preds.read_text("utf-8"))
-    base_report = score_arm_predictions("A_base_no_ft", base_preds)
-    cand_report = score_arm_predictions("candidate_ft", cand_preds)
-    verdict = decide_adapter_promotion(base_arm=base_report, candidate_arm=cand_report)
-    print(json.dumps(verdict, indent=2, ensure_ascii=False))
+    result: dict[str, Any]
+    if args.base_preds and args.candidate_preds:
+        base_preds = json.loads(args.base_preds.read_text("utf-8"))
+        cand_preds = json.loads(args.candidate_preds.read_text("utf-8"))
+        base_report = score_arm_predictions("A_base_no_ft", base_preds)
+        cand_report = score_arm_predictions("candidate_ft", cand_preds)
+        result = decide_adapter_promotion(
+            base_arm=base_report,
+            candidate_arm=cand_report,
+            min_gain_pp=args.min_gain_pp,
+        )
+    elif args.score_preds:
+        preds = json.loads(args.score_preds.read_text("utf-8"))
+        rep = score_arm_predictions(args.arm_name, preds)
+        result = _report_to_dict(rep)
+    elif args.eval_jsonl:
+        if not args.oracle_reference and (not args.base_url or not args.model):
+            parser.error(
+                "--eval-jsonl requires either --oracle-reference or both --base-url and --model"
+            )
+        cases = load_eval_cases_from_raft_jsonl(args.eval_jsonl)
+        api_key = os.environ.get(args.api_key_env) if args.api_key_env else None
+        _, rep = run_arm_inference(
+            cases=cases,
+            arm_name=args.arm_name,
+            out_preds=args.out_preds,
+            oracle_reference=args.oracle_reference,
+            base_url=args.base_url,
+            model=args.model,
+            api_key=api_key,
+            max_tokens=args.max_tokens,
+            temperature=args.temperature,
+            timeout_s=args.timeout_s,
+            use_json_mode=not args.no_json_mode,
+            limit=args.limit,
+        )
+        result = _report_to_dict(rep)
+    else:
+        parser.error(
+            "Specify --base-preds + --candidate-preds, --score-preds, or --eval-jsonl"
+        )
+
+    rendered = json.dumps(result, indent=2, ensure_ascii=False)
+    if args.out_report:
+        args.out_report.parent.mkdir(parents=True, exist_ok=True)
+        args.out_report.write_text(rendered + "\n", encoding="utf-8")
+    print(rendered)
 
 
 if __name__ == "__main__":
