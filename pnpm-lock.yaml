@@ -1,0 +1,35 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .: {}
+
+  packages/shared-contracts: {}
+
+  services/ai-eval-service: {}
+
+  services/audio-pipeline: {}
+
+  services/catalog-manifest-worker:
+    dependencies:
+      '@nurai/shared-contracts':
+        specifier: workspace:*
+        version: link:../../packages/shared-contracts
+
+  services/corpus-packager:
+    dependencies:
+      '@nurai/shared-contracts':
+        specifier: workspace:*
+        version: link:../../packages/shared-contracts
+
+  services/e2ee-sync-worker: {}
+
+  services/feedback-intake-worker:
+    dependencies:
+      '@nurai/shared-contracts':
+        specifier: workspace:*
+        version: link:../../packages/shared-contracts

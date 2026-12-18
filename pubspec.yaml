@@ -1,0 +1,22 @@
+name: nurai_workspace
+description: Risale-i Nur AI Clean Architecture multi-package monorepo workspace.
+publish_to: none
+
+environment:
+  sdk: ^3.6.0
+
+workspace:
+  - apps/mobile_app
+  - packages/core_domain
+  - packages/corpus_domain
+  - packages/guidance_domain
+  - packages/updater_domain
+  - packages/vault_domain
+  - packages/audio_domain
+  - packages/corpus_data
+  - packages/guidance_data
+  - packages/vault_data
+  - packages/updater_data
+  - packages/audio_data
+  - packages/feature_guidance
+  - packages/app_composition

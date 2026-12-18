@@ -1,0 +1,21 @@
+name: nurai
+
+packages:
+  - apps/mobile_app
+  - packages/*_domain
+  - packages/*_data
+  - packages/feature_*
+  - packages/app_composition
+
+scripts:
+  analyze:
+    run: dart analyze --fatal-infos .
+    description: Run strict static analysis across all Clean Architecture packages.
+  test:all:
+    run: dart test
+    exec:
+      concurrency: 4
+    description: Run unit, closed-world safety, and architectural fitness tests.
+  format:check:
+    run: dart format --output=none --set-exit-if-changed packages/
+    description: Verify Dart code formatting across workspace.
