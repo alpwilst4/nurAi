@@ -525,6 +525,32 @@ class TrainingPipelineTests(unittest.TestCase):
         self.assertEqual(_apply_chat_template_no_think(_Qwen3Tok(), []), "qwen3:thinking=False")
         self.assertEqual(_apply_chat_template_no_think(_LegacyTok(), []), "legacy:ok")
 
+    def test_export_mobile_model_convert_gguf_dry_run_plan(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            out = subprocess.check_output(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts" / "export_mobile_model.py"),
+                    "convert-gguf",
+                    "--merged-dir",
+                    str(tmp_path / "merged_bf16"),
+                    "--llama-cpp-dir",
+                    str(tmp_path / "llama.cpp"),
+                    "--out-gguf",
+                    str(tmp_path / "qwen25-3b-risale-v2b-q4km.gguf"),
+                    "--quant",
+                    "Q4_K_M",
+                    "--dry-run",
+                ],
+                text=True,
+            )
+            plan = json.loads(out)
+            self.assertEqual(plan["mode"], "dry_run")
+            self.assertEqual(plan["quant"], "Q4_K_M")
+            self.assertIn("convert_hf_to_gguf.py", plan["convert_cmd"][1])
+            self.assertIn("Q4_K_M", plan["quantize_cmd"])
+
 
 if __name__ == "__main__":
     unittest.main()

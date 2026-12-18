@@ -11,12 +11,127 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import shutil
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 
 DEFAULT_R2_CHUNK_BYTES = 250 * 1024 * 1024  # 250 MB (PDF Section 14.1)
+SUPPORTED_GGUF_QUANTS = frozenset({"Q4_K_M", "Q4_K_S", "Q5_K_M", "Q6_K", "Q8_0"})
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def build_gguf_export_commands(
+    *,
+    merged_dir: Path,
+    llama_cpp_dir: Path,
+    out_gguf: Path,
+    quant: str = "Q4_K_M",
+    work_dir: Path | None = None,
+    python_bin: str | None = None,
+    quantize_bin: Path | None = None,
+) -> dict[str, Any]:
+    quant_upper = quant.upper()
+    if quant_upper not in SUPPORTED_GGUF_QUANTS:
+        raise ValueError(
+            f"Unsupported GGUF quant '{quant}'. Choose from {sorted(SUPPORTED_GGUF_QUANTS)}"
+        )
+    py = python_bin or sys.executable
+    converter = llama_cpp_dir / "convert_hf_to_gguf.py"
+    qbin = quantize_bin
+    if qbin is None:
+        for cand in (
+            llama_cpp_dir / "build" / "bin" / "llama-quantize",
+            llama_cpp_dir / "build" / "llama-quantize",
+        ):
+            if cand.exists():
+                qbin = cand
+                break
+        if qbin is None:
+            on_path = shutil.which("llama-quantize")
+            qbin = Path(on_path) if on_path else (llama_cpp_dir / "build" / "bin" / "llama-quantize")
+
+    tmp_dir = work_dir or out_gguf.parent
+    f16_gguf = tmp_dir / f"{out_gguf.stem}-f16.gguf"
+    return {
+        "f16_gguf": str(f16_gguf),
+        "out_gguf": str(out_gguf),
+        "quant": quant_upper,
+        "convert_cmd": [
+            py,
+            str(converter),
+            str(merged_dir),
+            "--outfile",
+            str(f16_gguf),
+            "--outtype",
+            "f16",
+        ],
+        "quantize_cmd": [
+            str(qbin),
+            str(f16_gguf),
+            str(out_gguf),
+            quant_upper,
+        ],
+    }
+
+
+def convert_merged_to_gguf(
+    *,
+    merged_dir: Path,
+    llama_cpp_dir: Path,
+    out_gguf: Path,
+    quant: str = "Q4_K_M",
+    work_dir: Path | None = None,
+    keep_f16: bool = False,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    plan = build_gguf_export_commands(
+        merged_dir=merged_dir,
+        llama_cpp_dir=llama_cpp_dir,
+        out_gguf=out_gguf,
+        quant=quant,
+        work_dir=work_dir,
+    )
+    if dry_run:
+        return {"mode": "dry_run", **plan}
+
+    if not merged_dir.is_dir():
+        raise FileNotFoundError(f"Merged Hugging Face model dir not found: {merged_dir}")
+    converter_path = Path(plan["convert_cmd"][1])
+    if not converter_path.is_file():
+        raise FileNotFoundError(f"llama.cpp converter not found: {converter_path}")
+    quantize_path = Path(plan["quantize_cmd"][0])
+    if not quantize_path.is_file():
+        raise FileNotFoundError(f"llama-quantize binary not found: {quantize_path}")
+
+    f16_path = Path(plan["f16_gguf"])
+    f16_path.parent.mkdir(parents=True, exist_ok=True)
+    out_gguf.parent.mkdir(parents=True, exist_ok=True)
+
+    subprocess.run(plan["convert_cmd"], check=True)
+    try:
+        subprocess.run(plan["quantize_cmd"], check=True)
+    finally:
+        if not keep_f16 and f16_path.exists():
+            f16_path.unlink()
+
+    return {
+        "mode": "converted",
+        "out_gguf": str(out_gguf),
+        "quant": plan["quant"],
+        "size_bytes": out_gguf.stat().st_size,
+        "sha256": sha256_file(out_gguf),
+    }
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -129,6 +244,19 @@ def main() -> None:
     p_merge.add_argument("--adapter-dir", required=True, type=Path)
     p_merge.add_argument("--out-dir", required=True, type=Path)
 
+    p_gguf = sub.add_parser("convert-gguf", help="Convert merged HF weights to quantized GGUF and optionally chunk for R2")
+    p_gguf.add_argument("--merged-dir", required=True, type=Path)
+    p_gguf.add_argument("--llama-cpp-dir", required=True, type=Path)
+    p_gguf.add_argument("--out-gguf", required=True, type=Path)
+    p_gguf.add_argument("--quant", default="Q4_K_M", type=str)
+    p_gguf.add_argument("--work-dir", default=None, type=Path)
+    p_gguf.add_argument("--keep-f16", action="store_true")
+    p_gguf.add_argument("--dry-run", action="store_true")
+    p_gguf.add_argument("--chunk-out-dir", default=None, type=Path)
+    p_gguf.add_argument("--pack-id", default=None, type=str)
+    p_gguf.add_argument("--manifest-version", default=None, type=int)
+    p_gguf.add_argument("--chunk-mb", default=250, type=int)
+
     args = parser.parse_args()
     if args.cmd == "chunk-r2":
         manifest = chunk_artifact_for_r2(
@@ -146,6 +274,27 @@ def main() -> None:
             merged_out_dir=args.out_dir,
         )
         print(json.dumps({"merged_dir": str(out)}, indent=2))
+    elif args.cmd == "convert-gguf":
+        res = convert_merged_to_gguf(
+            merged_dir=args.merged_dir,
+            llama_cpp_dir=args.llama_cpp_dir,
+            out_gguf=args.out_gguf,
+            quant=args.quant,
+            work_dir=args.work_dir,
+            keep_f16=args.keep_f16,
+            dry_run=args.dry_run,
+        )
+        if not args.dry_run and args.chunk_out_dir:
+            if not args.pack_id or args.manifest_version is None:
+                parser.error("--chunk-out-dir requires --pack-id and --manifest-version")
+            res["r2_manifest"] = chunk_artifact_for_r2(
+                artifact_path=args.out_gguf,
+                out_dir=args.chunk_out_dir,
+                pack_id=args.pack_id,
+                manifest_version=args.manifest_version,
+                chunk_size_bytes=args.chunk_mb * 1024 * 1024,
+            )
+        print(json.dumps(res, indent=2))
 
 
 if __name__ == "__main__":
