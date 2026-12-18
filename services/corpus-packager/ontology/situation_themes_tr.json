@@ -1,0 +1,542 @@
+[
+  {
+    "theme_code": "umutsuzluk_basarisizlik",
+    "parent_category": "zorluk_imtihan",
+    "display_title_tr": "Umutsuzluk ve Başarısızlık Karşısında Metanet",
+    "risale_concepts_csv": "yeis,umit,azim,hikmet",
+    "trigger_keywords": ["umutsuz", "ümitsiz", "yeis", "başarısız", "sınav", "vazgeçtim", "tükendim"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["yeis", "umit", "ümitsizlik", "azim", "teselli"]
+  },
+  {
+    "theme_code": "sabir_musibet",
+    "parent_category": "zorluk_imtihan",
+    "display_title_tr": "Musibet ve Sıkıntılar Karşısında Sabır",
+    "risale_concepts_csv": "sabir,musibet,imtihan,sebat",
+    "trigger_keywords": ["sabır", "musibet", "bela", "imtihan", "sıkıntı", "dayanamıyorum", "daraldım"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["sabir", "musibet", "imtihan", "tahammul"]
+  },
+  {
+    "theme_code": "korku_belirsizlik",
+    "parent_category": "zorluk_imtihan",
+    "display_title_tr": "Gelecek Korkusu ve Belirsizlik",
+    "risale_concepts_csv": "havf,reca,tevekkul,emniyet",
+    "trigger_keywords": ["korku", "belirsizlik", "kaygı", "endişe", "korkuyorum", "ne olacak"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["korku", "havf", "emniyet", "tevekkul"]
+  },
+  {
+    "theme_code": "hayal_kirikligi",
+    "parent_category": "zorluk_imtihan",
+    "display_title_tr": "Hayal Kırıklığı ve Beklentilerin Kırılması",
+    "risale_concepts_csv": "riza,teslimiyet,hikmet,kader",
+    "trigger_keywords": ["hayal kırıklığı", "beklediğim gibi olmadı", "hüsrana uğradım", "boşa çıktı", "kırıldım"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["riza", "teslim", "hikmet", "husran"]
+  },
+  {
+    "theme_code": "yalnizlik_gurbet",
+    "parent_category": "zorluk_imtihan",
+    "display_title_tr": "Yalnızlık, Gurbet ve Kimsesizlik Hissi",
+    "risale_concepts_csv": "unsiyet,gurbet,tevhid,rahmet",
+    "trigger_keywords": ["yalnız", "yalnızlık", "gurbet", "kimsesiz", "yapayalnız", "anlaşılmıyorum"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["yalnizlik", "gurbet", "kimsesiz", "rahmet"]
+  },
+  {
+    "theme_code": "gecim_rizik_kaygisi",
+    "parent_category": "gecim_iktisat",
+    "display_title_tr": "Geçim Kaygısı ve Rızık Endişesi",
+    "risale_concepts_csv": "rizik,tevekkul,sa'y,rahmet",
+    "trigger_keywords": ["geçim", "rızık", "işsiz", "işimi kaybettim", "maaş yetmiyor", "para sıkıntısı"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["rizik", "tevekkul", "reazzak", "nafaka"]
+  },
+  {
+    "theme_code": "israf_kanaat",
+    "parent_category": "gecim_iktisat",
+    "display_title_tr": "İsraf, Tüketim ve Kanaat Dengesi",
+    "risale_concepts_csv": "iktisat,israf,kanaat,sukur",
+    "trigger_keywords": ["israf", "kanaat", "harcama", "tüketim", "yetinmek", "savurganlık"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["iktisat", "israf", "kanaat", "bereket"]
+  },
+  {
+    "theme_code": "borc_maddi_sikinti",
+    "parent_category": "gecim_iktisat",
+    "display_title_tr": "Borç Yükü ve Maddi Darlık",
+    "risale_concepts_csv": "iktisat,kanaat,tevekkul,sabir",
+    "trigger_keywords": ["borç", "borçlandım", "maddi darlık", "ödeyemiyorum", "kredi", "ekonomik kriz"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["iktisat", "kanaat", "tevekkul", "fakirlik"]
+  },
+  {
+    "theme_code": "is_kariyer_stresi",
+    "parent_category": "gecim_iktisat",
+    "display_title_tr": "İş Hayatı ve Çalışma Şevki",
+    "risale_concepts_csv": "sa'y,ihlas,tevekkul,hizmet",
+    "trigger_keywords": ["iş yeri", "kariyer", "iş stresi", "mesai", "çalışmak", "meslek"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["say", "amel", "tevekkul", "vazife"]
+  },
+  {
+    "theme_code": "hirs_hasat_kismet",
+    "parent_category": "gecim_iktisat",
+    "display_title_tr": "Hırs, Haset ve Kısmete Razı Olma",
+    "risale_concepts_csv": "hirs,kanaat,hased,kismet",
+    "trigger_keywords": ["hırs", "haset", "kıskançlık", "kısmet", "açgözlülük", "neden onda var"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["hirs", "kanaat", "hased", "kismet"]
+  },
+  {
+    "theme_code": "hastalik_sabir",
+    "parent_category": "saglik_hastalik",
+    "display_title_tr": "Hastalık Zamanında Sabır ve Teselli",
+    "risale_concepts_csv": "hastalik,sabir,sifa,keffaret",
+    "trigger_keywords": ["hastalık", "hasta", "hastalandım", "rahatsızlık", "iyileşemiyorum", "yataktayım"],
+    "sensitivity_level": "requires_medical_disclaimer",
+    "concept_match_terms": ["hastalik", "hasta", "sifa", "sabir"]
+  },
+  {
+    "theme_code": "kronik_agri_sifa",
+    "parent_category": "saglik_hastalik",
+    "display_title_tr": "Kronik Ağrı ve Şifa Arayışı",
+    "risale_concepts_csv": "safi,sifa,dua,hikmet",
+    "trigger_keywords": ["ağrı", "kronik", "tedavi", "şifa", "ameliyat", "hastane"],
+    "sensitivity_level": "requires_medical_disclaimer",
+    "concept_match_terms": ["sifa", "safi", "hastalik", "dua"]
+  },
+  {
+    "theme_code": "hasta_yakini_bakim",
+    "parent_category": "saglik_hastalik",
+    "display_title_tr": "Hasta Yakını Olmak ve Bakım Sorumluluğu",
+    "risale_concepts_csv": "sefkat,hizmet,sabir,merhamet",
+    "trigger_keywords": ["hasta yakını", "bakım", "refakat", "annem hasta", "babam hasta", "yoruldum"],
+    "sensitivity_level": "requires_medical_disclaimer",
+    "concept_match_terms": ["sefkat", "hastalik", "hizmet", "merhamet"]
+  },
+  {
+    "theme_code": "engellilik_metanet",
+    "parent_category": "saglik_hastalik",
+    "display_title_tr": "Bedensel Kısıtlılık Karşısında Metanet",
+    "risale_concepts_csv": "sabir,hikmet,ebediyet,teselli",
+    "trigger_keywords": ["engel", "kısıtlılık", "beden", "gücüm yetmiyor", "yürüyemiyorum", "görme"],
+    "sensitivity_level": "requires_medical_disclaimer",
+    "concept_match_terms": ["hastalik", "musibet", "sabir", "teselli"]
+  },
+  {
+    "theme_code": "saglik_nimeti_sukru",
+    "parent_category": "saglik_hastalik",
+    "display_title_tr": "Sağlık ve Afiyet Nimetinin Şükrü",
+    "risale_concepts_csv": "afiyet,sukur,nimet,tefekkur",
+    "trigger_keywords": ["sağlık", "afiyet", "sıhhat", "şükür", "iyileştim", "nefes"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["afiyet", "sukur", "nimet", "sihhat"]
+  },
+  {
+    "theme_code": "yas_vefat_ayrilik",
+    "parent_category": "yas_olum_ahiret",
+    "display_title_tr": "Vefat, Yas ve Ayrılık Acısı",
+    "risale_concepts_csv": "vefat,taziye,beka,ahiret",
+    "trigger_keywords": ["vefat", "öldü", "kaybettim", "cenaze", "yas", "ayrılık acısı"],
+    "sensitivity_level": "sensitive_pastoral",
+    "concept_match_terms": ["vefat", "taziye", "firak", "beka"]
+  },
+  {
+    "theme_code": "olum_korkusu_beka",
+    "parent_category": "yas_olum_ahiret",
+    "display_title_tr": "Ölüm Korkusu ve Ebediyet Özlemi",
+    "risale_concepts_csv": "mevt,beka,hasir,iman",
+    "trigger_keywords": ["ölüm korkusu", "ölmekten korkuyorum", "ecel", "yok olmak", "ebediyet"],
+    "sensitivity_level": "sensitive_pastoral",
+    "concept_match_terms": ["mevt", "olum", "beka", "hasir"]
+  },
+  {
+    "theme_code": "sevdiklerini_kaybetme",
+    "parent_category": "yas_olum_ahiret",
+    "display_title_tr": "Sevdiklerinden Ayrılma Endişesi",
+    "risale_concepts_csv": "firak,visal,rahmet,ahiret",
+    "trigger_keywords": ["sevdiklerim", "ayrılmak", "özlem", "kavuşmak", "evlat acısı", "baba acısı"],
+    "sensitivity_level": "sensitive_pastoral",
+    "concept_match_terms": ["firak", "visal", "ahiret", "taziye"]
+  },
+  {
+    "theme_code": "kabir_hasir_tefekkuru",
+    "parent_category": "yas_olum_ahiret",
+    "display_title_tr": "Kabir ve Haşir Hakikati Tefekkürü",
+    "risale_concepts_csv": "kabir,hasir,dirilis,ahiret",
+    "trigger_keywords": ["kabir", "mezar", "haşir", "diriliş", "ahiret", "kıyamet"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["kabir", "hasir", "ahiret", "berzah"]
+  },
+  {
+    "theme_code": "dunya_faniligi",
+    "parent_category": "yas_olum_ahiret",
+    "display_title_tr": "Dünyanın Faniliği ve Kalıcı Anlam",
+    "risale_concepts_csv": "fena,beka,dunya,hakikat",
+    "trigger_keywords": ["fani", "geçici", "dünya boş", "anlamsız", "her şey geçiyor", "ömür bitiyor"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["fani", "beka", "dunya", "zeval"]
+  },
+  {
+    "theme_code": "kirginlik_uhuvvet",
+    "parent_category": "iliskiler_uhuvvet",
+    "display_title_tr": "Kırgınlık, Dargınlık ve Uhuvvet",
+    "risale_concepts_csv": "uhuvvet,muhabbet,affetmek,adavat",
+    "trigger_keywords": ["kırgınlık", "dargınlık", "küslük", "arkadaşım kırdı", "uhuvvet", "barışmak"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["uhuvvet", "muhabbet", "adavat", "kin"]
+  },
+  {
+    "theme_code": "aile_ici_anlasmazlik",
+    "parent_category": "iliskiler_uhuvvet",
+    "display_title_tr": "Aile İçi Huzur ve Anlayış",
+    "risale_concepts_csv": "aile,sefkat,hürmet,sadakat",
+    "trigger_keywords": ["aile", "eşim", "evlilik", "huzursuzluk", "tartışma", "evde kavga"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["aile", "sefkat", "hurmet", "refika"]
+  },
+  {
+    "theme_code": "giybet_suizan",
+    "parent_category": "iliskiler_uhuvvet",
+    "display_title_tr": "Gıybet, Suizan ve Hüsnüzan",
+    "risale_concepts_csv": "giybet,husnuzan,suizan,ihlas",
+    "trigger_keywords": ["gıybet", "dedikodu", "arkamdan konuşuyorlar", "suizan", "hüsnüzan", "iftira"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["giybet", "husnuzan", "suizan", "uhuvvet"]
+  },
+  {
+    "theme_code": "affetme_husumet",
+    "parent_category": "iliskiler_uhuvvet",
+    "display_title_tr": "Kin, Husumet ve Affetme Erdemi",
+    "risale_concepts_csv": "af,adavat,insaf,uhuvvet",
+    "trigger_keywords": ["affetmek", "kin", "nefret", "husumet", "bağışlamak", "öfke"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["adavat", "uhuvvet", "insaf", "af"]
+  },
+  {
+    "theme_code": "anne_baba_hukuku",
+    "parent_category": "iliskiler_uhuvvet",
+    "display_title_tr": "Anne Babaya Hürmet ve Şefkat",
+    "risale_concepts_csv": "valideyn,hurmet,sefkat,dua",
+    "trigger_keywords": ["anne", "baba", "anne baba", "valideyn", "evlat", "hürmet"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["valideyn", "peder", "valide", "sefkat"]
+  },
+  {
+    "theme_code": "vesvese_evham",
+    "parent_category": "vesvese_zihin",
+    "display_title_tr": "Vesvese ve Kuruntularla Başa Çıkma",
+    "risale_concepts_csv": "vesvese,evham,vehim,hakikat",
+    "trigger_keywords": ["vesvese", "kuruntu", "aklıma kötü şeyler geliyor", "evham", "şüphe"],
+    "sensitivity_level": "sensitive_pastoral",
+    "concept_match_terms": ["vesvese", "vehim", "hayal", "akil"]
+  },
+  {
+    "theme_code": "ibadette_vesvese",
+    "parent_category": "vesvese_zihin",
+    "display_title_tr": "Abdest ve Namazda Vesvese",
+    "risale_concepts_csv": "vesvese,ibadet,niyet,taharet",
+    "trigger_keywords": ["abdest", "namazda vesvese", "acaba kabul oldu mu", "tekrar tekrar", "niyet"],
+    "sensitivity_level": "sensitive_pastoral",
+    "concept_match_terms": ["vesvese", "namaz", "abdest", "niyet"]
+  },
+  {
+    "theme_code": "iman_suphesi_delil",
+    "parent_category": "vesvese_zihin",
+    "display_title_tr": "İman Şüpheleri ve Akli Deliller",
+    "risale_concepts_csv": "iman,delil,burhan,tevhid",
+    "trigger_keywords": ["şüpheye düştüm", "aklıma yatmıyor", "ispat", "delil", "inanç sorusu", "felsefe"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["burhan", "delil", "tevhid", "tabiat"]
+  },
+  {
+    "theme_code": "takinti_vehim",
+    "parent_category": "vesvese_zihin",
+    "display_title_tr": "Zihinsel Takıntı ve Vehmi Büyütme",
+    "risale_concepts_csv": "vehim,ehemmiyet,hayal,hikmet",
+    "trigger_keywords": ["takıntı", "kafama takılıyor", "durmadan düşünüyorum", "vehim", "büyütüyorum"],
+    "sensitivity_level": "sensitive_pastoral",
+    "concept_match_terms": ["vesvese", "vehim", "hayal", "ehemmiyet"]
+  },
+  {
+    "theme_code": "kalp_huzursuzlugu",
+    "parent_category": "vesvese_zihin",
+    "display_title_tr": "Kalp Daralması ve İç Huzur Arayışı",
+    "risale_concepts_csv": "itminan,kalp,zikir,huzur",
+    "trigger_keywords": ["içim daralıyor", "kalbim sıkışıyor", "huzursuzum", "bunalım", "iç huzur"],
+    "sensitivity_level": "sensitive_pastoral",
+    "concept_match_terms": ["itminan", "kalp", "zikir", "iman"]
+  },
+  {
+    "theme_code": "ihlas_riya_samimiyet",
+    "parent_category": "ihlas_ibadet",
+    "display_title_tr": "İhlas, Samimiyet ve Riya Tehlikesi",
+    "risale_concepts_csv": "ihlas,riya,riza,samimiyet",
+    "trigger_keywords": ["ihlas", "riya", "gösteriş", "samimiyet", "beğenilme", "Allah rızası"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["ihlas", "riya", "riza", "amel"]
+  },
+  {
+    "theme_code": "namazda_husu_tembellik",
+    "parent_category": "ihlas_ibadet",
+    "display_title_tr": "Namazda Tembellik ve Huşu Arayışı",
+    "risale_concepts_csv": "namaz,ubudiyet,husu,hikmet",
+    "trigger_keywords": ["namaz", "namaza kalkamıyorum", "huşu", "üşeniyorum", "tembellik", "ibadet"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["namaz", "ubudiyet", "ibadet", "husu"]
+  },
+  {
+    "theme_code": "dua_kabul_edilmeyince",
+    "parent_category": "ihlas_ibadet",
+    "display_title_tr": "Dua ve Duanın Kabul Ediliş Hikmeti",
+    "risale_concepts_csv": "dua,ubudiyet,icabet,hikmet",
+    "trigger_keywords": ["dua ediyorum", "duam kabul olmuyor", "niye cevap yok", "dua", "yalvarmak"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["dua", "ubudiyet", "icabet", "munacat"]
+  },
+  {
+    "theme_code": "kuran_okuma_tefekkur",
+    "parent_category": "ihlas_ibadet",
+    "display_title_tr": "Kur'an Okuma ve Anlama Şevki",
+    "risale_concepts_csv": "kuran,icaz,tefekkur,hakikat",
+    "trigger_keywords": ["kuran", "kur'an", "ayet", "tefsir", "anlamıyorum", "okuma şevki"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["kuran", "icaz", "ayet", "tefekkur"]
+  },
+  {
+    "theme_code": "ramazan_oruc_hikmeti",
+    "parent_category": "ihlas_ibadet",
+    "display_title_tr": "Ramazan ve Orucun Hikmetleri",
+    "risale_concepts_csv": "ramazan,oruc,savm,sukur",
+    "trigger_keywords": ["ramazan", "oruç", "sahur", "iftar", "terbiye", "açlık"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["ramazan", "oruc", "savm", "sukur"]
+  },
+  {
+    "theme_code": "sukur_nimet_farkindaligi",
+    "parent_category": "sukur_nimet",
+    "display_title_tr": "Nimetlerin Farkındalığı ve Şükür",
+    "risale_concepts_csv": "sukur,nimet,munim,tefekkur",
+    "trigger_keywords": ["şükür", "nimet", "kıymet bilmek", "nankörlük", "şükretmek"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["sukur", "nimet", "munim", "hamd"]
+  },
+  {
+    "theme_code": "kanaat_huzur",
+    "parent_category": "sukur_nimet",
+    "display_title_tr": "Kanaat ve Gönül Zenginliği",
+    "risale_concepts_csv": "kanaat,istigna,iktisat,huzur",
+    "trigger_keywords": ["kanaat", "gönül zenginliği", "yetinmek", "tatmin olamıyorum", "daha fazlası"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["kanaat", "istigna", "iktisat"]
+  },
+  {
+    "theme_code": "bereket_iktisat",
+    "parent_category": "sukur_nimet",
+    "display_title_tr": "Bereket ve Ölçülü Hayat",
+    "risale_concepts_csv": "bereket,iktisat,sukur,helal",
+    "trigger_keywords": ["bereket", "bereketsiz", "yetmiyor", "ölçülü", "helal kazanç"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["bereket", "iktisat", "sukur"]
+  },
+  {
+    "theme_code": "kainat_tefekkuru",
+    "parent_category": "sukur_nimet",
+    "display_title_tr": "Kâinata Mana-yı Harfî ile Bakış",
+    "risale_concepts_csv": "tefekkur,mana-yi harfi,sanat,esma",
+    "trigger_keywords": ["doğa", "kainat", "yaratılış", "tefekkür", "gökyüzü", "sanat"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["tefekkur", "sanat", "kainat", "esma"]
+  },
+  {
+    "theme_code": "zamanin_kiymeti",
+    "parent_category": "sukur_nimet",
+    "display_title_tr": "Zamanın Kıymeti ve Ömür Sermayesi",
+    "risale_concepts_csv": "zaman,omur,sermaye,amel",
+    "trigger_keywords": ["zaman", "vakit", "boşa geçiyor", "ömür", "vaktim yok", "ertelemek"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["omur", "sermaye", "vakit", "zaman"]
+  },
+  {
+    "theme_code": "genclik_nefis_imtihani",
+    "parent_category": "genclik_nefis",
+    "display_title_tr": "Gençlik Dönemi ve Nefis İmtihanı",
+    "risale_concepts_csv": "genclik,nefis,heves,iffet",
+    "trigger_keywords": ["gençlik", "genç", "nefis", "heves", "arzular", "kontrol edemiyorum"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["genclik", "nefis", "heves", "iffet"]
+  },
+  {
+    "theme_code": "haram_bakis_iffet",
+    "parent_category": "genclik_nefis",
+    "display_title_tr": "İffet, Haya ve Haramlardan Korunma",
+    "risale_concepts_csv": "iffet,haya,takva,nefis",
+    "trigger_keywords": ["iffet", "haram", "göz", "günah", "kendimi tutamıyorum", "haya"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["iffet", "takva", "haram", "genclik"]
+  },
+  {
+    "theme_code": "kotu_aliskanlik_irade",
+    "parent_category": "genclik_nefis",
+    "display_title_tr": "Kötü Alışkanlıklar ve İrade Eğitimi",
+    "risale_concepts_csv": "irade,tevbe,nefis,sebat",
+    "trigger_keywords": ["alışkanlık", "bırakamıyorum", "irade", "bağımlılık", "aynı hata"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["nefis", "irade", "tevbe", "sebat"]
+  },
+  {
+    "theme_code": "arkadas_cevresi_etkisi",
+    "parent_category": "genclik_nefis",
+    "display_title_tr": "Arkadaş Çevresi ve Ortam Etkisi",
+    "risale_concepts_csv": "sohbet,uhuvvet,cevre,istikamet",
+    "trigger_keywords": ["arkadaş", "çevre", "ortam", "kötü arkadaş", "baskı", "uyum sağlamak"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["arkadas", "sohbet", "istikamet", "uhuvvet"]
+  },
+  {
+    "theme_code": "kimlik_anlam_arayisi",
+    "parent_category": "genclik_nefis",
+    "display_title_tr": "Benlik, Kimlik ve Hayat Anlamı Arayışı",
+    "risale_concepts_csv": "ene,mahiyet,ubudiyet,gaye",
+    "trigger_keywords": ["kimim", "anlam", "amaç", "boşluktayım", "niye varım", "kimlik"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["ene", "mahiyet", "ubudiyet", "gaye"]
+  },
+  {
+    "theme_code": "yaslilik_teselli",
+    "parent_category": "yaslilik_omur",
+    "display_title_tr": "Yaşlılık Döneminde Teselli ve Nur",
+    "risale_concepts_csv": "ihtiyarlik,teselli,rahmet,beka",
+    "trigger_keywords": ["yaşlılık", "ihtiyar", "yaşlandım", "güçten düştüm", "ihtiyarlık"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["ihtiyar", "ihtiyarlik", "teselli", "rahmet"]
+  },
+  {
+    "theme_code": "emeklilik_bosluk",
+    "parent_category": "yaslilik_omur",
+    "display_title_tr": "Emeklilik ve İşe Yaramama Hissi",
+    "risale_concepts_csv": "hizmet,dua,ubudiyet,teselli",
+    "trigger_keywords": ["emekli", "işe yaramıyorum", "boşta kaldım", "kimse aramıyor", "yaş ilerledi"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["ihtiyar", "ubudiyet", "dua", "teselli"]
+  },
+  {
+    "theme_code": "gecmis_pismanlik_tevbe",
+    "parent_category": "yaslilik_omur",
+    "display_title_tr": "Geçmiş Pişmanlıklar, Günah ve Tevbe",
+    "risale_concepts_csv": "tevbe,istigfar,rahmet,umit",
+    "trigger_keywords": ["pişmanım", "günah", "affedilir miyim", "tevbe", "geçmiş hatalar", "utanıyorum"],
+    "sensitivity_level": "sensitive_pastoral",
+    "concept_match_terms": ["tevbe", "istigfar", "rahmet", "gunah"]
+  },
+  {
+    "theme_code": "gelecek_endisesi",
+    "parent_category": "yaslilik_omur",
+    "display_title_tr": "Geleceğe Dair Endişe ve Tevekkül",
+    "risale_concepts_csv": "istikbal,tevekkul,kader,emniyet",
+    "trigger_keywords": ["gelecek", "istikbal", "yarın ne olacak", "yaşlanınca", "kaygılanıyorum"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["istikbal", "tevekkul", "kader"]
+  },
+  {
+    "theme_code": "omur_muhasebesi",
+    "parent_category": "yaslilik_omur",
+    "display_title_tr": "Ömür Muhasebesi ve Kalan Vakti Değerlendirme",
+    "risale_concepts_csv": "omur,muhasebe,ihlas,beka",
+    "trigger_keywords": ["ömür muhasebesi", "hayatım geçti", "geç kaldım mı", "bundan sonra"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["omur", "muhasebe", "beka", "ihlas"]
+  },
+  {
+    "theme_code": "haksizlik_zulme_sabir",
+    "parent_category": "toplum_adalet",
+    "display_title_tr": "Haksızlık ve Zulüm Karşısında Tavır",
+    "risale_concepts_csv": "adalet,musbet hareket,sabir,hak",
+    "trigger_keywords": ["haksızlık", "zulüm", "hakkım yendi", "adaletsizlik", "mazlum", "iftira"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["adalet", "musbet", "zulum", "sabir"]
+  },
+  {
+    "theme_code": "toplumsal_kutuplasma",
+    "parent_category": "toplum_adalet",
+    "display_title_tr": "Toplumsal Kutuplaşma ve Müspet Hareket",
+    "risale_concepts_csv": "musbet hareket,asayis,uhuvvet,itidal",
+    "trigger_keywords": ["kutuplaşma", "kavga", "toplum", "asayiş", "fitne", "tahrik"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["musbet", "asayis", "uhuvvet", "itidal"]
+  },
+  {
+    "theme_code": "fitne_dedikodu",
+    "parent_category": "toplum_adalet",
+    "display_title_tr": "Fitne Ortamında Dil ve Gönül Koruma",
+    "risale_concepts_csv": "fitne,ihtiyat,ihlâs,selamet",
+    "trigger_keywords": ["fitne", "kargaşa", "yalan haber", "dedikodu", "güvenemiyorum"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["fitne", "selamet", "ihlas"]
+  },
+  {
+    "theme_code": "hizmet_mesveret",
+    "parent_category": "toplum_adalet",
+    "display_title_tr": "Ortak Çalışmada Meşveret ve Dayanışma",
+    "risale_concepts_csv": "mesveret,tesanud,sahs-i manevi,ihlas",
+    "trigger_keywords": ["meşveret", "ekip", "dayanışma", "ortak iş", "fikir ayrılığı", "tesanüd"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["mesveret", "tesanud", "sahs-i manevi", "ihlas"]
+  },
+  {
+    "theme_code": "vatan_millet_birlik",
+    "parent_category": "toplum_adalet",
+    "display_title_tr": "Birlik, İttihad ve Toplumsal Sorumluluk",
+    "risale_concepts_csv": "ittihad,uhuvvet,hizmet,sadakat",
+    "trigger_keywords": ["birlik", "ittihad", "beraberlik", "toplumsal fayda", "kardeşlik"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["ittihad", "uhuvvet", "medeniyet", "uhuvvet"]
+  },
+  {
+    "theme_code": "kader_cuzi_irade",
+    "parent_category": "iman_kader_tevekkul",
+    "display_title_tr": "Kader ve Cüz'î İrade Dengesi",
+    "risale_concepts_csv": "kader,cuz'i irade,adalet,mesuliyet",
+    "trigger_keywords": ["kader", "alın yazısı", "irade", "benim suçum mu", "her şey yazılıysa"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["kader", "irade", "adalet", "mesuliyet"]
+  },
+  {
+    "theme_code": "tevekkul_sebeplere_riayet",
+    "parent_category": "iman_kader_tevekkul",
+    "display_title_tr": "Tevekkül ve Sebeplere Riayet",
+    "risale_concepts_csv": "tevekkul,esbab,teslim,dua",
+    "trigger_keywords": ["tevekkül", "tedbir", "sebepler", "çalışmak mı beklemek mi", "teslimiyet"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["tevekkul", "esbab", "teslim", "sebep"]
+  },
+  {
+    "theme_code": "esma_tefekkuru",
+    "parent_category": "iman_kader_tevekkul",
+    "display_title_tr": "Esmâ-i Hüsnâ Tefekkürü ve Marifet",
+    "risale_concepts_csv": "esma,marifetullah,tevhid,tefekkur",
+    "trigger_keywords": ["esma", "Allah'ı tanımak", "isimler", "marifet", "hikmet"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["esma", "marifet", "tevhid", "hakim"]
+  },
+  {
+    "theme_code": "peygamber_sevgisi_sunnet",
+    "parent_category": "iman_kader_tevekkul",
+    "display_title_tr": "Peygamber Sevgisi ve Sünnet-i Seniyye",
+    "risale_concepts_csv": "sunnet,nubuvvet,ittiba,muhabbet",
+    "trigger_keywords": ["peygamber", "sünnet", "resulullah", "örnek", "ittiba"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["sunnet", "nubuvvet", "ahmediye", "ittiba"]
+  },
+  {
+    "theme_code": "hakiki_huzur_marifet",
+    "parent_category": "iman_kader_tevekkul",
+    "display_title_tr": "İmanla Gelen Hakiki Huzur ve Saadet",
+    "risale_concepts_csv": "iman,saadet,marifet,ubudiyet",
+    "trigger_keywords": ["mutluluk", "saadet", "huzur", "imanın tadı", "tatmin", "ruh"],
+    "sensitivity_level": "standard",
+    "concept_match_terms": ["saadet", "iman", "ubudiyet", "marifet"]
+  }
+]

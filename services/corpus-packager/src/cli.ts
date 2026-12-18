@@ -31,6 +31,7 @@ const importDir = getArg(args, '--import-dir');
 if (importMultilingualDir) {
   const langsRaw = getArg(args, '--langs');
   const maxBooksRaw = getArg(args, '--max-books');
+  const ontologyJson = getArg(args, '--ontology-json');
   bundle = importMultilingualJsonlToBundle({
     inputDir: resolve(importMultilingualDir),
     packId: getArg(args, '--pack-id') ?? 'tr-ar-en-authored-v1',
@@ -39,6 +40,7 @@ if (importMultilingualDir) {
       ? langsRaw.split(',').map((s) => s.trim()).filter(Boolean)
       : undefined,
     maxBooks: maxBooksRaw ? Number(maxBooksRaw) : undefined,
+    ontologyJsonPath: ontologyJson ? resolve(ontologyJson) : undefined,
     publisherName: getArg(args, '--publisher') ?? 'Yetkili Yayınevi',
     publicationYear: Number(getArg(args, '--year') ?? '2026'),
     licenseDocRef: getArg(args, '--license-ref') ?? 'AUTHOR-DIRECT-GRANT-2026',
@@ -121,6 +123,11 @@ console.log(
       passages: result.passageCount,
       alignments: bundle.passage_alignments?.length ?? 0,
       lexicon: bundle.lexicon.length,
+      themes: bundle.situation_themes.length,
+      themeLinks: bundle.situation_themes.reduce(
+        (acc, t) => acc + t.passage_links.length,
+        0,
+      ),
       embeddingModelRev:
         precomputedEmbeddings?.embedding_model_rev ?? 'hashed-trigram-int8-v1',
       artifactSha256: result.manifest.full_artifact_sha256,

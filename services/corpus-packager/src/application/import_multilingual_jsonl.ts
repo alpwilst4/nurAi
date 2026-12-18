@@ -17,6 +17,18 @@ export interface ImportMultilingualJsonlParams {
   readonly authorName?: string;
   readonly allowModelTraining?: boolean;
   readonly allowAudioSynthesis?: boolean;
+  readonly ontologyJsonPath?: string;
+  readonly maxLinksPerTheme?: number;
+}
+
+interface RawOntologyTheme {
+  readonly theme_code: string;
+  readonly parent_category: string;
+  readonly display_title_tr: string;
+  readonly risale_concepts_csv: string;
+  readonly trigger_keywords: readonly string[];
+  readonly sensitivity_level?: 'standard' | 'sensitive_pastoral' | 'requires_medical_disclaimer';
+  readonly concept_match_terms?: readonly string[];
 }
 
 interface RawSectionRow {
@@ -361,6 +373,66 @@ export function importMultilingualJsonlToBundle(
     });
   }
 
+  // Build situation_themes + candidate passage links when ontologyJsonPath is provided
+  const situationThemes: Array<CorpusSourceBundle['situation_themes'][number]> = [];
+  if (params.ontologyJsonPath && existsSync(params.ontologyJsonPath)) {
+    const rawThemes = JSON.parse(
+      readFileSync(params.ontologyJsonPath, 'utf8'),
+    ) as RawOntologyTheme[];
+    const maxLinks = params.maxLinksPerTheme ?? 5;
+    const trPassages = passages
+      .filter((p) => p.edition_id.startsWith('ED-TR-'))
+      .map((p) => ({
+        passage_id: p.passage_id,
+        normChapter: normalizeForSearch(p.chapter_path),
+        normText: normalizeForSearch(p.original_text),
+      }));
+
+    for (const theme of rawThemes) {
+      const terms = Array.from(
+        new Set(
+          [
+            ...(theme.concept_match_terms ?? []),
+            ...theme.risale_concepts_csv.split(','),
+            ...theme.trigger_keywords,
+          ]
+            .map((t) => normalizeForSearch(t.trim()))
+            .filter((t) => t.length >= 3),
+        ),
+      );
+
+      const scored: Array<{ passage_id: string; score: number }> = [];
+      for (const p of trPassages) {
+        let score = 0;
+        for (const term of terms) {
+          if (p.normChapter.includes(term)) score += 3;
+          if (p.normText.includes(term)) score += 1;
+        }
+        if (score > 0) {
+          scored.push({ passage_id: p.passage_id, score });
+        }
+      }
+      scored.sort((a, b) => b.score - a.score || a.passage_id.localeCompare(b.passage_id));
+
+      const passageLinks = scored.slice(0, maxLinks).map((item, idx) => ({
+        passage_id: item.passage_id,
+        relevance_rank: idx + 1,
+        editorial_rationale: `Otomatik kavram eşleşmesi (${theme.theme_code}, skor=${item.score})`,
+        approved_by: 'auto-ontology-candidate',
+      }));
+
+      situationThemes.push({
+        theme_code: theme.theme_code,
+        parent_category: theme.parent_category,
+        display_title_tr: theme.display_title_tr,
+        risale_concepts_csv: theme.risale_concepts_csv,
+        trigger_keywords: theme.trigger_keywords,
+        sensitivity_level: theme.sensitivity_level ?? 'standard',
+        passage_links: passageLinks,
+      });
+    }
+  }
+
   return {
     pack_id: params.packId,
     manifest_version: params.manifestVersion,
@@ -372,7 +444,7 @@ export function importMultilingualJsonlToBundle(
     rights,
     passages,
     lexicon,
-    situation_themes: [],
+    situation_themes: situationThemes,
     bridge_cards: [],
     passage_alignments: passageAlignments,
   };
