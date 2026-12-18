@@ -6,6 +6,7 @@ import {
   type CorpusSourceBundle,
   type PrecomputedEmbeddingsInput,
 } from './application/build_corpus_pack.ts';
+import { importMultilingualJsonlToBundle } from './application/import_multilingual_jsonl.ts';
 import { importRawTextDirectoryToBundle } from './application/import_raw_corpus.ts';
 import {
   generateEphemeralEd25519KeyPair,
@@ -25,8 +26,27 @@ const schemaSqlPath = resolve(repoRoot, 'docs/database/corpus_pack.sql');
 const outDir = resolve(getArg(args, '--out') ?? resolve(here, '../out'));
 
 let bundle: CorpusSourceBundle;
+const importMultilingualDir = getArg(args, '--import-multilingual-dir');
 const importDir = getArg(args, '--import-dir');
-if (importDir) {
+if (importMultilingualDir) {
+  const langsRaw = getArg(args, '--langs');
+  const maxBooksRaw = getArg(args, '--max-books');
+  bundle = importMultilingualJsonlToBundle({
+    inputDir: resolve(importMultilingualDir),
+    packId: getArg(args, '--pack-id') ?? 'tr-ar-en-authored-v1',
+    manifestVersion: Number(getArg(args, '--manifest-version') ?? '1'),
+    langs: langsRaw
+      ? langsRaw.split(',').map((s) => s.trim()).filter(Boolean)
+      : undefined,
+    maxBooks: maxBooksRaw ? Number(maxBooksRaw) : undefined,
+    publisherName: getArg(args, '--publisher') ?? 'Yetkili Yayınevi',
+    publicationYear: Number(getArg(args, '--year') ?? '2026'),
+    licenseDocRef: getArg(args, '--license-ref') ?? 'AUTHOR-DIRECT-GRANT-2026',
+    validUntilUtc: getArg(args, '--valid-until') ?? '2035-01-01T00:00:00.000Z',
+    allowModelTraining: args.includes('--allow-training'),
+    allowAudioSynthesis: args.includes('--allow-audio'),
+  });
+} else if (importDir) {
   bundle = importRawTextDirectoryToBundle({
     inputDir: resolve(importDir),
     packId: getArg(args, '--pack-id') ?? 'tr-authored-v1',
@@ -96,7 +116,11 @@ console.log(
       status: 'ok',
       sqlitePath: result.sqlitePath,
       manifestPath: result.manifestPath,
+      works: bundle.works.length,
+      editions: bundle.editions.length,
       passages: result.passageCount,
+      alignments: bundle.passage_alignments?.length ?? 0,
+      lexicon: bundle.lexicon.length,
       embeddingModelRev:
         precomputedEmbeddings?.embedding_model_rev ?? 'hashed-trigram-int8-v1',
       artifactSha256: result.manifest.full_artifact_sha256,
