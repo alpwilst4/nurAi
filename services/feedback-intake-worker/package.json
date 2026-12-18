@@ -1,0 +1,13 @@
+{
+  "name": "@nurai/feedback-intake-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@nurai/shared-contracts": "workspace:*"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "deploy": "npx wrangler deploy"
+  }
+}

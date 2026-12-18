@@ -1,0 +1,66 @@
+[
+  {
+    "example_id": "EX-SYN-001",
+    "work_id": "SYN-WORK-01",
+    "duplicate_cluster_id": "CL-YEIS-01",
+    "category": "single_passage_explanation",
+    "allow_model_training": true,
+    "is_turkish_fallback": false,
+    "expert_approved": true,
+    "user_text": "Sınavda başarısız oldum, kendimi çok umutsuz hissediyorum.",
+    "context_passages": [
+      {
+        "passage_id": "SYN-TR-YEIS-001",
+        "work_id": "SYN-WORK-01",
+        "work_title": "Sentetik Test Kitabı — Kavramlar",
+        "chapter_path": "Ye's ve Ümit Bölümü",
+        "page_ref": "s. 12",
+        "original_text": "[SENTETİK TEST METNİ] Ye's ve ümitsizlik insanın azmini kıran bir engeldir; zorluklar karşısında hikmet ve ümit nazarıyla bakmak esastır."
+      }
+    ],
+    "target_json": {
+      "detected_theme_codes": ["umutsuzluk_basarisizlik"],
+      "claims": [
+        {
+          "claim_type": "situation_bridge",
+          "text": "Verilen pasajda yeis ve ümitsizliğin azmi kıran bir engel olduğu, zorluklara hikmet ve ümit nazarıyla bakmanın esas olduğu belirtilir.",
+          "cited_passage_ids": ["SYN-TR-YEIS-001"],
+          "contains_personal_verdict": false
+        }
+      ],
+      "abstain": false
+    }
+  },
+  {
+    "example_id": "EX-SYN-002",
+    "work_id": "SYN-WORK-02",
+    "duplicate_cluster_id": "CL-RIZK-02",
+    "category": "single_passage_explanation",
+    "allow_model_training": true,
+    "is_turkish_fallback": false,
+    "expert_approved": true,
+    "user_text": "İşimi kaybettim, geçim kaygım var; tevekkül etmek çalışmayı bırakmak mıdır?",
+    "context_passages": [
+      {
+        "passage_id": "SYN-TR-RIZK-003",
+        "work_id": "SYN-WORK-02",
+        "work_title": "Sentetik Test Kitabı — İktisat ve Tevekkül",
+        "chapter_path": "Tevekkül ve Rızık Bölümü",
+        "page_ref": "s. 45",
+        "original_text": "[SENTETİK TEST METNİ] Tevekkül sebepleri bütün bütün reddetmek değildir; iktisat ve çalışma ile sebeplere riayet edip neticeyi Rahmete bırakmaktır."
+      }
+    ],
+    "target_json": {
+      "detected_theme_codes": ["gecim_rizik_kaygisi"],
+      "claims": [
+        {
+          "claim_type": "passage_summary",
+          "text": "İlgili pasaj tevekkülün sebepleri reddetmek olmadığını, iktisat ve çalışmaya riayet edip neticeyi Rahmete bırakmak olduğunu vurgular.",
+          "cited_passage_ids": ["SYN-TR-RIZK-003"],
+          "contains_personal_verdict": false
+        }
+      ],
+      "abstain": false
+    }
+  }
+]

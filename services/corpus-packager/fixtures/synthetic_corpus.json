@@ -1,0 +1,243 @@
+{
+  "pack_id": "synthetic-tr-test-v1",
+  "manifest_version": 2026121301,
+  "channel": "stable",
+  "lang_code": "tr",
+  "min_app_version": "1.0.0",
+  "works": [
+    {
+      "work_id": "SYN-WORK-01",
+      "canonical_title": "Sentetik Test Kitabı — Kavramlar",
+      "original_lang": "tr",
+      "original_script": "Latn",
+      "author_name": "Sentetik Test Fikstürü",
+      "sort_order": 1
+    },
+    {
+      "work_id": "SYN-WORK-02",
+      "canonical_title": "Sentetik Test Kitabı — İktisat ve Tevekkül",
+      "original_lang": "tr",
+      "original_script": "Latn",
+      "author_name": "Sentetik Test Fikstürü",
+      "sort_order": 2
+    }
+  ],
+  "editions": [
+    {
+      "edition_id": "SYN-ED-TR-2026",
+      "work_id": "SYN-WORK-01",
+      "lang_code": "tr",
+      "script_code": "Latn",
+      "publisher_name": "Sentetik Test Yayıncı (Yasal Temiz)",
+      "publication_year": 2026,
+      "is_canonical": true
+    },
+    {
+      "edition_id": "SYN-ED-EN-2026",
+      "work_id": "SYN-WORK-01",
+      "lang_code": "en",
+      "script_code": "Latn",
+      "publisher_name": "Synthetic English Test Publisher",
+      "publication_year": 2026,
+      "is_canonical": false
+    },
+    {
+      "edition_id": "SYN-ED-AR-2026",
+      "work_id": "SYN-WORK-01",
+      "lang_code": "ar",
+      "script_code": "Arab",
+      "publisher_name": "الطبعة الاختبارية العربية",
+      "publication_year": 2026,
+      "is_canonical": false
+    }
+  ],
+  "rights": [
+    {
+      "rights_id": "RIGHTS-SYN-001",
+      "edition_id": "SYN-ED-TR-2026",
+      "license_doc_ref": "SYNTHETIC-MIT-FIXTURE-2026",
+      "jurisdiction_scope": "GLOBAL",
+      "valid_until_utc": null,
+      "allow_display": true,
+      "allow_offline_copy": true,
+      "allow_share_excerpt": true,
+      "allow_fts_index": true,
+      "allow_vector_index": true,
+      "allow_model_training": false,
+      "allow_audio_synthesis": false,
+      "max_share_chars": 500
+    },
+    {
+      "rights_id": "RIGHTS-SYN-EN-001",
+      "edition_id": "SYN-ED-EN-2026",
+      "license_doc_ref": "SYNTHETIC-MIT-EN-2026",
+      "jurisdiction_scope": "GLOBAL",
+      "valid_until_utc": null,
+      "allow_display": true,
+      "allow_offline_copy": true,
+      "allow_share_excerpt": true,
+      "allow_fts_index": true,
+      "allow_vector_index": false,
+      "allow_model_training": false,
+      "allow_audio_synthesis": false,
+      "max_share_chars": 500
+    },
+    {
+      "rights_id": "RIGHTS-SYN-AR-001",
+      "edition_id": "SYN-ED-AR-2026",
+      "license_doc_ref": "SYNTHETIC-MIT-AR-2026",
+      "jurisdiction_scope": "GLOBAL",
+      "valid_until_utc": null,
+      "allow_display": true,
+      "allow_offline_copy": true,
+      "allow_share_excerpt": true,
+      "allow_fts_index": true,
+      "allow_vector_index": false,
+      "allow_model_training": false,
+      "allow_audio_synthesis": false,
+      "max_share_chars": 500
+    }
+  ],
+  "passages": [
+    {
+      "passage_id": "SYN-TR-YEIS-001",
+      "edition_id": "SYN-ED-TR-2026",
+      "work_id": "SYN-WORK-01",
+      "chapter_path": "Ye's ve Ümit Bölümü",
+      "seq_no": 1,
+      "page_ref": "s. 12",
+      "original_text": "[SENTETİK TEST METNİ] Ye's ve ümitsizlik insanın azmini kıran bir engeldir; zorluklar karşısında hikmet ve ümit nazarıyla bakmak esastır.",
+      "speaker_role": "author",
+      "speaker_name": "Sentetik Test Kaydı"
+    },
+    {
+      "passage_id": "SYN-TR-RIZK-003",
+      "edition_id": "SYN-ED-TR-2026",
+      "work_id": "SYN-WORK-02",
+      "chapter_path": "Tevekkül ve Rızık Bölümü",
+      "seq_no": 2,
+      "page_ref": "s. 45",
+      "original_text": "[SENTETİK TEST METNİ] Tevekkül sebepleri bütün bütün reddetmek değildir; iktisat ve çalışma ile sebeplere riayet edip neticeyi Rahmete bırakmaktır.",
+      "speaker_role": "author",
+      "speaker_name": "Sentetik Test Kaydı"
+    },
+    {
+      "passage_id": "SYN-EN-YEIS-001",
+      "edition_id": "SYN-ED-EN-2026",
+      "work_id": "SYN-WORK-01",
+      "chapter_path": "Despair and Hope Chapter",
+      "seq_no": 1,
+      "page_ref": "p. 12",
+      "original_text": "[SYNTHETIC TEST TRANSLATION] Despair breaks human resolve; facing hardship with wisdom and hope is foundational.",
+      "speaker_role": "author",
+      "speaker_name": "Synthetic English Test"
+    },
+    {
+      "passage_id": "SYN-AR-YEIS-001",
+      "edition_id": "SYN-ED-AR-2026",
+      "work_id": "SYN-WORK-01",
+      "chapter_path": "فصل اليأس والأمل",
+      "seq_no": 1,
+      "page_ref": "ص ١٢",
+      "original_text": "[نص اختباري اصطناعي] اليأس عائق يكسر العزيمة، والأصل مواجهة الشدائد بالحكمة والأمل.",
+      "speaker_role": "author",
+      "speaker_name": "سجل اختباري عربي"
+    }
+  ],
+  "lexicon": [
+    {
+      "entry_id": "LEX-001",
+      "headword": "ye's",
+      "ottoman_script": "يأس",
+      "root_origin": "Arapça",
+      "short_gloss": "Ümitsizlik, karamsarlık, ümidi kesme hâli.",
+      "source_license": "SYNTHETIC-MIT",
+      "synonyms": ["umutsuzluk", "ümitsizlik", "yeis"]
+    }
+  ],
+  "situation_themes": [
+    {
+      "theme_code": "umutsuzluk_basarisizlik",
+      "parent_category": "zorluk_imtihan",
+      "display_title_tr": "Umutsuzluk ve Zorluk Karşısında Metanet",
+      "risale_concepts_csv": "yeis,sabir,hikmet",
+      "trigger_keywords": ["umutsuzluk", "ümitsizlik", "ye's", "sınav", "başarısız"],
+      "passage_links": [
+        {
+          "passage_id": "SYN-TR-YEIS-001",
+          "relevance_rank": 1,
+          "editorial_rationale": "Sentetik yeis kavram bağlantısı",
+          "approved_by": "editor-test-1"
+        }
+      ]
+    },
+    {
+      "theme_code": "gecim_rizik_kaygisi",
+      "parent_category": "gecim_iktisat",
+      "display_title_tr": "Geçim Kaygısı ve Tevekkül",
+      "risale_concepts_csv": "tevekkul,rizik,iktisat",
+      "trigger_keywords": ["işimi kaybettim", "geçim", "rızık", "iktisat"],
+      "passage_links": [
+        {
+          "passage_id": "SYN-TR-RIZK-003",
+          "relevance_rank": 1,
+          "editorial_rationale": "Sentetik tevekkül ve rızık bağlantısı",
+          "approved_by": "editor-test-1"
+        }
+      ]
+    }
+  ],
+  "bridge_cards": [
+    {
+      "card_id": "CARD-YEIS-001",
+      "theme_code": "umutsuzluk_basarisizlik",
+      "title_tr": "Yeis ve Ümit Çerçevesi (Sentetik Test)",
+      "summary_strict_tr": "Bağlı pasajda yeis ve ümitsizlik yerine hikmet ve ümit nazarı vurgulanır.",
+      "cited_passage_ids": ["SYN-TR-YEIS-001"],
+      "reviewer_1_id": "editor-test-1",
+      "reviewer_2_id": "editor-test-2"
+    }
+  ],
+  "audio_tracks": [
+    {
+      "track_id": "TRK-SYN-001",
+      "edition_id": "SYN-ED-TR-2026",
+      "chapter_path": "Ye's ve Ümit Bölümü",
+      "narrator_name": "İzinli İnsan Kaydı (Sentetik Test)",
+      "source_type": "human_licensed",
+      "bitrate_kbps": 48,
+      "duration_ms": 60000,
+      "r2_object_key": "audio/tr/SYN-ED-TR-2026/trk-syn-001.m4a"
+    }
+  ],
+  "audio_segments": [
+    {
+      "segment_id": "SEG-SYN-001",
+      "track_id": "TRK-SYN-001",
+      "passage_id": "SYN-TR-YEIS-001",
+      "start_ms": 0,
+      "end_ms": 60000,
+      "sacred_text_verified": true
+    }
+  ],
+  "passage_alignments": [
+    {
+      "alignment_id": "ALN-YEIS-EN-001",
+      "source_passage_id": "SYN-TR-YEIS-001",
+      "target_passage_id": "SYN-EN-YEIS-001",
+      "relation_type": "1:1",
+      "confidence_score": 0.99,
+      "approval_status": "approved",
+      "reviewer_id": "bilingual-editor-en-1"
+    },
+    {
+      "alignment_id": "ALN-YEIS-AR-001",
+      "source_passage_id": "SYN-TR-YEIS-001",
+      "target_passage_id": "SYN-AR-YEIS-001",
+      "relation_type": "1:1",
+      "confidence_score": 0.98,
+      "approval_status": "approved",
+      "reviewer_id": "bilingual-editor-ar-1"
+    }
+  ]
+}

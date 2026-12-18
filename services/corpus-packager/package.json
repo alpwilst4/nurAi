@@ -1,0 +1,13 @@
+{
+  "name": "@nurai/corpus-packager",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@nurai/shared-contracts": "workspace:*"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "build-synthetic": "node src/cli.ts"
+  }
+}

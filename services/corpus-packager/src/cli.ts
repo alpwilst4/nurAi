@@ -1,0 +1,108 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  buildSignedCorpusPack,
+  type CorpusSourceBundle,
+  type PrecomputedEmbeddingsInput,
+} from './application/build_corpus_pack.ts';
+import { importRawTextDirectoryToBundle } from './application/import_raw_corpus.ts';
+import {
+  generateEphemeralEd25519KeyPair,
+  verifySignedPackManifest,
+} from './domain/ed25519_signer.ts';
+
+function getArg(args: readonly string[], flag: string): string | undefined {
+  const idx = args.indexOf(flag);
+  if (idx >= 0 && idx + 1 < args.length) return args[idx + 1];
+  return undefined;
+}
+
+const args = process.argv.slice(2);
+const here = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(here, '../../..');
+const schemaSqlPath = resolve(repoRoot, 'docs/database/corpus_pack.sql');
+const outDir = resolve(getArg(args, '--out') ?? resolve(here, '../out'));
+
+let bundle: CorpusSourceBundle;
+const importDir = getArg(args, '--import-dir');
+if (importDir) {
+  bundle = importRawTextDirectoryToBundle({
+    inputDir: resolve(importDir),
+    packId: getArg(args, '--pack-id') ?? 'tr-authored-v1',
+    manifestVersion: Number(getArg(args, '--manifest-version') ?? '1'),
+    langCode: getArg(args, '--lang') ?? 'tr',
+    publisherName: getArg(args, '--publisher') ?? 'Yetkili Yayınevi',
+    publicationYear: Number(getArg(args, '--year') ?? '2026'),
+    licenseDocRef: getArg(args, '--license-ref') ?? 'AUTHOR-DIRECT-GRANT-2026',
+    validUntilUtc: getArg(args, '--valid-until') ?? '2035-01-01T00:00:00.000Z',
+    allowModelTraining: args.includes('--allow-training'),
+    allowAudioSynthesis: args.includes('--allow-audio'),
+  });
+} else {
+  const fixturePath = resolve(
+    getArg(args, '--input') ?? resolve(here, '../fixtures/synthetic_corpus.json'),
+  );
+  bundle = JSON.parse(readFileSync(fixturePath, 'utf8')) as CorpusSourceBundle;
+}
+
+const embeddingsPath = getArg(args, '--embeddings-json');
+const precomputedEmbeddings = embeddingsPath
+  ? (JSON.parse(
+      readFileSync(resolve(embeddingsPath), 'utf8'),
+    ) as PrecomputedEmbeddingsInput)
+  : undefined;
+
+const privateKeyPath = getArg(args, '--private-key-pem');
+const publicKeyPath = getArg(args, '--public-key-pem');
+const keyId = getArg(args, '--key-id') ?? 'dev-ephemeral-2026';
+
+let privateKeyPem: string;
+let publicKeyPem: string | undefined;
+if (privateKeyPath) {
+  privateKeyPem = readFileSync(resolve(privateKeyPath), 'utf8');
+  publicKeyPem = publicKeyPath
+    ? readFileSync(resolve(publicKeyPath), 'utf8')
+    : undefined;
+} else {
+  const keys = generateEphemeralEd25519KeyPair();
+  privateKeyPem = keys.privateKeyPem;
+  publicKeyPem = keys.publicKeyPem;
+}
+
+const result = buildSignedCorpusPack({
+  bundle,
+  schemaSqlPath,
+  outDir,
+  privateKeyPem,
+  keyId,
+  precomputedEmbeddings,
+});
+
+const verified = publicKeyPem
+  ? verifySignedPackManifest({
+      manifest: result.manifest,
+      publicKey: publicKeyPem,
+    })
+  : true;
+
+if (!verified) {
+  throw new Error('Ed25519 self-verification failed!');
+}
+
+console.log(
+  JSON.stringify(
+    {
+      status: 'ok',
+      sqlitePath: result.sqlitePath,
+      manifestPath: result.manifestPath,
+      passages: result.passageCount,
+      embeddingModelRev:
+        precomputedEmbeddings?.embedding_model_rev ?? 'hashed-trigram-int8-v1',
+      artifactSha256: result.manifest.full_artifact_sha256,
+      ed25519Verified: verified,
+    },
+    null,
+    2,
+  ),
+);

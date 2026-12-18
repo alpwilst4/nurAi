@@ -1,0 +1,7 @@
+name = "nurai-e2ee-sync-worker"
+main = "src/infrastructure/worker.ts"
+compatibility_date = "2026-12-01"
+
+[[r2_buckets]]
+binding = "BLIND_VAULT_R2"
+bucket_name = "nurai-e2ee-blind-vaults"

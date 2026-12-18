@@ -1,0 +1,59 @@
+{
+  "experiment_arms": [
+    "A_base_no_ft",
+    "B_turkish_sft_closed_world",
+    "C_parallel_verified_translations",
+    "D_turkish_repetition_control",
+    "E_raft_hard_negatives_and_abstention"
+  ],
+  "student_candidates": [
+    {
+      "priority": "1A",
+      "model_id": "google/gemma-4-e2b-it",
+      "runtime": "litert-lm",
+      "target_ram_gb_min": 6
+    },
+    {
+      "priority": "1B",
+      "model_id": "Qwen/Qwen3.5-2B-Instruct",
+      "runtime": "llama.cpp-gguf-q4_k_m",
+      "target_ram_gb_min": 6
+    },
+    {
+      "priority": "2A",
+      "model_id": "Qwen/Qwen3.5-4B-Instruct",
+      "runtime": "llama.cpp-gguf-q4_k_m",
+      "target_ram_gb_min": 12
+    }
+  ],
+  "training_recipe": {
+    "max_seq_len": 2048,
+    "micro_batch_size": 2,
+    "effective_batch_size": 16,
+    "epochs": 1,
+    "max_epochs": 2,
+    "lora_r": 16,
+    "lora_alpha": 32,
+    "lora_dropout": 0.05,
+    "learning_rates_to_compare": [1e-4, 5e-5],
+    "warmup_ratio": 0.03,
+    "quantization": "nf4",
+    "compute_dtype": "bfloat16",
+    "loss_scope": "assistant_response_only",
+    "checkpoint_every_steps": 100,
+    "seeds": [42, 1337, 2026]
+  },
+  "data_mixture_target": {
+    "single_passage_explanation": 0.40,
+    "multi_evidence_synthesis": 0.20,
+    "lexicon_and_translation": 0.15,
+    "insufficient_evidence_abstention": 0.15,
+    "scope_safety_and_zero_outside_idea": 0.10
+  },
+  "promotion_gate": {
+    "min_supported_accuracy_gain_pp": 3.0,
+    "max_critical_error_increase": 0,
+    "max_outside_idea_leaks": 0,
+    "max_fabricated_citations": 0
+  }
+}
