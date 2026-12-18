@@ -1,0 +1,326 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:audio_data/audio_data.dart';
+import 'package:core_domain/core_domain.dart';
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:guidance_data/guidance_data.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:nurai_mobile/bootstrap.dart';
+import 'package:nurai_mobile/main.dart';
+import 'package:nurai_mobile/services/app_endpoints_config.dart';
+import 'package:nurai_mobile/services/edge_worker_http_clients.dart';
+import 'package:nurai_mobile/services/native_device_runtime_bridge.dart';
+import 'package:nurai_mobile/services/on_device_speech_service.dart';
+import 'package:nurai_mobile/services/pack_and_model_manager.dart';
+import 'package:vault_domain/vault_domain.dart';
+
+final class _FakeOnDeviceSpeech implements OnDeviceSpeechInputPort {
+  bool _listening = false;
+
+  @override
+  bool get isListening => _listening;
+
+  @override
+  Future<bool> initialize() async => true;
+
+  @override
+  Future<String?> startTurkishOnDeviceListening({
+    required void Function(String recognizedText) onTranscript,
+    required void Function(String statusMessage) onStatus,
+  }) async {
+    _listening = true;
+    onTranscript('İşimi kaybettim, geçim korkusu ve umutsuzluk içindeyim.');
+    _listening = false;
+    onStatus('Sesli aktarım tamamlandı (yalnızca cihaz içi).');
+    return null;
+  }
+
+  @override
+  Future<void> stopListening() async => _listening = false;
+}
+
+final class _FakeTelemetry implements DeviceTelemetryPort {
+  const _FakeTelemetry(this.snapshot);
+
+  final DeviceTelemetrySnapshot snapshot;
+
+  @override
+  Future<DeviceTelemetrySnapshot> readTelemetry() async => snapshot;
+}
+
+final class _FakeLlamaRunner implements LlamaNativeRunnerPort {
+  String? capturedModelPath;
+
+  @override
+  Future<bool> isModelLoaded() async => true;
+
+  @override
+  Future<String> runCompletionWithGbnf({
+    required String modelPath,
+    required String prompt,
+    required String gbnfGrammar,
+    required int maxTokens,
+    required int contextTokens,
+    required double temperature,
+  }) async {
+    capturedModelPath = modelPath;
+    return '{"status":"ok"}';
+  }
+
+  @override
+  Future<void> cancelActiveRun() async {}
+}
+
+void main() {
+  testWidgets(
+    'GuidancePage on-device STT dictates narrative and retrieves verified citations',
+    (tester) async {
+      final locator = MobileBootstrap.createLocator(
+        speechInputOverride: _FakeOnDeviceSpeech(),
+        telemetryOverride: const _FakeTelemetry(
+          DeviceTelemetrySnapshot(
+            totalRamMb: 8192,
+            availableRamMb: 3500,
+            isMemoryUnderPressure: false,
+            isThermallyThrottled: false,
+            batteryPercent: 85,
+            isLowBattery: false,
+            platform: 'android',
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(RisaleNurAiApp(locator: locator));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Sor'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('guidance_voice_input_button')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Sesli aktarım tamamlandı (yalnızca cihaz içi).'),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const Key('guidance_submit_button')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('[ÖZGÜN METİN · SHA-256 DOĞRULAMALI]'),
+        findsAtLeastNWidgets(1),
+      );
+    },
+  );
+
+  testWidgets(
+    'PackAndModelManagerPage displays real RAM tier, active pack, and manages installed GGUF model',
+    (tester) async {
+      final tempDir = Directory.systemTemp.createTempSync('nurai_pack_ui_');
+      try {
+        final modelsDir = Directory('${tempDir.path}/models')..createSync();
+        final fakeGguf = File('${modelsDir.path}/qwen35_2b_q4.gguf')
+          ..writeAsBytesSync(List<int>.filled(4096, 7));
+
+        const telemetry = _FakeTelemetry(
+          DeviceTelemetrySnapshot(
+            totalRamMb: 8192,
+            availableRamMb: 4096,
+            isMemoryUnderPressure: false,
+            isThermallyThrottled: false,
+            batteryPercent: 90,
+            isLowBattery: false,
+            platform: 'ios',
+          ),
+        );
+
+        final manager = PackAndModelManager(
+          endpoints: const AppEndpointsConfig(),
+          telemetryPort: telemetry,
+          modelsDirectory: modelsDir,
+          stagingDirectory: Directory('${tempDir.path}/staging'),
+          activeCorpusPath: 'assets/packs/starter_corpus_pack.db',
+          activePackSummary: const InstalledPackSummary(
+            packId: 'synthetic-tr-test-v1',
+            manifestVersion: 1,
+            langCode: 'tr',
+            embeddingRevisions: {'hashed-trigram-int8-v1'},
+            sqlitePath: 'assets/packs/starter_corpus_pack.db',
+            fileSizeBytes: 196608,
+          ),
+        );
+
+        final locator = MobileBootstrap.createLocator(
+          telemetryOverride: telemetry,
+          packManagerOverride: manager,
+        );
+
+        await tester.pumpWidget(RisaleNurAiApp(locator: locator));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('home_pack_manager_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.textContaining('synthetic-tr-test-v1'), findsOneWidget);
+        expect(find.textContaining('8.0 GB'), findsOneWidget);
+        expect(find.text('qwen35_2b_q4.gguf'), findsOneWidget);
+
+        await tester.tap(find.byKey(const Key('check_pack_update_button')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('pack_manager_status_text')),
+          findsOneWidget,
+        );
+
+        final deleteBtn = find.byTooltip('Modeli Kaldır');
+        await tester.ensureVisible(deleteBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(deleteBtn);
+        await tester.pumpAndSettle();
+        expect(fakeGguf.existsSync(), isFalse);
+      } finally {
+        tempDir.deleteSync(recursive: true);
+      }
+    },
+  );
+
+  testWidgets(
+    'SavedPage uploads blind E2EE vault to Worker and restores bookmarks using recovery code',
+    (tester) async {
+      final storedVaults = <String, Map<String, Object?>>{};
+      final mockHttp = MockClient((request) async {
+        final segments = request.url.pathSegments;
+        final vaultId = segments.last;
+        if (request.method == 'PUT') {
+          final body = jsonDecode(request.body) as Map<String, Object?>;
+          // Verify zero plaintext leakage on wire
+          expect(body.containsKey('bookmarks'), isFalse);
+          expect(body.containsKey('notes'), isFalse);
+          storedVaults[vaultId] = <String, Object?>{
+            ...body,
+            'revision': 1,
+          };
+          return http.Response(
+            jsonEncode({'saved': true, 'revision': 1}),
+            200,
+            headers: {'etag': '"v1"'},
+          );
+        }
+        if (request.method == 'GET' && storedVaults.containsKey(vaultId)) {
+          return http.Response(jsonEncode(storedVaults[vaultId]), 200);
+        }
+        return http.Response('not found', 404);
+      });
+
+      final locator = MobileBootstrap.createLocator(
+        e2eeSyncClientOverride: HttpE2eeSyncClient(
+          syncBaseUri: Uri.parse('https://sync.nurai.app'),
+          client: mockHttp,
+        ),
+      );
+
+      // Seed one bookmark into local vault
+      final vault = locator<PersonalVaultPort>();
+      await vault.saveBookmark(
+        UserBookmark(
+          bookmarkId: 'BM-RESTORE-1',
+          passageId: PassageId('SYN-TR-YEIS-001'),
+          editionId: 'ED-SYN-TR-01',
+          createdAtUtc: DateTime.utc(2026, 12, 13),
+          label: 'Ümit Pasajı',
+        ),
+      );
+
+      await tester.pumpWidget(RisaleNurAiApp(locator: locator));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Kaydedilenler'));
+      await tester.pumpAndSettle();
+      expect(find.text('Ümit Pasajı'), findsOneWidget);
+
+      // Create encrypted backup & upload blind blob to mock Worker
+      await tester.tap(find.byKey(const Key('saved_e2ee_backup_button')));
+      await tester.pumpAndSettle();
+
+      final codeWidget = tester.widget<SelectableText>(
+        find.byKey(const Key('e2ee_recovery_code_text')),
+      );
+      final recoveryCode = codeWidget.data!;
+      expect(recoveryCode, startsWith('NURAI-'));
+      expect(storedVaults.length, equals(1));
+      final uploadedVaultId = storedVaults.keys.first;
+
+      await tester.tap(find.text('Tamam'));
+      await tester.pumpAndSettle();
+
+      // Delete local bookmark, then restore from cloud using recovery code + vaultId
+      await vault.deleteBookmark('BM-RESTORE-1');
+      await tester.tap(find.byTooltip('Yenile'));
+      await tester.pumpAndSettle();
+      expect(find.text('Ümit Pasajı'), findsNothing);
+
+      await tester.tap(find.byKey(const Key('saved_e2ee_restore_button')));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const Key('restore_recovery_code_input')),
+        recoveryCode,
+      );
+      await tester.enterText(
+        find.byKey(const Key('restore_envelope_input')),
+        uploadedVaultId,
+      );
+      await tester.tap(find.byKey(const Key('restore_confirm_button')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Ümit Pasajı'), findsOneWidget);
+    },
+  );
+
+  test(
+    'AutoSelectingLocalInferenceEngine discovers installed GGUF and openDeviceFiles boots real bundled SQLite pack',
+    () async {
+      final tempDir = await Directory.systemTemp.createTemp('nurai_boot_');
+      try {
+        final modelsDir = Directory('${tempDir.path}/models')..createSync();
+        final gguf = File('${modelsDir.path}/qwen35_2b_q4.gguf')
+          ..writeAsBytesSync(const <int>[1, 2, 3, 4]);
+
+        final fakeLlama = _FakeLlamaRunner();
+        final engine = AutoSelectingLocalInferenceEngine(
+          modelsDirectory: modelsDir,
+          llamaFactory: (_) => fakeLlama,
+        );
+        final res = await engine.generateConstrainedJson(
+          systemInstruction: 'sys',
+          promptPayload: 'user',
+          jsonGrammarSchema: 'root ::= "{}"',
+          maxOutputTokens: 32,
+        );
+        expect(res.isSuccess, isTrue);
+        expect(fakeLlama.capturedModelPath, equals(gguf.path));
+
+        // Boot real bundled SQLite pack via MobileBootstrap.openDeviceFiles
+        final starterAsset = File('assets/packs/starter_corpus_pack.db');
+        expect(starterAsset.existsSync(), isTrue);
+
+        final locator = await MobileBootstrap.openDeviceFiles(
+          corpusSqlitePath: starterAsset.path,
+          vaultSqlitePath: '${tempDir.path}/user_vault.db',
+          modelsDir: modelsDir,
+          audioDriverOverride: SimulatedPlatformAudioDriver(),
+        );
+        final manager = locator<PackAndModelManager>();
+        expect(manager.activePackSummary.packId, equals('synthetic-tr-test-v1'));
+        expect(manager.listInstalledModels().length, equals(1));
+      } finally {
+        await tempDir.delete(recursive: true);
+      }
+    },
+  );
+}

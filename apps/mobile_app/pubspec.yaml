@@ -1,0 +1,43 @@
+name: nurai_mobile
+description: Risale-i Nur AI — Kaynağı görülebilen, %100 cihaz içi, sıfır dış fikirli dijital kütüphane ve olay-bazlı rehber.
+publish_to: none
+version: 1.0.0+1
+resolution: workspace
+
+environment:
+  sdk: ^3.6.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  app_composition: any
+  audio_data: any
+  audio_domain: any
+  core_domain: any
+  corpus_data: any
+  corpus_domain: any
+  feature_guidance: any
+  flutter_bloc: ^9.1.0
+  get_it: ^8.0.3
+  guidance_data: any
+  guidance_domain: any
+  http: ^1.3.0
+  just_audio: ^0.10.2
+  path_provider: ^2.1.5
+  speech_to_text: ^7.0.0
+  sqlite3_flutter_libs: ^0.5.32
+  updater_data: any
+  updater_domain: any
+  vault_data: any
+  vault_domain: any
+
+dev_dependencies:
+  flutter_lints: ^5.0.0
+  flutter_test:
+    sdk: flutter
+  test: ^1.25.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/packs/starter_corpus_pack.db
