@@ -1,5 +1,7 @@
 import json
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -110,6 +112,60 @@ class MlPipelineTests(unittest.TestCase):
         self.assertFalse(failing.passed)
         self.assertEqual(failing.assigned_tier, "tier4GbSemanticOptional")
         self.assertGreaterEqual(len(failing.failed_checks), 3)
+
+    def test_mobile_benchmark_cli_evaluates_json_and_respects_fail_on_reject(self) -> None:
+        script = str(ROOT / "scripts" / "evaluate_mobile_benchmark.py")
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            pass_json = tmp / "pass.json"
+            pass_json.write_text(
+                json.dumps(
+                    {
+                        "device_name": "iPhone 16 Pro",
+                        "ram_gb": 8,
+                        "model_name": "qwen3.5-2b-q4_k_m",
+                        "warm_p95_ttft_sec": 1.4,
+                        "median_decode_tok_per_sec": 18.2,
+                        "thermal_drop_20min_pct": 12.0,
+                        "transitions_tested": 100,
+                        "oom_crash_count": 0,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            out = subprocess.check_output(
+                [sys.executable, script, "--input-json", str(pass_json), "--fail-on-reject"],
+                text=True,
+            )
+            parsed = json.loads(out)
+            self.assertTrue(parsed["all_passed"])
+            self.assertEqual(parsed["results"][0]["assigned_tier"], "tier8GbStandardLlm")
+
+            fail_json = tmp / "fail.json"
+            fail_json.write_text(
+                json.dumps(
+                    {
+                        "device_name": "LowRAM",
+                        "ram_gb": 4,
+                        "model_name": "qwen3.5-2b-q4_k_m",
+                        "warm_p95_ttft_sec": 6.2,
+                        "median_decode_tok_per_sec": 3.5,
+                        "thermal_drop_20min_pct": 40.0,
+                        "transitions_tested": 100,
+                        "oom_crash_count": 1,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                [sys.executable, script, "--input-json", str(fail_json), "--fail-on-reject"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 1)
+            fail_parsed = json.loads(proc.stdout)
+            self.assertFalse(fail_parsed["all_passed"])
+            self.assertEqual(fail_parsed["results"][0]["assigned_tier"], "tier4GbSemanticOptional")
 
 
 if __name__ == "__main__":

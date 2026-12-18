@@ -6,11 +6,15 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 /**
  * Pluggable native inference runtime hooks for compiled Android LiteRT-LM AAR
@@ -63,8 +67,17 @@ class MainActivity : FlutterActivity() {
         private const val EMBEDDER_CHANNEL = "com.nurai/semantic_embedder"
     }
 
+    private val inferenceExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    override fun onDestroy() {
+        inferenceExecutor.shutdownNow()
+        super.onDestroy()
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        NativeRuntimeBootstrap.ensureRegistered(applicationContext)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
 
         MethodChannel(messenger, DEVICE_CHANNEL).setMethodCallHandler { call, result ->
@@ -77,6 +90,19 @@ class MainActivity : FlutterActivity() {
         MethodChannel(messenger, LLM_CHANNEL).setMethodCallHandler { call, result ->
             val host = NuraiNativeRuntimeRegistry.llmHost
             when (call.method) {
+                "getRuntimeCapabilities" -> {
+                    val dynamicLlm = host as? DynamicAndroidLlmHost
+                    val dynamicEmbedder =
+                        NuraiNativeRuntimeRegistry.embedderHost as? DynamicAndroidEmbedderHost
+                    result.success(
+                        mapOf(
+                            "llamaNativeLinked" to (dynamicLlm?.isLlamaNativeLinked() == true),
+                            "liteRtNativeLinked" to (dynamicLlm?.isLiteRtNativeLinked() == true),
+                            "embedderNativeLinked" to (dynamicEmbedder?.isNativeRuntimeLinked() == true),
+                            "platform" to "android",
+                        ),
+                    )
+                }
                 "isLlamaReady" -> {
                     val path = call.argument<String>("modelPath").orEmpty()
                     val ready = path.isNotEmpty() && File(path).exists() && (host?.isLlamaReady(path) == true)
@@ -87,18 +113,26 @@ class MainActivity : FlutterActivity() {
                         result.error("UNAVAILABLE", "Native llama.cpp runtime library is not linked in this build.", null)
                         return@setMethodCallHandler
                     }
-                    try {
-                        val output = host.runLlamaGbnf(
-                            modelPath = call.argument<String>("modelPath").orEmpty(),
-                            prompt = call.argument<String>("prompt").orEmpty(),
-                            gbnfGrammar = call.argument<String>("gbnfGrammar").orEmpty(),
-                            maxTokens = call.argument<Int>("maxTokens") ?: 256,
-                            contextTokens = call.argument<Int>("contextTokens") ?: 2048,
-                            temperature = call.argument<Double>("temperature") ?: 0.0,
-                        )
-                        result.success(output)
-                    } catch (e: Exception) {
-                        result.error("INFERENCE_ERROR", e.message, null)
+                    val modelPath = call.argument<String>("modelPath").orEmpty()
+                    val prompt = call.argument<String>("prompt").orEmpty()
+                    val gbnfGrammar = call.argument<String>("gbnfGrammar").orEmpty()
+                    val maxTokens = call.argument<Int>("maxTokens") ?: 256
+                    val contextTokens = call.argument<Int>("contextTokens") ?: 2048
+                    val temperature = call.argument<Double>("temperature") ?: 0.0
+                    inferenceExecutor.execute {
+                        try {
+                            val output = host.runLlamaGbnf(
+                                modelPath = modelPath,
+                                prompt = prompt,
+                                gbnfGrammar = gbnfGrammar,
+                                maxTokens = maxTokens,
+                                contextTokens = contextTokens,
+                                temperature = temperature,
+                            )
+                            mainHandler.post { result.success(output) }
+                        } catch (e: Exception) {
+                            mainHandler.post { result.error("INFERENCE_ERROR", e.message, null) }
+                        }
                     }
                 }
                 "isLiteRtReady" -> {
@@ -111,17 +145,24 @@ class MainActivity : FlutterActivity() {
                         result.error("UNAVAILABLE", "Native LiteRT-LM runtime library is not linked in this build.", null)
                         return@setMethodCallHandler
                     }
-                    try {
-                        val output = host.runLiteRtStructured(
-                            taskBundlePath = call.argument<String>("taskBundlePath").orEmpty(),
-                            systemInstruction = call.argument<String>("systemInstruction").orEmpty(),
-                            userPayload = call.argument<String>("userPayload").orEmpty(),
-                            jsonSchema = call.argument<String>("jsonSchema").orEmpty(),
-                            maxOutputTokens = call.argument<Int>("maxOutputTokens") ?: 256,
-                        )
-                        result.success(output)
-                    } catch (e: Exception) {
-                        result.error("INFERENCE_ERROR", e.message, null)
+                    val taskBundlePath = call.argument<String>("taskBundlePath").orEmpty()
+                    val systemInstruction = call.argument<String>("systemInstruction").orEmpty()
+                    val userPayload = call.argument<String>("userPayload").orEmpty()
+                    val jsonSchema = call.argument<String>("jsonSchema").orEmpty()
+                    val maxOutputTokens = call.argument<Int>("maxOutputTokens") ?: 256
+                    inferenceExecutor.execute {
+                        try {
+                            val output = host.runLiteRtStructured(
+                                taskBundlePath = taskBundlePath,
+                                systemInstruction = systemInstruction,
+                                userPayload = userPayload,
+                                jsonSchema = jsonSchema,
+                                maxOutputTokens = maxOutputTokens,
+                            )
+                            mainHandler.post { result.success(output) }
+                        } catch (e: Exception) {
+                            mainHandler.post { result.error("INFERENCE_ERROR", e.message, null) }
+                        }
                     }
                 }
                 "cancel" -> {
@@ -144,15 +185,20 @@ class MainActivity : FlutterActivity() {
                         result.error("UNAVAILABLE", "Native ONNX/LiteRT embedder runtime not linked.", null)
                         return@setMethodCallHandler
                     }
-                    try {
-                        val vec = host.embedFloat32(
-                            modelRevision = call.argument<String>("modelRevision").orEmpty(),
-                            inputText = call.argument<String>("inputText").orEmpty(),
-                            targetDimensions = call.argument<Int>("targetDimensions") ?: 256,
-                        )
-                        result.success(vec)
-                    } catch (e: Exception) {
-                        result.error("EMBED_ERROR", e.message, null)
+                    val modelRevision = call.argument<String>("modelRevision").orEmpty()
+                    val inputText = call.argument<String>("inputText").orEmpty()
+                    val targetDimensions = call.argument<Int>("targetDimensions") ?: 256
+                    inferenceExecutor.execute {
+                        try {
+                            val vec = host.embedFloat32(
+                                modelRevision = modelRevision,
+                                inputText = inputText,
+                                targetDimensions = targetDimensions,
+                            )
+                            mainHandler.post { result.success(vec) }
+                        } catch (e: Exception) {
+                            mainHandler.post { result.error("EMBED_ERROR", e.message, null) }
+                        }
                     }
                 }
                 else -> result.notImplemented()

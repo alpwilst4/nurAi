@@ -62,6 +62,75 @@ abstract interface class DeviceTelemetryPort {
   Future<DeviceTelemetrySnapshot> readTelemetry();
 }
 
+/// Reports which native C++/AAR/XCFramework runtimes are linked in this binary.
+final class NativeRuntimeCapabilities {
+  const NativeRuntimeCapabilities({
+    required this.llamaNativeLinked,
+    required this.liteRtNativeLinked,
+    required this.embedderNativeLinked,
+    required this.platform,
+  });
+
+  final bool llamaNativeLinked;
+  final bool liteRtNativeLinked;
+  final bool embedderNativeLinked;
+  final String platform;
+
+  bool get hasAnyLlmRuntime => llamaNativeLinked || liteRtNativeLinked;
+
+  String get summaryLabel {
+    final active = <String>[
+      if (liteRtNativeLinked) 'LiteRT-LM',
+      if (llamaNativeLinked) 'llama.cpp',
+      if (embedderNativeLinked) 'Nöral Embedder',
+    ];
+    if (active.isEmpty) {
+      return 'Yerel AI motoru bağlı değil (Güvenli Kaynak Modu)';
+    }
+    return active.join(' · ');
+  }
+}
+
+abstract interface class NativeRuntimeCapabilitiesPort {
+  Future<NativeRuntimeCapabilities> readCapabilities();
+}
+
+final class MethodChannelRuntimeCapabilitiesBridge
+    implements NativeRuntimeCapabilitiesPort {
+  const MethodChannelRuntimeCapabilitiesBridge({
+    MethodChannel channel = const MethodChannel('com.nurai/local_llm'),
+  }) : _channel = channel;
+
+  final MethodChannel _channel;
+
+  @override
+  Future<NativeRuntimeCapabilities> readCapabilities() async {
+    try {
+      final raw = await _channel.invokeMapMethod<String, dynamic>(
+        'getRuntimeCapabilities',
+      );
+      if (raw != null && raw.isNotEmpty) {
+        return NativeRuntimeCapabilities(
+          llamaNativeLinked: (raw['llamaNativeLinked'] as bool?) ?? false,
+          liteRtNativeLinked: (raw['liteRtNativeLinked'] as bool?) ?? false,
+          embedderNativeLinked: (raw['embedderNativeLinked'] as bool?) ?? false,
+          platform: (raw['platform'] as String?) ?? Platform.operatingSystem,
+        );
+      }
+    } on MissingPluginException {
+      // Desktop / headless test fallback below.
+    } on PlatformException {
+      // Graceful fallback below.
+    }
+    return NativeRuntimeCapabilities(
+      llamaNativeLinked: false,
+      liteRtNativeLinked: false,
+      embedderNativeLinked: false,
+      platform: Platform.operatingSystem,
+    );
+  }
+}
+
 /// Platform-channel telemetry adapter backed by Android `ActivityManager`/`PowerManager`
 /// and iOS `ProcessInfo`/`os_proc_available_memory`.
 final class MethodChannelDeviceTelemetryBridge implements DeviceTelemetryPort {

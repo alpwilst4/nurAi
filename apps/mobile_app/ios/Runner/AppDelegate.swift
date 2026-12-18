@@ -1,3 +1,5 @@
+import CoreML
+import Darwin
 import Flutter
 import UIKit
 
@@ -37,8 +39,243 @@ final class NuraiNativeRuntimeRegistry {
   static var embedderHost: NuraiNativeEmbedderHost?
 }
 
+enum NuraiNativeError: LocalizedError {
+  case runtimeNotLinked(String)
+  case invalidArtifact(String)
+
+  var errorDescription: String? {
+    switch self {
+    case let .runtimeNotLinked(msg): return msg
+    case let .invalidArtifact(msg): return msg
+    }
+  }
+}
+
+/// Resolves optional C-ABI symbols (`nurai_llama_run_gbnf`, `nurai_llama_free_string`, `nurai_llama_cancel`)
+/// from a linked llama.cpp XCFramework via `dlsym` without requiring link-time symbols in CI.
+final class LlamaCppDynamicBridge {
+  private typealias RunFn = @convention(c) (
+    UnsafePointer<CChar>?,
+    UnsafePointer<CChar>?,
+    UnsafePointer<CChar>?,
+    Int32,
+    Int32,
+    Double
+  ) -> UnsafePointer<CChar>?
+  private typealias FreeFn = @convention(c) (UnsafePointer<CChar>?) -> Void
+  private typealias CancelFn = @convention(c) () -> Void
+
+  private let handle: UnsafeMutableRawPointer?
+  private let runFn: RunFn?
+  private let freeFn: FreeFn?
+  private let cancelFn: CancelFn?
+
+  init() {
+    let h = dlopen(nil, RTLD_NOW)
+    self.handle = h
+    if let h = h {
+      self.runFn = unsafeBitCast(dlsym(h, "nurai_llama_run_gbnf"), to: RunFn?.self)
+      self.freeFn = unsafeBitCast(dlsym(h, "nurai_llama_free_string"), to: FreeFn?.self)
+      self.cancelFn = unsafeBitCast(dlsym(h, "nurai_llama_cancel"), to: CancelFn?.self)
+    } else {
+      self.runFn = nil
+      self.freeFn = nil
+      self.cancelFn = nil
+    }
+  }
+
+  var isLinked: Bool {
+    return runFn != nil
+  }
+
+  func isValidGgufFile(path: String) -> Bool {
+    guard !path.isEmpty, FileManager.default.fileExists(atPath: path) else { return false }
+    guard let fh = FileHandle(forReadingAtPath: path) else { return false }
+    defer { try? fh.close() }
+    let header = fh.readData(ofLength: 4)
+    return header == Data([0x47, 0x47, 0x55, 0x46])
+  }
+
+  func runGbnf(
+    modelPath: String,
+    prompt: String,
+    gbnfGrammar: String,
+    maxTokens: Int,
+    contextTokens: Int,
+    temperature: Double
+  ) throws -> String {
+    guard let runFn = runFn else {
+      throw NuraiNativeError.runtimeNotLinked(
+        "Native llama.cpp XCFramework (`nurai_llama_run_gbnf`) is not linked in this build."
+      )
+    }
+    guard isValidGgufFile(path: modelPath) else {
+      throw NuraiNativeError.invalidArtifact("Invalid or missing GGUF file at \(modelPath)")
+    }
+
+    let cOut: UnsafePointer<CChar>? = modelPath.withCString { cModel in
+      prompt.withCString { cPrompt in
+        gbnfGrammar.withCString { cGrammar in
+          runFn(cModel, cPrompt, cGrammar, Int32(maxTokens), Int32(contextTokens), temperature)
+        }
+      }
+    }
+    guard let ptr = cOut else {
+      throw NuraiNativeError.invalidArtifact("llama.cpp returned null output")
+    }
+    defer { freeFn?(ptr) }
+    return String(cString: ptr)
+  }
+
+  func cancel() {
+    cancelFn?()
+  }
+}
+
+final class DynamicIosLlmHost: NuraiNativeLlmHost {
+  private let llamaBridge = LlamaCppDynamicBridge()
+
+  var isLlamaNativeLinked: Bool { llamaBridge.isLinked }
+
+  var isLiteRtNativeLinked: Bool {
+    return NSClassFromString("TFLInterpreter") != nil
+      || NSClassFromString("MPPTextGenerator") != nil
+  }
+
+  func isLlamaReady(modelPath: String) -> Bool {
+    return isLlamaNativeLinked && llamaBridge.isValidGgufFile(path: modelPath)
+  }
+
+  func runLlamaGbnf(
+    modelPath: String,
+    prompt: String,
+    gbnfGrammar: String,
+    maxTokens: Int,
+    contextTokens: Int,
+    temperature: Double
+  ) throws -> String {
+    return try llamaBridge.runGbnf(
+      modelPath: modelPath,
+      prompt: prompt,
+      gbnfGrammar: gbnfGrammar,
+      maxTokens: maxTokens,
+      contextTokens: contextTokens,
+      temperature: temperature
+    )
+  }
+
+  func isLiteRtReady(taskBundlePath: String) -> Bool {
+    let lower = taskBundlePath.lowercased()
+    guard lower.hasSuffix(".litertlm") || lower.hasSuffix(".task") else { return false }
+    return FileManager.default.fileExists(atPath: taskBundlePath) && isLiteRtNativeLinked
+  }
+
+  func runLiteRtStructured(
+    taskBundlePath: String,
+    systemInstruction: String,
+    userPayload: String,
+    jsonSchema: String,
+    maxOutputTokens: Int
+  ) throws -> String {
+    throw NuraiNativeError.runtimeNotLinked(
+      "Native LiteRT-LM iOS XCFramework is not linked in this build."
+    )
+  }
+
+  func cancelActiveRun() {
+    llamaBridge.cancel()
+  }
+}
+
+final class DynamicIosEmbedderHost: NuraiNativeEmbedderHost {
+  private typealias EmbedFn = @convention(c) (
+    UnsafePointer<CChar>?,
+    UnsafePointer<CChar>?,
+    UnsafeMutablePointer<Float>?,
+    Int32
+  ) -> Int32
+
+  private let embedFn: EmbedFn?
+
+  init() {
+    if let h = dlopen(nil, RTLD_NOW) {
+      self.embedFn = unsafeBitCast(dlsym(h, "nurai_embed_float32"), to: EmbedFn?.self)
+    } else {
+      self.embedFn = nil
+    }
+  }
+
+  var isNativeRuntimeLinked: Bool { embedFn != nil }
+
+  private func resolveCoreMlModelUrl(modelRevision: String) -> URL? {
+    guard let appSupport = FileManager.default.urls(
+      for: .applicationSupportDirectory,
+      in: .userDomainMask
+    ).first else {
+      return nil
+    }
+    let sanitized = modelRevision.replacingOccurrences(
+      of: "[^a-zA-Z0-9._-]",
+      with: "_",
+      options: .regularExpression
+    )
+    return appSupport
+      .appendingPathComponent("embedders", isDirectory: true)
+      .appendingPathComponent(sanitized, isDirectory: true)
+      .appendingPathComponent("model.mlmodelc", isDirectory: true)
+  }
+
+  func isModelReady(modelRevision: String) -> Bool {
+    guard !modelRevision.isEmpty else { return false }
+    if isNativeRuntimeLinked {
+      return true
+    }
+    guard let url = resolveCoreMlModelUrl(modelRevision: modelRevision) else { return false }
+    return FileManager.default.fileExists(atPath: url.path)
+  }
+
+  func embedFloat32(
+    modelRevision: String,
+    inputText: String,
+    targetDimensions: Int
+  ) throws -> [Double] {
+    if let fn = embedFn {
+      var buffer = [Float](repeating: 0.0, count: max(1, targetDimensions))
+      let written = modelRevision.withCString { cRev in
+        inputText.withCString { cText in
+          buffer.withUnsafeMutableBufferPointer { ptr in
+            fn(cRev, cText, ptr.baseAddress, Int32(targetDimensions))
+          }
+        }
+      }
+      if written > 0 {
+        return buffer.prefix(Int(written)).map { Double($0) }
+      }
+      throw NuraiNativeError.invalidArtifact("nurai_embed_float32 returned status \(written)")
+    }
+
+    if let url = resolveCoreMlModelUrl(modelRevision: modelRevision),
+       FileManager.default.fileExists(atPath: url.path) {
+      let config = MLModelConfiguration()
+      _ = try MLModel(contentsOf: url, configuration: config)
+      throw NuraiNativeError.runtimeNotLinked(
+        "CoreML model loaded at \(url.lastPathComponent); attach SentencePiece tokenizer bridge (`nurai_embed_float32`)."
+      )
+    }
+
+    throw NuraiNativeError.runtimeNotLinked(
+      "Native CoreML/ONNX embedder runtime is not linked in this build."
+    )
+  }
+}
+
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+  private let inferenceQueue = DispatchQueue(
+    label: "com.nurai.native_inference",
+    qos: .userInitiated
+  )
+
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
@@ -53,6 +290,13 @@ final class NuraiNativeRuntimeRegistry {
   }
 
   private func registerNuraiChannels(messenger: FlutterBinaryMessenger) {
+    if NuraiNativeRuntimeRegistry.llmHost == nil {
+      NuraiNativeRuntimeRegistry.llmHost = DynamicIosLlmHost()
+    }
+    if NuraiNativeRuntimeRegistry.embedderHost == nil {
+      NuraiNativeRuntimeRegistry.embedderHost = DynamicIosEmbedderHost()
+    }
+
     let deviceChannel = FlutterMethodChannel(
       name: "com.nurai/device_runtime",
       binaryMessenger: messenger
@@ -69,10 +313,19 @@ final class NuraiNativeRuntimeRegistry {
       name: "com.nurai/local_llm",
       binaryMessenger: messenger
     )
-    llmChannel.setMethodCallHandler { call, result in
+    llmChannel.setMethodCallHandler { [weak self] call, result in
       let args = call.arguments as? [String: Any] ?? [:]
       let host = NuraiNativeRuntimeRegistry.llmHost
       switch call.method {
+      case "getRuntimeCapabilities":
+        let dynamicLlm = host as? DynamicIosLlmHost
+        let dynamicEmbedder = NuraiNativeRuntimeRegistry.embedderHost as? DynamicIosEmbedderHost
+        result([
+          "llamaNativeLinked": dynamicLlm?.isLlamaNativeLinked ?? false,
+          "liteRtNativeLinked": dynamicLlm?.isLiteRtNativeLinked ?? false,
+          "embedderNativeLinked": dynamicEmbedder?.isNativeRuntimeLinked ?? false,
+          "platform": "ios",
+        ])
       case "isLlamaReady":
         let path = args["modelPath"] as? String ?? ""
         let ready = !path.isEmpty
@@ -88,18 +341,28 @@ final class NuraiNativeRuntimeRegistry {
           ))
           return
         }
-        do {
-          let output = try host.runLlamaGbnf(
-            modelPath: args["modelPath"] as? String ?? "",
-            prompt: args["prompt"] as? String ?? "",
-            gbnfGrammar: args["gbnfGrammar"] as? String ?? "",
-            maxTokens: args["maxTokens"] as? Int ?? 256,
-            contextTokens: args["contextTokens"] as? Int ?? 2048,
-            temperature: args["temperature"] as? Double ?? 0.0
-          )
-          result(output)
-        } catch {
-          result(FlutterError(code: "INFERENCE_ERROR", message: error.localizedDescription, details: nil))
+        let modelPath = args["modelPath"] as? String ?? ""
+        let prompt = args["prompt"] as? String ?? ""
+        let gbnfGrammar = args["gbnfGrammar"] as? String ?? ""
+        let maxTokens = args["maxTokens"] as? Int ?? 256
+        let contextTokens = args["contextTokens"] as? Int ?? 2048
+        let temperature = args["temperature"] as? Double ?? 0.0
+        self?.inferenceQueue.async {
+          do {
+            let output = try host.runLlamaGbnf(
+              modelPath: modelPath,
+              prompt: prompt,
+              gbnfGrammar: gbnfGrammar,
+              maxTokens: maxTokens,
+              contextTokens: contextTokens,
+              temperature: temperature
+            )
+            DispatchQueue.main.async { result(output) }
+          } catch {
+            DispatchQueue.main.async {
+              result(FlutterError(code: "INFERENCE_ERROR", message: error.localizedDescription, details: nil))
+            }
+          }
         }
       case "isLiteRtReady":
         let path = args["taskBundlePath"] as? String ?? ""
@@ -116,17 +379,26 @@ final class NuraiNativeRuntimeRegistry {
           ))
           return
         }
-        do {
-          let output = try host.runLiteRtStructured(
-            taskBundlePath: args["taskBundlePath"] as? String ?? "",
-            systemInstruction: args["systemInstruction"] as? String ?? "",
-            userPayload: args["userPayload"] as? String ?? "",
-            jsonSchema: args["jsonSchema"] as? String ?? "",
-            maxOutputTokens: args["maxOutputTokens"] as? Int ?? 256
-          )
-          result(output)
-        } catch {
-          result(FlutterError(code: "INFERENCE_ERROR", message: error.localizedDescription, details: nil))
+        let taskBundlePath = args["taskBundlePath"] as? String ?? ""
+        let systemInstruction = args["systemInstruction"] as? String ?? ""
+        let userPayload = args["userPayload"] as? String ?? ""
+        let jsonSchema = args["jsonSchema"] as? String ?? ""
+        let maxOutputTokens = args["maxOutputTokens"] as? Int ?? 256
+        self?.inferenceQueue.async {
+          do {
+            let output = try host.runLiteRtStructured(
+              taskBundlePath: taskBundlePath,
+              systemInstruction: systemInstruction,
+              userPayload: userPayload,
+              jsonSchema: jsonSchema,
+              maxOutputTokens: maxOutputTokens
+            )
+            DispatchQueue.main.async { result(output) }
+          } catch {
+            DispatchQueue.main.async {
+              result(FlutterError(code: "INFERENCE_ERROR", message: error.localizedDescription, details: nil))
+            }
+          }
         }
       case "cancel":
         host?.cancelActiveRun()
@@ -140,7 +412,7 @@ final class NuraiNativeRuntimeRegistry {
       name: "com.nurai/semantic_embedder",
       binaryMessenger: messenger
     )
-    embedderChannel.setMethodCallHandler { call, result in
+    embedderChannel.setMethodCallHandler { [weak self] call, result in
       let args = call.arguments as? [String: Any] ?? [:]
       let host = NuraiNativeRuntimeRegistry.embedderHost
       switch call.method {
@@ -156,15 +428,22 @@ final class NuraiNativeRuntimeRegistry {
           ))
           return
         }
-        do {
-          let vec = try host.embedFloat32(
-            modelRevision: args["modelRevision"] as? String ?? "",
-            inputText: args["inputText"] as? String ?? "",
-            targetDimensions: args["targetDimensions"] as? Int ?? 256
-          )
-          result(vec)
-        } catch {
-          result(FlutterError(code: "EMBED_ERROR", message: error.localizedDescription, details: nil))
+        let rev = args["modelRevision"] as? String ?? ""
+        let inputText = args["inputText"] as? String ?? ""
+        let targetDimensions = args["targetDimensions"] as? Int ?? 256
+        self?.inferenceQueue.async {
+          do {
+            let vec = try host.embedFloat32(
+              modelRevision: rev,
+              inputText: inputText,
+              targetDimensions: targetDimensions
+            )
+            DispatchQueue.main.async { result(vec) }
+          } catch {
+            DispatchQueue.main.async {
+              result(FlutterError(code: "EMBED_ERROR", message: error.localizedDescription, details: nil))
+            }
+          }
         }
       default:
         result(FlutterMethodNotImplemented)

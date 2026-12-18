@@ -36,6 +36,23 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
     }
+
+    val llamaCppDir = providers.gradleProperty("nuraiLlamaCppDir").orNull
+    if (!llamaCppDir.isNullOrBlank()) {
+        externalNativeBuild {
+            cmake {
+                path = file("src/main/cpp/CMakeLists.txt")
+                version = "3.22.1"
+            }
+        }
+        defaultConfig {
+            externalNativeBuild {
+                cmake {
+                    arguments += listOf("-DNURAI_LLAMA_CPP_DIR=$llamaCppDir")
+                }
+            }
+        }
+    }
 }
 
 kotlin {
@@ -46,4 +63,13 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    if (providers.gradleProperty("nuraiEnableLiteRt").orNull == "true") {
+        implementation("com.google.mediapipe:tasks-genai:0.10.22")
+    }
+    if (providers.gradleProperty("nuraiEnableOnnxEmbedder").orNull == "true") {
+        implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
+    }
 }
