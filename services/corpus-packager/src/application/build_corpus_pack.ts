@@ -66,6 +66,7 @@ export interface CorpusSourceBundle {
     readonly display_title_tr: string;
     readonly risale_concepts_csv: string;
     readonly trigger_keywords: readonly string[];
+    readonly sensitivity_level?: 'standard' | 'sensitive_pastoral' | 'requires_medical_disclaimer';
     readonly passage_links: ReadonlyArray<{
       readonly passage_id: string;
       readonly relevance_rank: number;
@@ -344,7 +345,7 @@ export function buildSignedCorpusPack(params: {
     }
 
     const insertTheme = db.prepare(
-      'INSERT INTO situation_themes(theme_code, parent_category, display_title_tr, risale_concepts_csv, trigger_keywords_normalized) VALUES (?, ?, ?, ?, ?)',
+      'INSERT INTO situation_themes(theme_code, parent_category, display_title_tr, risale_concepts_csv, trigger_keywords_normalized, sensitivity_level) VALUES (?, ?, ?, ?, ?, ?)',
     );
     const insertLink = db.prepare(
       'INSERT INTO situation_passage_links(theme_code, passage_id, relevance_rank, editorial_rationale, approved_by) VALUES (?, ?, ?, ?, ?)',
@@ -356,6 +357,7 @@ export function buildSignedCorpusPack(params: {
         t.display_title_tr,
         t.risale_concepts_csv,
         t.trigger_keywords.map(normalizeForSearch).join(','),
+        t.sensitivity_level ?? 'standard',
       );
       for (const l of t.passage_links) {
         insertLink.run(

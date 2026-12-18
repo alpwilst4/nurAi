@@ -144,6 +144,7 @@ test('importMultilingualJsonlToBundle builds TR/AR/EN SQLite pack with alignment
       ],
     );
 
+    const ontologyPath = resolve(here, '../ontology/situation_themes_tr.json');
     const bundle = importMultilingualJsonlToBundle({
       inputDir: workDir,
       packId: 'test-multiling-v1',
@@ -152,6 +153,7 @@ test('importMultilingualJsonlToBundle builds TR/AR/EN SQLite pack with alignment
       publicationYear: 2026,
       licenseDocRef: 'LIC-MULTILING-TEST',
       validUntilUtc: '2035-01-01T00:00:00.000Z',
+      ontologyJsonPath: ontologyPath,
     });
 
     assert.equal(bundle.works.length, 1);
@@ -164,6 +166,10 @@ test('importMultilingualJsonlToBundle builds TR/AR/EN SQLite pack with alignment
       bundle.passage_alignments?.every((a) => a.approval_status === 'candidate'),
     );
     assert.equal(bundle.lexicon.length, 2);
+    assert.equal(bundle.situation_themes.length, 60);
+    assert.ok(
+      bundle.situation_themes.some((t) => t.passage_links.length > 0),
+    );
 
     const outDir = join(workDir, 'out');
     const keys = generateEphemeralEd25519KeyPair();
@@ -202,6 +208,16 @@ test('importMultilingualJsonlToBundle builds TR/AR/EN SQLite pack with alignment
         .prepare('SELECT COUNT(*) AS cnt FROM lexicon_entries')
         .get() as { cnt: number };
       assert.equal(lexCount.cnt, 2);
+
+      const themeCount = db
+        .prepare('SELECT COUNT(*) AS cnt FROM situation_themes')
+        .get() as { cnt: number };
+      assert.equal(themeCount.cnt, 60);
+
+      const linkCount = db
+        .prepare('SELECT COUNT(*) AS cnt FROM situation_passage_links')
+        .get() as { cnt: number };
+      assert.ok(linkCount.cnt > 0);
     } finally {
       db.close();
     }
