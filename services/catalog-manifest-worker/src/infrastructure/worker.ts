@@ -56,34 +56,49 @@ export default {
     }
 
     const url = new URL(request.url);
-    const useCase = new GetManifestUseCase(
-      new R2ManifestStoreAdapter(env.CORPUS_PACKS_R2),
-    );
+    if (url.pathname === '/health') {
+      return Response.json({ status: 'ok', service: 'catalog-manifest-worker' });
+    }
 
-    if (url.pathname === '/v1/revocations') {
-      const result = await useCase.executeRevocations(
-        request.headers.get('if-none-match'),
+    try {
+      const useCase = new GetManifestUseCase(
+        new R2ManifestStoreAdapter(env.CORPUS_PACKS_R2),
       );
+
+      if (url.pathname === '/v1/revocations') {
+        const result = await useCase.executeRevocations(
+          request.headers.get('if-none-match'),
+        );
+        return new Response(result.body ? JSON.stringify(result.body) : null, {
+          status: result.status,
+          headers: result.headers,
+        });
+      }
+
+      const match = url.pathname.match(/^\/v1\/manifest\/([^/]+)\/([^/]+)$/);
+      if (!match) {
+        return Response.json({ error: 'not_found' }, { status: 404 });
+      }
+
+      const result = await useCase.execute({
+        channel: match[1] ?? '',
+        langCode: match[2] ?? '',
+        ifNoneMatch: request.headers.get('if-none-match'),
+      });
+
       return new Response(result.body ? JSON.stringify(result.body) : null, {
         status: result.status,
         headers: result.headers,
       });
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          message: 'catalog_manifest_worker_error',
+          path: url.pathname,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+      return Response.json({ error: 'internal_error' }, { status: 500 });
     }
-
-    const match = url.pathname.match(/^\/v1\/manifest\/([^/]+)\/([^/]+)$/);
-    if (!match) {
-      return Response.json({ error: 'not_found' }, { status: 404 });
-    }
-
-    const result = await useCase.execute({
-      channel: match[1] ?? '',
-      langCode: match[2] ?? '',
-      ifNoneMatch: request.headers.get('if-none-match'),
-    });
-
-    return new Response(result.body ? JSON.stringify(result.body) : null, {
-      status: result.status,
-      headers: result.headers,
-    });
   },
 };
