@@ -1,0 +1,211 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { buildSignedCorpusPack } from '../src/application/build_corpus_pack.ts';
+import { importMultilingualJsonlToBundle } from '../src/application/import_multilingual_jsonl.ts';
+import {
+  generateEphemeralEd25519KeyPair,
+  verifySignedPackManifest,
+} from '../src/domain/ed25519_signer.ts';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const schemaSqlPath = resolve(here, '../../../docs/database/corpus_pack.sql');
+
+function writeJsonl(filePath: string, rows: ReadonlyArray<Record<string, unknown>>): void {
+  mkdirSync(dirname(filePath), { recursive: true });
+  writeFileSync(
+    filePath,
+    `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`,
+    'utf8',
+  );
+}
+
+test('importMultilingualJsonlToBundle builds TR/AR/EN SQLite pack with alignments, lexicon, and fallback guards', () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'nurai-multiling-import-'));
+  try {
+    writeJsonl(join(workDir, 'tr', 'sections.jsonl'), [
+      {
+        id: 'sozler::k1::tr',
+        book_slug: 'sozler',
+        book_title: 'Sözler',
+        unit: 'Birinci Söz',
+        section_index: 1,
+        section_title: 'Besmele',
+        align_key: 'sozler::k1',
+        section_id: 'sozler/d001/s001',
+        lang: 'tr',
+        is_fallback: false,
+        text: 'Bismillah her hayrın başıdır; hakiki şükür ve tevekkül gerektir.',
+      },
+      {
+        id: 'sozler::k2::tr',
+        book_slug: 'sozler',
+        book_title: 'Sözler',
+        unit: 'İkinci Söz',
+        section_index: 2,
+        section_title: 'İman',
+        align_key: 'sozler::k2',
+        section_id: 'sozler/d002/s001',
+        lang: 'tr',
+        is_fallback: false,
+        text: 'İman tevhidi, tevhid teslimi, teslim tevekkülü iktiza eder.',
+      },
+    ]);
+
+    writeJsonl(join(workDir, 'ar', 'sections.jsonl'), [
+      {
+        id: 'sozler::k1::ar',
+        book_slug: 'sozler',
+        book_title: 'Sözler',
+        unit: 'الكلمة الأولى',
+        section_index: 1,
+        section_title: 'البسملة',
+        align_key: 'sozler::k1',
+        section_id: 'sozler/d001/s001',
+        lang: 'ar',
+        is_fallback: false,
+        text: 'بسم الله رأس كل خير.',
+      },
+      {
+        id: 'sozler::k2::ar_fb',
+        book_slug: 'sozler',
+        book_title: 'Sözler',
+        unit: 'İkinci Söz',
+        section_index: 2,
+        section_title: 'İman',
+        align_key: 'sozler::k2',
+        section_id: 'sozler/d002/s001',
+        lang: 'ar',
+        is_fallback: true,
+        text: 'İman tevhidi, tevhid teslimi, teslim tevekkülü iktiza eder.',
+      },
+    ]);
+
+    writeJsonl(join(workDir, 'en', 'sections.jsonl'), [
+      {
+        id: 'sozler::k1::en',
+        book_slug: 'sozler',
+        book_title: 'Sözler',
+        unit: 'The First Word',
+        section_index: 1,
+        section_title: 'In the Name of God',
+        align_key: 'sozler::k1',
+        section_id: 'sozler/d001/s001',
+        lang: 'en',
+        is_fallback: false,
+        text: 'In the Name of God is the start of all good.',
+      },
+      {
+        id: 'sozler::k2::en_copy',
+        book_slug: 'sozler',
+        book_title: 'Sözler',
+        unit: 'İkinci Söz',
+        section_index: 2,
+        section_title: 'İman',
+        align_key: 'sozler::k2',
+        section_id: 'sozler/d002/s001',
+        lang: 'en',
+        is_fallback: false,
+        // Identical Turkish text accidentally left unmarked — must be excluded from alignments
+        text: 'İman tevhidi, tevhid teslimi, teslim tevekkülü iktiza eder.',
+      },
+    ]);
+
+    writeJsonl(join(workDir, 'ai_training', 'glossary.jsonl'), [
+      {
+        id: 'glossary::1',
+        term: 'Tevekkül',
+        category: 'istilah',
+        definition_tr: 'Sebeplere riayet edip neticeyi Allah’a bırakmak.',
+      },
+    ]);
+
+    writeJsonl(
+      join(workDir, 'ai_training', 'terminology_alignment_tr_ar_en.jsonl'),
+      [
+        {
+          term_tr: 'Tevekkül',
+          term_ar: 'توكل',
+          term_en: 'reliance on God',
+          category: 'istilah',
+          notes: 'Temel kavram',
+        },
+        {
+          term_tr: 'İhlas',
+          term_ar: 'إخلاص',
+          term_en: 'sincerity',
+          category: 'istilah',
+          notes: 'Yalnız Allah rızası için amel etmek',
+        },
+      ],
+    );
+
+    const bundle = importMultilingualJsonlToBundle({
+      inputDir: workDir,
+      packId: 'test-multiling-v1',
+      manifestVersion: 1,
+      publisherName: 'Test Yayınevi',
+      publicationYear: 2026,
+      licenseDocRef: 'LIC-MULTILING-TEST',
+      validUntilUtc: '2035-01-01T00:00:00.000Z',
+    });
+
+    assert.equal(bundle.works.length, 1);
+    assert.equal(bundle.editions.length, 3);
+    // 2 TR + 1 AR (fallback dropped) + 2 EN = 5 passages
+    assert.equal(bundle.passages.length, 5);
+    // Alignments: TR<->AR (k1) + TR<->EN (k1). k2 EN identical-copy is excluded.
+    assert.equal(bundle.passage_alignments?.length, 2);
+    assert.ok(
+      bundle.passage_alignments?.every((a) => a.approval_status === 'candidate'),
+    );
+    assert.equal(bundle.lexicon.length, 2);
+
+    const outDir = join(workDir, 'out');
+    const keys = generateEphemeralEd25519KeyPair();
+    const res = buildSignedCorpusPack({
+      bundle,
+      schemaSqlPath,
+      outDir,
+      privateKeyPem: keys.privateKeyPem,
+      keyId: 'test-multiling',
+    });
+
+    assert.equal(
+      verifySignedPackManifest({
+        manifest: res.manifest,
+        publicKey: keys.publicKeyPem,
+      }),
+      true,
+    );
+
+    const db = new DatabaseSync(res.sqlitePath);
+    try {
+      const ftsHits = db
+        .prepare(
+          "SELECT passage_id FROM passages_fts WHERE passages_fts MATCH 'tevekkul'",
+        )
+        .all() as Array<{ passage_id: string }>;
+      assert.ok(ftsHits.length >= 1);
+
+      const alignments = db
+        .prepare('SELECT approval_status FROM passage_alignments')
+        .all() as Array<{ approval_status: string }>;
+      assert.equal(alignments.length, 2);
+      assert.ok(alignments.every((a) => a.approval_status === 'candidate'));
+
+      const lexCount = db
+        .prepare('SELECT COUNT(*) AS cnt FROM lexicon_entries')
+        .get() as { cnt: number };
+      assert.equal(lexCount.cnt, 2);
+    } finally {
+      db.close();
+    }
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});

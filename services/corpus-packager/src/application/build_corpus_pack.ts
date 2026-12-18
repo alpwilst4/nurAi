@@ -49,6 +49,7 @@ export interface CorpusSourceBundle {
     readonly original_text: string;
     readonly speaker_role: string;
     readonly speaker_name: string;
+    readonly duplicate_cluster_id?: string | null;
   }>;
   readonly lexicon: ReadonlyArray<{
     readonly entry_id: string;
@@ -254,8 +255,9 @@ export function buildSignedCorpusPack(params: {
     const insertPassage = db.prepare(
       `INSERT INTO passages(
         passage_id, edition_id, work_id, chapter_path, seq_no, page_ref,
-        original_text, normalized_search_text, sha256_utf8, speaker_role, speaker_name
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        original_text, normalized_search_text, sha256_utf8, speaker_role, speaker_name,
+        duplicate_cluster_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const insertFts = db.prepare(
       'INSERT INTO passages_fts(passage_id, chapter_path, normalized_search_text) VALUES (?, ?, ?)',
@@ -279,6 +281,7 @@ export function buildSignedCorpusPack(params: {
         digest,
         p.speaker_role,
         p.speaker_name,
+        p.duplicate_cluster_id ?? null,
       );
       insertFts.run(p.passage_id, normalizeForSearch(p.chapter_path), norm);
 
@@ -331,8 +334,12 @@ export function buildSignedCorpusPack(params: {
         lex.short_gloss,
         lex.source_license,
       );
+      const seenSyns = new Set<string>();
       for (const syn of lex.synonyms) {
-        insertSyn.run(normalizeForSearch(syn), lex.entry_id);
+        const normSyn = normalizeForSearch(syn);
+        if (!normSyn || seenSyns.has(normSyn)) continue;
+        seenSyns.add(normSyn);
+        insertSyn.run(normSyn, lex.entry_id);
       }
     }
 
