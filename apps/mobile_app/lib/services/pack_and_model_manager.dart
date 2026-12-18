@@ -48,12 +48,15 @@ final class PackAndModelManager {
     required this.stagingDirectory,
     required this.activeCorpusPath,
     required this.activePackSummary,
+    this.runtimeCapabilitiesPort =
+        const MethodChannelRuntimeCapabilitiesBridge(),
     this.manifestApiClient,
     this.packDownloader,
   });
 
   final AppEndpointsConfig endpoints;
   final DeviceTelemetryPort telemetryPort;
+  final NativeRuntimeCapabilitiesPort runtimeCapabilitiesPort;
   final Directory modelsDirectory;
   final Directory stagingDirectory;
   final String activeCorpusPath;
@@ -63,6 +66,10 @@ final class PackAndModelManager {
 
   Future<DeviceTelemetrySnapshot> inspectDevice() {
     return telemetryPort.readTelemetry();
+  }
+
+  Future<NativeRuntimeCapabilities> inspectRuntimeCapabilities() {
+    return runtimeCapabilitiesPort.readCapabilities();
   }
 
   List<InstalledModelSummary> listInstalledModels() {

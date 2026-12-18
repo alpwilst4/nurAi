@@ -20,6 +20,7 @@ class PackAndModelManagerPage extends StatefulWidget {
 
 class _PackAndModelManagerPageState extends State<PackAndModelManagerPage> {
   DeviceTelemetrySnapshot? _telemetry;
+  NativeRuntimeCapabilities? _capabilities;
   List<InstalledModelSummary> _models = const <InstalledModelSummary>[];
   bool _wifiOnly = true;
   bool _checkingUpdate = false;
@@ -32,12 +33,18 @@ class _PackAndModelManagerPageState extends State<PackAndModelManagerPage> {
   }
 
   Future<void> _loadState() async {
-    final telemetry = await widget.manager.inspectDevice();
     final models = widget.manager.listInstalledModels();
+    final telemetry = await widget.manager.inspectDevice();
     if (!mounted) return;
     setState(() {
       _telemetry = telemetry;
       _models = models;
+    });
+
+    final capabilities = await widget.manager.inspectRuntimeCapabilities();
+    if (!mounted) return;
+    setState(() {
+      _capabilities = capabilities;
     });
   }
 
@@ -183,6 +190,13 @@ class _PackAndModelManagerPageState extends State<PackAndModelManagerPage> {
                       'Termal Baskı: ${telemetry.isThermallyThrottled ? 'Yüksek (Kaynak Modu Zorunlu)' : 'Normal'} · '
                       'Pil: %${telemetry.batteryPercent}',
                     ),
+                    if (_capabilities != null) ...<Widget>[
+                      const SizedBox(height: 4),
+                      Text(
+                        'Yerel Motor Bağlantısı: ${_capabilities!.summaryLabel}',
+                        key: const Key('runtime_capabilities_text'),
+                      ),
+                    ],
                   ],
                   const Divider(height: 24),
                   Text(

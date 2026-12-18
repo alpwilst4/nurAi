@@ -10,7 +10,12 @@ Failing devices automatically stay in `tier3GbLibraryOnly` (Verified Source + Ca
 
 from __future__ import annotations
 
+import argparse
+import json
+import sys
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -66,3 +71,70 @@ def evaluate_device_benchmark(m: DeviceBenchmarkMetrics) -> DeviceTierDecision:
         tier = "tier6GbCompactLlm"
 
     return DeviceTierDecision(passed=True, assigned_tier=tier, failed_checks=[])
+
+
+def _metrics_from_dict(item: dict[str, Any]) -> DeviceBenchmarkMetrics:
+    return DeviceBenchmarkMetrics(
+        device_name=str(item["device_name"]),
+        ram_gb=int(item["ram_gb"]),
+        model_name=str(item["model_name"]),
+        warm_p95_ttft_sec=float(item["warm_p95_ttft_sec"]),
+        median_decode_tok_per_sec=float(item["median_decode_tok_per_sec"]),
+        thermal_drop_20min_pct=float(item["thermal_drop_20min_pct"]),
+        transitions_tested=int(item["transitions_tested"]),
+        oom_crash_count=int(item["oom_crash_count"]),
+    )
+
+
+def evaluate_benchmark_payload(raw: dict[str, Any] | list[dict[str, Any]]) -> dict[str, Any]:
+    entries = raw if isinstance(raw, list) else [raw]
+    if not entries:
+        raise ValueError("Benchmark payload must contain at least one device record")
+
+    results: list[dict[str, Any]] = []
+    all_passed = True
+    for item in entries:
+        metrics = _metrics_from_dict(item)
+        decision = evaluate_device_benchmark(metrics)
+        if not decision.passed:
+            all_passed = False
+        results.append(
+            {
+                "device_name": metrics.device_name,
+                "ram_gb": metrics.ram_gb,
+                "model_name": metrics.model_name,
+                "passed": decision.passed,
+                "assigned_tier": decision.assigned_tier,
+                "failed_checks": decision.failed_checks,
+            }
+        )
+
+    return {
+        "all_passed": all_passed,
+        "device_count": len(results),
+        "results": results,
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Evaluate on-device LLM benchmark JSON against mobile acceptance gates."
+    )
+    parser.add_argument("--input-json", required=True, type=Path)
+    parser.add_argument("--out-json", type=Path, default=None)
+    parser.add_argument("--fail-on-reject", action="store_true")
+    args = parser.parse_args()
+
+    raw = json.loads(args.input_json.read_text(encoding="utf-8"))
+    report = evaluate_benchmark_payload(raw)
+    rendered = json.dumps(report, indent=2, ensure_ascii=False)
+    if args.out_json:
+        args.out_json.parent.mkdir(parents=True, exist_ok=True)
+        args.out_json.write_text(rendered + "\n", encoding="utf-8")
+    print(rendered)
+    if args.fail_on_reject and not report["all_passed"]:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
