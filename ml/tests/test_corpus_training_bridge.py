@@ -180,6 +180,34 @@ class CorpusTrainingBridgeTests(unittest.TestCase):
         ):
             self.assertIn(required_key, CLOSED_WORLD_SYSTEM_PROMPT)
 
+        from build_closed_world_dataset import (
+            MAX_PASSAGE_CONTEXT_CHARS,
+            format_user_prompt,
+            truncate_passage_excerpt,
+        )
+
+        self.assertIn(
+            f"static const int maxPassageContextChars = {MAX_PASSAGE_CONTEXT_CHARS};",
+            dart_src,
+        )
+        long_text = " ".join(["tevekkul"] * 300)
+        excerpt = truncate_passage_excerpt(long_text)
+        self.assertLessEqual(len(excerpt), MAX_PASSAGE_CONTEXT_CHARS)
+        self.assertTrue(excerpt.endswith("..."))
+        prompt = format_user_prompt(
+            "Zorluk yasiyorum",
+            [
+                {
+                    "passage_id": "TR-SOZLER-00001",
+                    "work_title": "Sozler",
+                    "chapter_path": "Birinci Soz",
+                    "page_ref": "s. 1",
+                    "original_text": long_text,
+                }
+            ],
+        )
+        self.assertLess(len(prompt), MAX_PASSAGE_CONTEXT_CHARS + 200)
+
     def test_bridge_ingests_terminology_and_merges_teacher_drafts_from_gz_pool(
         self,
     ) -> None:

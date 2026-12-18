@@ -236,6 +236,7 @@ def prepare_corpus_training_inputs(
     arm: str = "E_raft_hard_negatives_and_abstention",
     allow_dev_training: bool = False,
     seed: int = 42,
+    abstention_ratio: float = 0.22,
     teacher_drafts_jsonl: Path | None = None,
     from_pool_json: Path | None = None,
     seed_examples_json: Path | None = None,
@@ -494,13 +495,25 @@ def prepare_corpus_training_inputs(
     )
 
     train_rows, train_stats = build_training_examples(
-        split_report.train, corpus_pool=corpus_pool, arm=arm, seed=seed
+        split_report.train,
+        corpus_pool=corpus_pool,
+        arm=arm,
+        seed=seed,
+        abstention_ratio=abstention_ratio,
     )
     val_rows, val_stats = build_training_examples(
-        split_report.val, corpus_pool=corpus_pool, arm=arm, seed=seed + 1
+        split_report.val,
+        corpus_pool=corpus_pool,
+        arm=arm,
+        seed=seed + 1,
+        abstention_ratio=abstention_ratio,
     )
     test_rows, test_stats = build_training_examples(
-        split_report.test, corpus_pool=corpus_pool, arm=arm, seed=seed + 2
+        split_report.test,
+        corpus_pool=corpus_pool,
+        arm=arm,
+        seed=seed + 2,
+        abstention_ratio=abstention_ratio,
     )
 
     train_path = out_dir / "train_raft.jsonl"
@@ -562,6 +575,7 @@ def main() -> None:
     parser.add_argument("--arm", default="E_raft_hard_negatives_and_abstention")
     parser.add_argument("--allow-dev-training", action="store_true")
     parser.add_argument("--write-gz-pool", action="store_true")
+    parser.add_argument("--abstention-ratio", type=float, default=0.22)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
@@ -576,6 +590,7 @@ def main() -> None:
         arm=args.arm,
         allow_dev_training=args.allow_dev_training,
         seed=args.seed,
+        abstention_ratio=args.abstention_ratio,
         teacher_drafts_jsonl=args.teacher_drafts_jsonl,
         from_pool_json=args.from_pool_json,
         seed_examples_json=args.seed_examples_json,

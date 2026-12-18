@@ -21,6 +21,8 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
   final ClosedWorldEntailmentGate _entailmentGate;
   final int maxOutputTokens;
 
+  static const int maxPassageContextChars = 1100;
+
   static const String closedWorldSystemPrompt =
       'Sen yalnizca verilen Risale-i Nur pasajlarina dayanan kapali-dunya bir aciklama motorusun. '
       'Asla alinti metni uretme; yalnizca IZINLI_PASAJLAR icindeki passage_id kimliklerine atif yap. '
@@ -45,9 +47,10 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
 
     final evidenceBuffer = StringBuffer();
     for (final c in request.verifiedCitations) {
+      final excerpt = _truncatePassageExcerpt(c.passage.originalText);
       evidenceBuffer.writeln(
         '[${c.passage.id}] (${c.passage.workTitle} / ${c.passage.chapterPath} / ${c.passage.pageRef}): '
-        '${c.passage.originalText}',
+        '$excerpt',
       );
     }
 
@@ -119,6 +122,19 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
         droppedClaimCount: gateResult.droppedClaimCount,
       ),
     );
+  }
+
+  static String _truncatePassageExcerpt(String text) {
+    final cleaned = text.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (cleaned.length <= maxPassageContextChars) {
+      return cleaned;
+    }
+    var cutoff = cleaned.substring(0, maxPassageContextChars - 3).trimRight();
+    final lastSpace = cutoff.lastIndexOf(' ');
+    if (lastSpace > 0) {
+      cutoff = cutoff.substring(0, lastSpace);
+    }
+    return '$cutoff...';
   }
 
   _ParsedModelOutput? _parseCandidates(String rawJson) {

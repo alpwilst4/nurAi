@@ -324,6 +324,61 @@ class Milestone3RetrievalAndEvalTests(unittest.TestCase):
             '{"detected_theme_codes":[],"claims":[],"abstain":true}',
         )
 
+    def test_retrieval_benchmark_lang_code_filter_isolates_turkish_results(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "multilang.db"
+            _create_synthetic_retrieval_db(db_path)
+            conn = sqlite3.connect(db_path)
+            try:
+                conn.execute(
+                    "INSERT INTO editions(edition_id, work_id, lang_code, script_code, publisher_name, publication_year, source_file_sha256, is_canonical) "
+                    "VALUES ('E2', 'W1', 'ar', 'Arab', 'Test', 2026, 'def', 0)"
+                )
+                conn.execute(
+                    "INSERT INTO rights_matrix(rights_id, edition_id, license_doc_ref, jurisdiction_scope, valid_until_utc, "
+                    "allow_display, allow_offline_copy, allow_share_excerpt, allow_fts_index, allow_vector_index, allow_model_training, allow_audio_synthesis, max_share_chars) "
+                    "VALUES ('R2', 'E2', 'LIC-2', 'GLOBAL', NULL, 1, 1, 1, 1, 1, 1, 0, 500)"
+                )
+                ar_text = "Iman hem nurdur hem kuvvettir arapca karsilik."
+                ar_norm = normalize_for_search(ar_text)
+                conn.execute(
+                    "INSERT INTO passages(passage_id, edition_id, work_id, chapter_path, seq_no, page_ref, original_text, normalized_search_text, sha256_utf8, speaker_role, speaker_name) "
+                    "VALUES ('AR-P2', 'E2', 'W1', 'Kalimat', 1, 's.1', ?, ?, 'sha-arp2', 'author', 'Said Nursi')",
+                    (ar_text, ar_norm),
+                )
+                conn.execute(
+                    "INSERT INTO passages_fts(passage_id, chapter_path, normalized_search_text) VALUES ('AR-P2', 'kalimat', ?)",
+                    (ar_norm,),
+                )
+                conn.execute(
+                    "INSERT INTO passage_vectors_meta(passage_id, embedding_model_rev, dimensions, quantization, vector_blob) "
+                    "VALUES ('AR-P2', 'neural-test-int8-256', 256, 'int8', ?)",
+                    (_pack_int8_vec([0, 127] + [0] * 254),),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            queries = [
+                {
+                    "query_id": "Q1",
+                    "query": "umutsuzluk icinde kaldim",
+                    "relevant_passage_ids": ["P2"],
+                    "is_exact_quote": False,
+                }
+            ]
+            qvs = {"Q1": [0, 127] + [0] * 254}
+            rep_tr = run_retrieval_benchmark(
+                db_path=db_path,
+                queries=queries,
+                query_vectors=qvs,
+                embedding_model_rev="neural-test-int8-256",
+                dimensions=256,
+                lang_code="tr",
+            )
+            self.assertEqual(rep_tr["lang_code"], "tr")
+            self.assertEqual(rep_tr["candidate_hybrid"]["ndcg_at_10"], 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()
