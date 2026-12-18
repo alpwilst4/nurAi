@@ -12,9 +12,36 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import inspect
 import json
 from pathlib import Path
 from typing import Any
+
+CHATML_GENERATION_TEMPLATE = (
+    "{%- for message in messages %}\n"
+    "{{- '<|im_start|>' + message['role'] + '\\n' }}\n"
+    "{%- if message['role'] == 'assistant' %}\n"
+    "{%- generation %}{{- message['content'] }}{%- endgeneration %}\n"
+    "{%- else %}\n"
+    "{{- message['content'] }}\n"
+    "{%- endif %}\n"
+    "{{- '<|im_end|>\\n' }}\n"
+    "{%- endfor %}\n"
+    "{%- if add_generation_prompt %}\n"
+    "{{- '<|im_start|>assistant\\n' }}\n"
+    "{%- endif %}\n"
+)
+
+
+def ensure_assistant_generation_chat_template(tokenizer: Any) -> bool:
+    """Ensures `trl` assistant_only_loss has {% generation %} markers on ChatML tokenizers."""
+    tpl = getattr(tokenizer, "chat_template", None) or ""
+    if "{% generation %}" in tpl:
+        return True
+    if "<|im_start|>" in tpl or not tpl:
+        tokenizer.chat_template = CHATML_GENERATION_TEMPLATE
+        return True
+    return False
 
 
 def sha256_file(path: Path) -> str:
@@ -137,6 +164,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     tokenizer = AutoTokenizer.from_pretrained(args.base_model, use_fast=True)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
+    supports_assistant_only_loss = ensure_assistant_generation_chat_template(tokenizer)
 
     model = AutoModelForCausalLM.from_pretrained(
         args.base_model,
@@ -172,29 +200,36 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         1, recipe["effective_batch_size"] // max(1, recipe["micro_batch_size"])
     )
 
-    sft_args = SFTConfig(
-        output_dir=str(args.output_dir),
-        num_train_epochs=args.epochs or recipe["epochs"],
-        per_device_train_batch_size=recipe["micro_batch_size"],
-        per_device_eval_batch_size=recipe["micro_batch_size"],
-        gradient_accumulation_steps=grad_accum,
-        learning_rate=args.lr,
-        warmup_ratio=recipe["warmup_ratio"],
-        lr_scheduler_type="cosine",
-        max_length=recipe["max_seq_len"],
-        bf16=use_bf16,
-        fp16=not use_bf16,
-        gradient_checkpointing=True,
-        save_strategy="steps",
-        save_steps=recipe["checkpoint_every_steps"],
-        eval_strategy="steps",
-        eval_steps=recipe["checkpoint_every_steps"],
-        save_total_limit=3,
-        logging_steps=10,
-        seed=args.seed,
-        assistant_only_loss=True,
-        report_to="none",
-    )
+    sft_params = inspect.signature(SFTConfig.__init__).parameters
+    raw_sft_kwargs: dict[str, Any] = {
+        "output_dir": str(args.output_dir),
+        "num_train_epochs": args.epochs or recipe["epochs"],
+        "per_device_train_batch_size": recipe["micro_batch_size"],
+        "per_device_eval_batch_size": recipe["micro_batch_size"],
+        "gradient_accumulation_steps": grad_accum,
+        "learning_rate": args.lr,
+        "warmup_ratio": recipe["warmup_ratio"],
+        "lr_scheduler_type": "cosine",
+        "max_length": recipe["max_seq_len"],
+        "max_seq_length": recipe["max_seq_len"],
+        "bf16": use_bf16,
+        "fp16": not use_bf16,
+        "gradient_checkpointing": True,
+        "save_strategy": "steps",
+        "save_steps": recipe["checkpoint_every_steps"],
+        "eval_strategy": "steps",
+        "evaluation_strategy": "steps",
+        "eval_steps": recipe["checkpoint_every_steps"],
+        "save_total_limit": 3,
+        "logging_steps": 10,
+        "seed": args.seed,
+        "assistant_only_loss": supports_assistant_only_loss,
+        "report_to": "none",
+    }
+    filtered_sft_kwargs = {
+        k: v for k, v in raw_sft_kwargs.items() if k in sft_params
+    }
+    sft_args = SFTConfig(**filtered_sft_kwargs)
 
     trainer = SFTTrainer(
         model=model,
@@ -232,7 +267,7 @@ def main() -> None:
         type=Path,
         default=Path("ml/configs/qlora_raft_2b.json"),
     )
-    parser.add_argument("--base-model", type=str, default="Qwen/Qwen3.5-2B-Instruct")
+    parser.add_argument("--base-model", type=str, default="Qwen/Qwen2.5-3B-Instruct")
     parser.add_argument("--arm", type=str, default="B_turkish_sft_closed_world")
     parser.add_argument("--train-jsonl", required=True, type=Path)
     parser.add_argument("--val-jsonl", required=True, type=Path)
