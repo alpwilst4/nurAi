@@ -55,11 +55,64 @@ def _load_jsonl(path: Path) -> list[dict[str, Any]]:
         return data if isinstance(data, list) else []
     rows: list[dict[str, Any]] = []
     with path.open("r", encoding="utf-8") as fh:
-        for line in fh:
-            s = line.strip()
-            if s:
-                rows.append(json.loads(s))
+        raw = fh.read()
+    for line in raw.split("\n"):
+        s = line.strip()
+        if s:
+            rows.append(json.loads(s))
     return rows
+
+
+def build_corpus_pool_from_bundle(
+    bundle: dict[str, Any],
+) -> tuple[
+    list[dict[str, Any]],
+    dict[str, dict[str, Any]],
+    dict[tuple[str, str], dict[str, Any]],
+    dict[str, list[dict[str, Any]]],
+]:
+    works_by_id = {str(w["work_id"]): w for w in bundle.get("works", [])}
+    editions_by_id = {str(e["edition_id"]): e for e in bundle.get("editions", [])}
+
+    corpus_pool: list[dict[str, Any]] = []
+    by_align_key_tr: dict[str, dict[str, Any]] = {}
+    by_lang_align_key: dict[tuple[str, str], dict[str, Any]] = {}
+    by_section_id_tr: dict[str, list[dict[str, Any]]] = defaultdict(list)
+
+    for p in bundle.get("passages", []):
+        work_id = str(p.get("work_id") or "WORK-UNKNOWN")
+        edition_id = str(p.get("edition_id") or "")
+        work = works_by_id.get(work_id, {})
+        edition = editions_by_id.get(edition_id, {})
+        lang_code = str(edition.get("lang_code") or "tr").strip().lower()
+        orig_lang = str(work.get("original_lang") or "tr").strip().lower()
+        pid = str(p["passage_id"])
+        ak = str(p.get("duplicate_cluster_id") or "").strip()
+        sec_id = str(p.get("page_ref") or "").strip()
+        item = {
+            "passage_id": pid,
+            "work_id": work_id,
+            "lang_code": lang_code,
+            "original_lang": orig_lang,
+            "work_title": str(work.get("canonical_title") or work_id),
+            "chapter_path": str(p.get("chapter_path") or "Giriş"),
+            "page_ref": sec_id or f"Bölüm {p.get('seq_no', 1)}",
+            "original_text": str(p.get("original_text") or ""),
+            "duplicate_cluster_id": ak or pid,
+            "align_key": ak,
+            "section_id": sec_id,
+        }
+        corpus_pool.append(item)
+        if ak:
+            pair_key = (lang_code, ak)
+            if pair_key not in by_lang_align_key:
+                by_lang_align_key[pair_key] = item
+            if lang_code == "tr" and ak not in by_align_key_tr:
+                by_align_key_tr[ak] = item
+        if lang_code == "tr" and sec_id:
+            by_section_id_tr[sec_id].append(item)
+
+    return corpus_pool, by_align_key_tr, by_lang_align_key, by_section_id_tr
 
 
 def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
@@ -211,6 +264,7 @@ def _load_and_merge_teacher_drafts(
             {
                 "example_id": str(row.get("example_id") or f"TDR-{idx:05d}"),
                 "work_id": primary["work_id"],
+                "lang_code": str(row.get("lang_code") or primary.get("lang_code") or "tr"),
                 "duplicate_cluster_id": primary["duplicate_cluster_id"],
                 "category": str(row.get("category") or "single_passage_explanation"),
                 "allow_model_training": bool(
@@ -237,8 +291,9 @@ def prepare_corpus_training_inputs(
     allow_dev_training: bool = False,
     seed: int = 42,
     abstention_ratio: float = 0.22,
-    teacher_drafts_jsonl: Path | None = None,
+    teacher_drafts_jsonl: Path | list[Path] | None = None,
     from_pool_json: Path | None = None,
+    from_bundle_json: Path | None = None,
     seed_examples_json: Path | None = None,
     write_gz_pool: bool = False,
 ) -> dict[str, Any]:
@@ -257,6 +312,10 @@ def prepare_corpus_training_inputs(
         "dev_unreviewed_teacher_drafts": 0,
     }
 
+    by_align_key: dict[str, dict[str, Any]] = {}
+    by_lang_align_key: dict[tuple[str, str], dict[str, Any]] = {}
+    by_section_id: dict[str, list[dict[str, Any]]] = defaultdict(list)
+
     if from_pool_json is not None:
         raw_pool = _load_json_maybe_gz(from_pool_json)
         corpus_pool = raw_pool["passages"] if isinstance(raw_pool, dict) else raw_pool
@@ -273,17 +332,29 @@ def prepare_corpus_training_inputs(
                     }
                 seed_examples.append(row)
             source_counts["preloaded_seed"] = len(loaded_seeds)
+    elif from_bundle_json is not None:
+        bundle = _load_json_maybe_gz(from_bundle_json)
+        (
+            corpus_pool,
+            by_align_key,
+            by_lang_align_key,
+            by_section_id,
+        ) = build_corpus_pool_from_bundle(bundle)
+        if not corpus_pool:
+            raise FileNotFoundError(f"Empty passages in {from_bundle_json}")
     else:
         if corpus_dir is None:
-            raise ValueError("Provide either --corpus-dir or --from-pool-json")
+            raise ValueError("Provide --corpus-dir, --from-bundle-json, or --from-pool-json")
         tr_sections = _load_jsonl(corpus_dir / "tr" / "sections.jsonl")
         if not tr_sections:
             raise FileNotFoundError(
                 f"Missing or empty {corpus_dir / 'tr' / 'sections.jsonl'}"
             )
-
         corpus_pool, by_align_key, by_section_id = build_corpus_pool(tr_sections)
+        for ak, item in by_align_key.items():
+            by_lang_align_key[("tr", ak)] = item
 
+    if from_pool_json is None and corpus_dir is not None:
         # 1. Grounded glossary entries -> closed-world single-passage explanation examples
         glossary_rows = _load_jsonl(corpus_dir / "ai_training" / "glossary.jsonl")
         for idx, g in enumerate(glossary_rows):
@@ -400,16 +471,17 @@ def prepare_corpus_training_inputs(
             )
             source_counts["terminology_alignment"] += 1
 
-        # 3. Grounded cross-lingual answer SFT (Turkish answers matched by align_key)
+        # 3. Grounded cross-lingual answer SFT (TR, AR, EN matched by (answer_lang, align_key))
         sft_rows = _load_jsonl(
             corpus_dir / "ai_training" / "crosslingual_answer_sft_tr_ar_en.jsonl"
         )
         for idx, s in enumerate(sft_rows):
             meta = s.get("meta") or {}
-            if meta.get("is_fallback", False) or meta.get("answer_lang") != "tr":
+            ans_lang = str(meta.get("answer_lang") or "tr").strip().lower()
+            if meta.get("is_fallback", False) or ans_lang not in {"tr", "ar", "en"}:
                 continue
             ak = str(meta.get("align_key") or "").strip()
-            passage = by_align_key.get(ak)
+            passage = by_lang_align_key.get((ans_lang, ak))
             if not passage:
                 continue
             msgs = s.get("messages") or []
@@ -443,8 +515,9 @@ def prepare_corpus_training_inputs(
                 continue
             seed_examples.append(
                 {
-                    "example_id": f"XQA-{idx:05d}",
+                    "example_id": f"XQA-{ans_lang.upper()}-{idx:05d}",
                     "work_id": passage["work_id"],
+                    "lang_code": ans_lang,
                     "duplicate_cluster_id": passage["duplicate_cluster_id"],
                     "category": "single_passage_explanation",
                     "allow_model_training": bool(allow_dev_training),
@@ -457,22 +530,29 @@ def prepare_corpus_training_inputs(
             )
             source_counts["crosslingual_sft"] += 1
 
-    # 4. Optional validated teacher drafts (anchored to authoritative corpus_pool)
-    if teacher_drafts_jsonl is not None and teacher_drafts_jsonl.is_file():
+    # 4. Optional validated teacher drafts (repeatable; anchored to authoritative corpus_pool)
+    td_paths: list[Path] = []
+    if isinstance(teacher_drafts_jsonl, list):
+        td_paths = [p for p in teacher_drafts_jsonl if p is not None and p.is_file()]
+    elif teacher_drafts_jsonl is not None and teacher_drafts_jsonl.is_file():
+        td_paths = [teacher_drafts_jsonl]
+
+    if td_paths:
         by_passage_id = {str(p["passage_id"]): p for p in corpus_pool}
-        td_rows, td_dropped, td_dev = _load_and_merge_teacher_drafts(
-            teacher_drafts_jsonl,
-            by_passage_id=by_passage_id,
-            allow_dev_training=allow_dev_training,
-        )
         seen_ids = {str(r["example_id"]) for r in seed_examples}
-        for r in td_rows:
-            if r["example_id"] not in seen_ids:
-                seed_examples.append(r)
-                seen_ids.add(r["example_id"])
-                source_counts["teacher_drafts"] += 1
-        source_counts["teacher_drafts_dropped"] = td_dropped
-        source_counts["dev_unreviewed_teacher_drafts"] = td_dev
+        for td_path in td_paths:
+            td_rows, td_dropped, td_dev = _load_and_merge_teacher_drafts(
+                td_path,
+                by_passage_id=by_passage_id,
+                allow_dev_training=allow_dev_training,
+            )
+            for r in td_rows:
+                if r["example_id"] not in seen_ids:
+                    seed_examples.append(r)
+                    seen_ids.add(r["example_id"])
+                    source_counts["teacher_drafts"] += 1
+            source_counts["teacher_drafts_dropped"] += td_dropped
+            source_counts["dev_unreviewed_teacher_drafts"] += td_dev
 
     out_dir.mkdir(parents=True, exist_ok=True)
     if from_pool_json is None:
@@ -567,8 +647,15 @@ def main() -> None:
     )
     parser.add_argument("--corpus-dir", type=Path, default=None)
     parser.add_argument("--from-pool-json", type=Path, default=None)
+    parser.add_argument("--from-bundle-json", type=Path, default=None)
     parser.add_argument("--seed-examples-json", type=Path, default=None)
-    parser.add_argument("--teacher-drafts-jsonl", type=Path, default=None)
+    parser.add_argument(
+        "--teacher-drafts-jsonl",
+        type=Path,
+        action="append",
+        default=[],
+        help="Repeatable path to validated teacher drafts JSONL",
+    )
     parser.add_argument("--ontology-json", type=Path, default=None)
     parser.add_argument("--out-dir", required=True, type=Path)
     parser.add_argument("--holdout-work-id", default="WORK-MUHAKEMAT")
@@ -579,8 +666,8 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
-    if args.corpus_dir is None and args.from_pool_json is None:
-        parser.error("Provide either --corpus-dir or --from-pool-json")
+    if args.corpus_dir is None and args.from_pool_json is None and args.from_bundle_json is None:
+        parser.error("Provide --corpus-dir, --from-bundle-json, or --from-pool-json")
 
     report = prepare_corpus_training_inputs(
         corpus_dir=args.corpus_dir,
@@ -591,8 +678,9 @@ def main() -> None:
         allow_dev_training=args.allow_dev_training,
         seed=args.seed,
         abstention_ratio=args.abstention_ratio,
-        teacher_drafts_jsonl=args.teacher_drafts_jsonl,
+        teacher_drafts_jsonl=args.teacher_drafts_jsonl or None,
         from_pool_json=args.from_pool_json,
+        from_bundle_json=args.from_bundle_json,
         seed_examples_json=args.seed_examples_json,
         write_gz_pool=args.write_gz_pool,
     )

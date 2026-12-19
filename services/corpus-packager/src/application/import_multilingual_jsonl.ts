@@ -100,6 +100,27 @@ interface RawCompleteBookRow {
   readonly text?: string;
 }
 
+const HISTORICAL_ARABIC_ORIGINAL_SLUGS = new Set([
+  'i_sarat_ul_i_caz',
+  'mesnevi_i_nuriye',
+  'talikat',
+  'hutbe_i_samiye',
+  'saykal_ul_i_slam',
+  'buyuk_cevsen',
+  'celcelutiye',
+  'delailul-nur',
+  'evrad-i-kudsiye',
+  'hulasatul-hulasa',
+  'ismi-azam-duasi',
+  'munacatul-kuran-duasi',
+  'sekine-duasi',
+  'tahmidiye-duasi',
+  'tercumani-ismi-azam-duasi',
+  'veysel-karani-munacati',
+  'melahik_lahikalar',
+  'sire_zatiye',
+]);
+
 const EN_COMPLETE_SLUG_MAP: Record<string, { slug: string; defaultTitle?: string }> = {
   'al-mathnawi-al-nuri': { slug: 'mesnevi_i_nuriye' },
   'emirdag-letters': { slug: 'emirdag_lahikasi' },
@@ -586,7 +607,10 @@ export function importMultilingualJsonlToBundle(
     const availableLangs = langsBySlug.get(slug);
     let originalLang = 'tr';
     let originalScript = 'Latn';
-    if (availableLangs && !availableLangs.has('tr')) {
+    if (HISTORICAL_ARABIC_ORIGINAL_SLUGS.has(slug)) {
+      originalLang = 'ar';
+      originalScript = 'Arab';
+    } else if (availableLangs && !availableLangs.has('tr')) {
       if (availableLangs.has('ar')) {
         originalLang = 'ar';
         originalScript = 'Arab';
