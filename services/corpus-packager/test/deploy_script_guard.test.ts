@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { dirname, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
@@ -8,6 +11,7 @@ import {
   WORKER_DIRS,
   buildCloudflareDeployPlan,
   validateDeployIsolationEnv,
+  verifyModelChunksAgainstManifest,
 } from '../../../scripts/release/deploy_cloudflare_stack.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -57,4 +61,62 @@ test('validateDeployIsolationEnv blocks deploying to NURAI_FORBIDDEN_CF_ACCOUNT_
   });
   assert.equal(ok.accountId, forbidden);
   assert.equal(buildCloudflareDeployPlan().length, 6);
+});
+
+test('verifyModelChunksAgainstManifest validates SHA-256 and plans model chunk & revocations uploads', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'nurai-model-plan-'));
+  try {
+    const chunkBytes = Buffer.from('GGUF-MODEL-CHUNK-0');
+    const chunkSha = createHash('sha256').update(chunkBytes).digest('hex');
+    const chunkPath = join(workDir, 'chunk-000.bin');
+    const manifestPath = join(workDir, 'model_manifest_signed.json');
+    const revPath = join(workDir, 'revocations.json');
+    writeFileSync(chunkPath, chunkBytes);
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        pack_id: 'qwen25-test',
+        signature_base64: 'ZmFrZQ==',
+        chunks: [
+          {
+            index: 0,
+            relative_url: 'models/qwen25-test/chunk-000.bin',
+            size_bytes: chunkBytes.length,
+            sha256: chunkSha,
+          },
+        ],
+      }),
+    );
+    writeFileSync(revPath, JSON.stringify({ revoked_pack_ids: [], revoked_card_ids: [] }));
+
+    const verified = await verifyModelChunksAgainstManifest({
+      modelManifestJson: manifestPath,
+      modelChunksDir: workDir,
+    });
+    assert.equal(verified.verified.length, 1);
+
+    const plan = buildCloudflareDeployPlan({
+      modelManifestJson: manifestPath,
+      modelChunksDir: workDir,
+      revocationsJson: revPath,
+      channel: 'stable',
+      lang: 'tr',
+    });
+    const kinds = plan.map((s: { kind: string }) => s.kind);
+    assert.ok(kinds.includes('r2_put_model_chunk'));
+    assert.ok(kinds.includes('r2_put_model_manifest'));
+    assert.ok(kinds.includes('r2_put_revocations'));
+
+    // Tamper chunk and verify fail-closed SHA-256 guard
+    writeFileSync(chunkPath, Buffer.from('TAMPERED-CHUNK-000'));
+    await assert.rejects(
+      verifyModelChunksAgainstManifest({
+        modelManifestJson: manifestPath,
+        modelChunksDir: workDir,
+      }),
+      /Chunk SHA-256 mismatch/,
+    );
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
 });

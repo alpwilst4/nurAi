@@ -21,5 +21,10 @@ export interface ManifestStorePort {
     langCode: string,
   ): Promise<StoredManifestRecord | null>;
 
+  getSignedModelManifest?(
+    channel: ReleaseChannel,
+    langCode: string,
+  ): Promise<StoredManifestRecord | null>;
+
   getRevocations(): Promise<StoredRevocationRecord | null>;
 }

@@ -33,6 +33,7 @@ export class GetManifestUseCase {
     readonly channel: string;
     readonly langCode: string;
     readonly ifNoneMatch?: string | null;
+    readonly artifactKind?: 'pack' | 'model';
   }): Promise<ManifestHttpResult> {
     if (!ALLOWED_CHANNELS.has(params.channel)) {
       return {
@@ -50,10 +51,18 @@ export class GetManifestUseCase {
       };
     }
 
-    const record = await this.#store.getSignedManifest(
-      params.channel as ReleaseChannel,
-      params.langCode,
-    );
+    const record =
+      params.artifactKind === 'model'
+        ? this.#store.getSignedModelManifest
+          ? await this.#store.getSignedModelManifest(
+              params.channel as ReleaseChannel,
+              params.langCode,
+            )
+          : null
+        : await this.#store.getSignedManifest(
+            params.channel as ReleaseChannel,
+            params.langCode,
+          );
 
     if (!record) {
       return {

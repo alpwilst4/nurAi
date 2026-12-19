@@ -53,7 +53,8 @@ void main() {
       };
 
       final mockHttp = MockClient((request) async {
-        if (request.url.path == '/v1/manifest/stable/tr') {
+        if (request.url.path == '/v1/manifest/stable/tr' ||
+            request.url.path == '/v1/models/stable/tr') {
           if (request.headers['if-none-match'] == '"etag-v5"') {
             return http.Response('', 304, headers: {'etag': '"etag-v5"'});
           }
@@ -119,6 +120,22 @@ void main() {
       expect(revRes.isSuccess, isTrue);
       final rev = (revRes as Success<RevocationSnapshot?, DomainFailure>).value;
       expect(rev!.revokedCardIds, contains('CARD-OLD-01'));
+
+      final modelRes = await client.fetchVerifiedModelManifest(
+        channel: 'stable',
+        langCode: 'tr',
+        embeddedPublicKeyPem: pubKeyB64,
+        currentInstalledVersion: 0,
+        nowUtc: DateTime.utc(2026, 12, 13),
+      );
+      expect(modelRes.isSuccess, isTrue);
+      expect(
+        (modelRes as Success<ManifestFetchOutcome, DomainFailure>)
+            .value
+            .manifest!
+            .packId,
+        equals('tr-core-v5'),
+      );
     },
   );
 
