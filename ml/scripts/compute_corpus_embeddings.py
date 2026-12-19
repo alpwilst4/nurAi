@@ -66,6 +66,11 @@ def _deterministic_mock_vector(text: str, dim: int) -> list[float]:
     return vec
 
 
+def _passage_text_hash(passage: dict[str, Any]) -> str:
+    payload = f"{passage.get('chapter_path', '')} {passage.get('original_text', '')}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def compute_embeddings_for_bundle(
     corpus_bundle: dict[str, Any],
     *,
@@ -75,10 +80,25 @@ def compute_embeddings_for_bundle(
     passage_prefix: str = "passage: ",
     batch_size: int = 32,
     mock: bool = False,
+    reuse_bundle: dict[str, Any] | None = None,
+    reuse_embeddings: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     rights_by_edition = {
         r["edition_id"]: r for r in corpus_bundle.get("rights", [])
     }
+
+    reusable_hashes: dict[str, str] = {}
+    reusable_vectors: dict[str, str] = {}
+    if reuse_bundle is not None and reuse_embeddings is not None:
+        if (
+            reuse_embeddings.get("embedding_model_rev") == model_rev
+            and reuse_embeddings.get("dimensions") == dim
+        ):
+            reusable_vectors = dict(reuse_embeddings.get("vectors_b64", {}))
+            for prev_p in reuse_bundle.get("passages", []):
+                pid = prev_p.get("passage_id")
+                if pid and pid in reusable_vectors:
+                    reusable_hashes[pid] = _passage_text_hash(prev_p)
 
     eligible_passages: list[dict[str, Any]] = []
     skipped_unlicensed = 0
@@ -89,53 +109,72 @@ def compute_embeddings_for_bundle(
             continue
         eligible_passages.append(p)
 
+    vectors_b64: dict[str, str] = {}
+    to_encode: list[dict[str, Any]] = []
+    reused_count = 0
+    for p in eligible_passages:
+        pid = p["passage_id"]
+        if pid in reusable_hashes and _passage_text_hash(p) == reusable_hashes[pid]:
+            vectors_b64[pid] = reusable_vectors[pid]
+            reused_count += 1
+        else:
+            to_encode.append(p)
+
     texts = [
         f"{passage_prefix}{p.get('chapter_path', '')} {p.get('original_text', '')}".strip()
-        for p in eligible_passages
+        for p in to_encode
     ]
 
     raw_vectors: list[list[float]] = []
-    if mock:
-        raw_vectors = [_deterministic_mock_vector(t, dim) for t in texts]
-    else:
-        try:
-            import torch  # type: ignore
-            from sentence_transformers import SentenceTransformer  # type: ignore
-        except ImportError as exc:
-            raise SystemExit(
-                "sentence-transformers is required for neural embeddings. "
-                "Install via `pip install sentence-transformers torch` or pass --mock."
-            ) from exc
-
-        if torch.cuda.is_available():
-            device = "cuda"
-        elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-            device = "mps"
+    if texts:
+        if mock:
+            raw_vectors = [_deterministic_mock_vector(t, dim) for t in texts]
         else:
-            device = "cpu"
+            try:
+                import torch  # type: ignore
+                from sentence_transformers import SentenceTransformer  # type: ignore
+            except ImportError as exc:
+                raise SystemExit(
+                    "sentence-transformers is required for neural embeddings. "
+                    "Install via `pip install sentence-transformers torch` or pass --mock."
+                ) from exc
 
-        encoder = SentenceTransformer(model_name, device=device)
-        encoded = encoder.encode(
-            texts,
-            batch_size=batch_size,
-            normalize_embeddings=False,
-            show_progress_bar=False,
-        )
-        raw_vectors = [list(map(float, row)) for row in encoded]
+            if torch.cuda.is_available():
+                device = "cuda"
+            elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+                device = "mps"
+            else:
+                device = "cpu"
 
-    vectors_b64: dict[str, str] = {}
-    for passage, vec in zip(eligible_passages, raw_vectors):
+            encoder = SentenceTransformer(model_name, device=device)
+            encoded = encoder.encode(
+                texts,
+                batch_size=batch_size,
+                normalize_embeddings=False,
+                show_progress_bar=False,
+            )
+            raw_vectors = [list(map(float, row)) for row in encoded]
+
+    for passage, vec in zip(to_encode, raw_vectors):
         q_bytes = quantize_float_vector_int8(vec, target_dim=dim)
         vectors_b64[passage["passage_id"]] = base64.b64encode(q_bytes).decode("ascii")
+
+    ordered_vectors = {
+        p["passage_id"]: vectors_b64[p["passage_id"]]
+        for p in eligible_passages
+        if p["passage_id"] in vectors_b64
+    }
 
     return {
         "embedding_model_name": model_name,
         "embedding_model_rev": model_rev,
         "dimensions": dim,
         "quantization": "int8",
-        "passage_count": len(vectors_b64),
+        "passage_count": len(ordered_vectors),
+        "reused_count": reused_count,
+        "encoded_count": len(to_encode),
         "skipped_unlicensed": skipped_unlicensed,
-        "vectors_b64": vectors_b64,
+        "vectors_b64": ordered_vectors,
     }
 
 
@@ -150,10 +189,22 @@ def main() -> None:
     parser.add_argument("--dim", type=int, default=256)
     parser.add_argument("--passage-prefix", default="passage: ")
     parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--reuse-bundle-json")
+    parser.add_argument("--reuse-embeddings-json")
     parser.add_argument("--mock", action="store_true")
     args = parser.parse_args()
 
     bundle = load_json_maybe_gz(Path(args.corpus_json))
+    reuse_bundle = (
+        load_json_maybe_gz(Path(args.reuse_bundle_json))
+        if args.reuse_bundle_json
+        else None
+    )
+    reuse_embeddings = (
+        load_json_maybe_gz(Path(args.reuse_embeddings_json))
+        if args.reuse_embeddings_json
+        else None
+    )
     result = compute_embeddings_for_bundle(
         bundle,
         model_name=args.model_name,
@@ -162,6 +213,8 @@ def main() -> None:
         passage_prefix=args.passage_prefix,
         batch_size=args.batch_size,
         mock=args.mock,
+        reuse_bundle=reuse_bundle,
+        reuse_embeddings=reuse_embeddings,
     )
 
     out_path = Path(args.out_json)
@@ -174,6 +227,8 @@ def main() -> None:
                 "out_json": str(out_path),
                 "embedding_model_rev": result["embedding_model_rev"],
                 "passage_count": result["passage_count"],
+                "reused_count": result["reused_count"],
+                "encoded_count": result["encoded_count"],
                 "skipped_unlicensed": result["skipped_unlicensed"],
             },
             indent=2,
