@@ -15,8 +15,11 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.FileOutputStream
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.zip.GZIPInputStream
 
 /**
  * Pluggable native inference runtime hooks for compiled Android LiteRT-LM AAR
@@ -70,10 +73,12 @@ class MainActivity : FlutterActivity() {
     }
 
     private val inferenceExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onDestroy() {
         inferenceExecutor.shutdownNow()
+        ioExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -93,6 +98,23 @@ class MainActivity : FlutterActivity() {
                 "openExternalUrl" -> {
                     val rawUrl = call.argument<String>("url").orEmpty()
                     result.success(launchBrowserUrl(rawUrl, preferCustomTab = false))
+                }
+                "extractBundledAsset" -> {
+                    val assetKey = call.argument<String>("assetKey").orEmpty()
+                    val destPath = call.argument<String>("destPath").orEmpty()
+                    val gunzip = call.argument<Boolean>("gunzip") ?: false
+                    if (assetKey.isEmpty() || destPath.isEmpty()) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    ioExecutor.execute {
+                        val ok = extractFlutterAssetToFile(
+                            assetKey = assetKey,
+                            destPath = destPath,
+                            gunzip = gunzip,
+                        )
+                        mainHandler.post { result.success(ok) }
+                    }
                 }
                 else -> result.notImplemented()
             }
@@ -266,5 +288,45 @@ class MainActivity : FlutterActivity() {
             startActivity(intent)
             true
         }.getOrDefault(false)
+    }
+
+    private fun extractFlutterAssetToFile(
+        assetKey: String,
+        destPath: String,
+        gunzip: Boolean,
+    ): Boolean {
+        val destFile = File(destPath)
+        val tempFile = File("$destPath.seed")
+        return try {
+            destFile.parentFile?.mkdirs()
+            applicationContext.assets.open("flutter_assets/$assetKey").use { rawIn ->
+                val inputStream = if (gunzip) GZIPInputStream(rawIn, 64 * 1024) else rawIn
+                inputStream.use { streamIn ->
+                    FileOutputStream(tempFile).use { out ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = streamIn.read(buffer)
+                            if (read <= 0) break
+                            out.write(buffer, 0, read)
+                        }
+                        out.flush()
+                    }
+                }
+            }
+            if (destFile.exists()) {
+                destFile.delete()
+            }
+            if (!tempFile.renameTo(destFile)) {
+                tempFile.copyTo(destFile, overwrite = true)
+                tempFile.delete()
+            }
+            destFile.exists() && destFile.length() > 0L
+        } catch (_: FileNotFoundException) {
+            tempFile.delete()
+            false
+        } catch (_: Exception) {
+            tempFile.delete()
+            false
+        }
     }
 }
