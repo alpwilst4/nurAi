@@ -26,6 +26,7 @@ final class SwitchableInferenceEngine
   final AiProviderController _providerController;
   final ChatGptOAuthService _chatGptOAuthService;
   final http.Client? _httpClient;
+  List<String>? _cachedChatGptSlugs;
 
   LocalInferenceEnginePort _resolveActiveEngine() {
     final cfg = _providerController.value;
@@ -66,20 +67,32 @@ final class SwitchableInferenceEngine
   }
 
   Future<String> _resolveChatGptModelSlug(String accessToken) async {
-    final current = _providerController.value.chatGptModel.trim();
-    if (current.isNotEmpty && current != 'gpt-4.1-mini') {
-      return current;
+    final cfg = _providerController.value;
+    var catalog = _cachedChatGptSlugs;
+    if (catalog == null || catalog.isEmpty) {
+      final fetched =
+          await _chatGptOAuthService.fetchEligibleModels(accessToken);
+      if (fetched.isNotEmpty) {
+        catalog = fetched;
+        _cachedChatGptSlugs = fetched;
+      }
     }
-    final models = await _chatGptOAuthService.fetchEligibleModels(accessToken);
-    if (models.isNotEmpty) {
-      final selected = models.first;
-      await _providerController.saveChatGptSession(
-        accessToken: accessToken,
-        model: selected,
-        switchToChatGpt: false,
+    if (catalog != null && catalog.isNotEmpty) {
+      final selected = AiProviderSettings.selectChatGptSlugForTier(
+        catalog,
+        cfg.modelTier,
+        fallback: cfg.effectiveChatGptModel,
       );
+      if (cfg.chatGptModel.trim().isEmpty) {
+        await _providerController.saveChatGptSession(
+          accessToken: accessToken,
+          model: selected,
+          switchToChatGpt: false,
+        );
+      }
       return selected;
     }
+    final current = cfg.chatGptModel.trim();
     return current.isNotEmpty ? current : 'gpt-5-mini';
   }
 

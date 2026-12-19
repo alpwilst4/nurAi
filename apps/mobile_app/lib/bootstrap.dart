@@ -222,6 +222,14 @@ final class MobileBootstrap {
     final resolvedAudioCacheDir = audioCacheDir ??
         Directory('${rootDir.path}${Platform.pathSeparator}audio_cache');
 
+    final providerPrefsFile = File(
+      '${File(vaultSqlitePath).parent.path}${Platform.pathSeparator}ai_provider_prefs.json',
+    );
+    final providerController = await AiProviderController.loadFromFile(
+      storageFile: providerPrefsFile,
+      defaultOpenAiOAuthClientId: endpoints.openAiOAuthClientId,
+    );
+
     final autoEngine = inferenceEngine ??
         (endpoints.localLlamaBaseUri != null &&
                 LoopbackLlamaServerEngineAdapter.isLoopbackUri(
@@ -229,6 +237,10 @@ final class MobileBootstrap {
                 )
             ? LoopbackLlamaServerEngineAdapter(
                 baseUri: endpoints.localLlamaBaseUri!,
+                modelNameProvider: () =>
+                    AiProviderSettings.localRouterModelIdFor(
+                  providerController.value.modelTier,
+                ),
               )
             : AutoSelectingLocalInferenceEngine(
                 modelsDirectory: resolvedModelsDir,
@@ -269,14 +281,6 @@ final class MobileBootstrap {
       activePackSummary: packSummary,
       manifestApiClient: manifestApiClient,
       packDownloader: packDownloader,
-    );
-
-    final providerPrefsFile = File(
-      '${File(vaultSqlitePath).parent.path}${Platform.pathSeparator}ai_provider_prefs.json',
-    );
-    final providerController = await AiProviderController.loadFromFile(
-      storageFile: providerPrefsFile,
-      defaultOpenAiOAuthClientId: endpoints.openAiOAuthClientId,
     );
 
     return createLocator(

@@ -12,7 +12,8 @@ final class LoopbackLlamaServerEngineAdapter
   LoopbackLlamaServerEngineAdapter({
     required this.baseUri,
     this.modelName = 'nurai-local',
-    this.timeout = const Duration(seconds: 60),
+    this.modelNameProvider,
+    this.timeout = const Duration(seconds: 120),
     http.Client? client,
   }) : _client = client ?? http.Client() {
     if (!isLoopbackUri(baseUri)) {
@@ -26,8 +27,11 @@ final class LoopbackLlamaServerEngineAdapter
 
   final Uri baseUri;
   final String modelName;
+  final String Function()? modelNameProvider;
   final Duration timeout;
   final http.Client _client;
+  List<String>? _cachedAvailableModels;
+  DateTime? _modelsCachedAt;
 
   static bool isLoopbackUri(Uri uri) {
     if (uri.scheme != 'http' && uri.scheme != 'https') return false;
@@ -50,6 +54,70 @@ final class LoopbackLlamaServerEngineAdapter
 
   Uri get _healthUri => baseUri.replace(path: '/health', query: null);
 
+  Uri get _modelsUri {
+    final normalizedPath = baseUri.path.endsWith('/')
+        ? baseUri.path.substring(0, baseUri.path.length - 1)
+        : baseUri.path;
+    if (normalizedPath.endsWith('/chat/completions')) {
+      return baseUri.replace(
+        path: normalizedPath.replaceFirst(
+          RegExp(r'/chat/completions$'),
+          '/models',
+        ),
+        query: null,
+      );
+    }
+    if (normalizedPath.endsWith('/v1')) {
+      return baseUri.replace(path: '$normalizedPath/models', query: null);
+    }
+    return baseUri.replace(path: '$normalizedPath/v1/models', query: null);
+  }
+
+  Future<String> _resolveTargetModelName() async {
+    final requested = (modelNameProvider?.call() ?? modelName).trim();
+    final target = requested.isNotEmpty ? requested : modelName;
+    if (modelNameProvider == null) return target;
+
+    final available = await _listServerModelIds();
+    if (available.isEmpty) return target;
+    if (available.contains(target)) return target;
+    // Graceful fallback when running a single-model server or while a tier model is not installed.
+    for (final fallback in <String>['nurai-medium', 'nurai-local']) {
+      if (available.contains(fallback)) return fallback;
+    }
+    return available.first;
+  }
+
+  Future<List<String>> _listServerModelIds() async {
+    final cached = _cachedAvailableModels;
+    final cachedAt = _modelsCachedAt;
+    if (cached != null &&
+        cachedAt != null &&
+        DateTime.now().difference(cachedAt) < const Duration(seconds: 10)) {
+      return cached;
+    }
+    try {
+      final resp = await _client
+          .get(_modelsUri, headers: const <String, String>{'accept': 'application/json'})
+          .timeout(const Duration(seconds: 2));
+      if (resp.statusCode != 200) return const <String>[];
+      final decoded = jsonDecode(utf8.decode(resp.bodyBytes));
+      if (decoded is! Map<String, Object?>) return const <String>[];
+      final data = decoded['data'];
+      if (data is! List<Object?>) return const <String>[];
+      final ids = data
+          .whereType<Map<String, Object?>>()
+          .map((m) => (m['id'] as String?)?.trim() ?? '')
+          .where((id) => id.isNotEmpty)
+          .toList(growable: false);
+      _cachedAvailableModels = ids;
+      _modelsCachedAt = DateTime.now();
+      return ids;
+    } catch (_) {
+      return const <String>[];
+    }
+  }
+
   Future<bool> checkHealth() async {
     try {
       final res = await _client
@@ -67,10 +135,11 @@ final class LoopbackLlamaServerEngineAdapter
     required String promptPayload,
     required String jsonGrammarSchema,
     required int maxOutputTokens,
-  }) {
+  }) async {
+    final activeModel = await _resolveTargetModelName();
     return _postCompletion(
       <String, Object?>{
-        'model': modelName,
+        'model': activeModel,
         'temperature': 0.0,
         'max_tokens': maxOutputTokens,
         'grammar': jsonGrammarSchema,
@@ -88,10 +157,11 @@ final class LoopbackLlamaServerEngineAdapter
     required String promptPayload,
     required int maxOutputTokens,
     double temperature = 0.45,
-  }) {
+  }) async {
+    final activeModel = await _resolveTargetModelName();
     return _postCompletion(
       <String, Object?>{
-        'model': modelName,
+        'model': activeModel,
         'temperature': temperature,
         'top_p': 0.9,
         'repeat_penalty': 1.1,

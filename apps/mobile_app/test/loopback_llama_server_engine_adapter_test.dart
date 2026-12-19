@@ -62,4 +62,70 @@ void main() {
       contains('"abstain":true'),
     );
   });
+
+  test('LoopbackLlamaServerEngineAdapter routes dynamically across router presets and falls back cleanly on single-model server', () async {
+    var requestedModel = 'nurai-instant';
+    final sentModels = <String>[];
+    var routerModels = <String>['nurai-instant', 'nurai-medium', 'nurai-high'];
+
+    final mock = MockClient((request) async {
+      if (request.url.path == '/v1/models') {
+        return http.Response(
+          jsonEncode(<String, Object?>{
+            'data': routerModels
+                .map((id) => <String, String>{'id': id})
+                .toList(growable: false),
+          }),
+          200,
+        );
+      }
+      final body = jsonDecode(request.body) as Map<String, Object?>;
+      sentModels.add(body['model'] as String);
+      return http.Response(
+        jsonEncode(<String, Object?>{
+          'choices': <Map<String, Object?>>[
+            <String, Object?>{
+              'message': <String, Object?>{'content': '{"reply":"ok"}'},
+            },
+          ],
+        }),
+        200,
+      );
+    });
+
+    final routerAdapter = LoopbackLlamaServerEngineAdapter(
+      baseUri: Uri.parse('http://127.0.0.1:8089/v1'),
+      modelNameProvider: () => requestedModel,
+      client: mock,
+    );
+
+    for (final alias in <String>['nurai-instant', 'nurai-medium', 'nurai-high']) {
+      requestedModel = alias;
+      final res = await routerAdapter.generateConversationalJson(
+        systemInstruction: 'sys',
+        promptPayload: 'usr',
+        maxOutputTokens: 128,
+      );
+      expect(res.isSuccess, isTrue);
+    }
+    expect(
+      sentModels,
+      equals(<String>['nurai-instant', 'nurai-medium', 'nurai-high']),
+    );
+
+    // Single-model server fallback: asking for nurai-high falls back cleanly to nurai-local
+    routerModels = <String>['nurai-local'];
+    final singleServerAdapter = LoopbackLlamaServerEngineAdapter(
+      baseUri: Uri.parse('http://127.0.0.1:8089/v1'),
+      modelNameProvider: () => 'nurai-high',
+      client: mock,
+    );
+    final singleRes = await singleServerAdapter.generateConversationalJson(
+      systemInstruction: 'sys',
+      promptPayload: 'usr',
+      maxOutputTokens: 128,
+    );
+    expect(singleRes.isSuccess, isTrue);
+    expect(sentModels.last, equals('nurai-local'));
+  });
 }

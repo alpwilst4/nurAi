@@ -24,6 +24,14 @@ enum ByokVendor {
   claude,
 }
 
+/// Anonymous user-facing model tier selectable right inside the chat screen.
+/// Maps to distinct real models behind the scenes without exposing model names in chat UI.
+enum ChatModelTier {
+  instant,
+  medium,
+  high,
+}
+
 final class AiProviderSettings {
   const AiProviderSettings({
     this.mode = AiProviderMode.localOnDevice,
@@ -38,6 +46,7 @@ final class AiProviderSettings {
     this.chatGptTokenExpiryUtc,
     this.chatGptAccountLabel = '',
     this.chatGptModel = '',
+    this.modelTier = ChatModelTier.medium,
   });
 
   final AiProviderMode mode;
@@ -52,6 +61,86 @@ final class AiProviderSettings {
   final DateTime? chatGptTokenExpiryUtc;
   final String chatGptAccountLabel;
   final String chatGptModel;
+  final ChatModelTier modelTier;
+
+  static String tierLabel(ChatModelTier tier) {
+    return switch (tier) {
+      ChatModelTier.instant => 'Instant',
+      ChatModelTier.medium => 'Medium',
+      ChatModelTier.high => 'High',
+    };
+  }
+
+  static String tierDescriptionTr(ChatModelTier tier) {
+    return switch (tier) {
+      ChatModelTier.instant => 'En hızlı yanıt',
+      ChatModelTier.medium => 'Dengeli ve sıcak sohbet',
+      ChatModelTier.high => 'En derin ve kapsamlı yanıt',
+    };
+  }
+
+  /// Internal local `llama-server` router model alias for each anonymous tier.
+  static String localRouterModelIdFor(ChatModelTier tier) {
+    return switch (tier) {
+      ChatModelTier.instant => 'nurai-instant',
+      ChatModelTier.medium => 'nurai-medium',
+      ChatModelTier.high => 'nurai-high',
+    };
+  }
+
+  /// Internal BYOK vendor model mapping per anonymous tier.
+  static String byokModelForTier(ByokVendor vendor, ChatModelTier tier) {
+    return switch (vendor) {
+      ByokVendor.gemini => switch (tier) {
+          ChatModelTier.instant => 'gemini-2.5-flash-lite',
+          ChatModelTier.medium => 'gemini-2.5-flash',
+          ChatModelTier.high => 'gemini-2.5-pro',
+        },
+      ByokVendor.openAi => switch (tier) {
+          ChatModelTier.instant => 'gpt-4.1-mini',
+          ChatModelTier.medium => 'gpt-4.1',
+          ChatModelTier.high => 'gpt-5',
+        },
+      ByokVendor.claude => switch (tier) {
+          ChatModelTier.instant => 'claude-haiku-4-5',
+          ChatModelTier.medium => 'claude-sonnet-4-20250514',
+          ChatModelTier.high => 'claude-opus-4-20250514',
+        },
+    };
+  }
+
+  /// Picks the appropriate ChatGPT plan model slug from `/v1/models` for the selected tier.
+  static String selectChatGptSlugForTier(
+    List<String> visibleSlugs,
+    ChatModelTier tier, {
+    String fallback = 'gpt-5-mini',
+  }) {
+    if (visibleSlugs.isEmpty) return fallback;
+    final miniSlugs = visibleSlugs
+        .where((s) {
+          final l = s.toLowerCase();
+          return l.contains('mini') || l.contains('nano') || l.contains('fast');
+        })
+        .toList(growable: false);
+    final flagshipSlugs = visibleSlugs
+        .where((s) {
+          final l = s.toLowerCase();
+          return !l.contains('mini') && !l.contains('nano') && !l.contains('fast');
+        })
+        .toList(growable: false);
+
+    return switch (tier) {
+      ChatModelTier.instant =>
+        miniSlugs.isNotEmpty ? miniSlugs.first : visibleSlugs.last,
+      ChatModelTier.medium => visibleSlugs.first,
+      ChatModelTier.high => flagshipSlugs.isNotEmpty
+          ? flagshipSlugs.firstWhere(
+              (s) => s.toLowerCase().contains('pro'),
+              orElse: () => flagshipSlugs.first,
+            )
+          : visibleSlugs.first,
+    };
+  }
 
   /// Returns saved static or dynamically-issued OpenAI OAuth client_id (never `dynamic_agent_client`).
   String get effectiveChatGptClientId {
@@ -78,8 +167,15 @@ final class AiProviderSettings {
     };
   }
 
-  String get effectiveByokModel =>
-      byokModel.trim().isNotEmpty ? byokModel.trim() : defaultModelFor(byokVendor);
+  String get effectiveByokModel {
+    final trimmed = byokModel.trim();
+    // If user left the field empty or on the vendor's standard default, let the active
+    // chat tier (Instant / Medium / High) select the matching real model automatically.
+    if (trimmed.isEmpty || trimmed == defaultModelFor(byokVendor)) {
+      return byokModelForTier(byokVendor, modelTier);
+    }
+    return trimmed;
+  }
 
   String get effectiveChatGptModel =>
       chatGptModel.trim().isNotEmpty ? chatGptModel.trim() : 'gpt-5-mini';
@@ -131,6 +227,7 @@ final class AiProviderSettings {
     bool clearChatGptExpiry = false,
     String? chatGptAccountLabel,
     String? chatGptModel,
+    ChatModelTier? modelTier,
   }) {
     return AiProviderSettings(
       mode: mode ?? this.mode,
@@ -148,6 +245,7 @@ final class AiProviderSettings {
           : (chatGptTokenExpiryUtc ?? this.chatGptTokenExpiryUtc),
       chatGptAccountLabel: chatGptAccountLabel ?? this.chatGptAccountLabel,
       chatGptModel: chatGptModel ?? this.chatGptModel,
+      modelTier: modelTier ?? this.modelTier,
     );
   }
 
@@ -164,6 +262,7 @@ final class AiProviderSettings {
         'chatGptTokenExpiryUtc': chatGptTokenExpiryUtc?.toIso8601String(),
         'chatGptAccountLabel': chatGptAccountLabel,
         'chatGptModel': chatGptModel,
+        'modelTier': modelTier.name,
       };
 
   factory AiProviderSettings.fromJson(
@@ -182,6 +281,13 @@ final class AiProviderSettings {
         if (v.name == raw) return v;
       }
       return ByokVendor.gemini;
+    }
+
+    ChatModelTier parseTier(Object? raw) {
+      for (final t in ChatModelTier.values) {
+        if (t.name == raw) return t;
+      }
+      return ChatModelTier.medium;
     }
 
     final savedClientId = (json['openAiOAuthClientId'] as String?)?.trim() ?? '';
@@ -204,6 +310,7 @@ final class AiProviderSettings {
           expiryRaw == null ? null : DateTime.tryParse(expiryRaw)?.toUtc(),
       chatGptAccountLabel: (json['chatGptAccountLabel'] as String?) ?? '',
       chatGptModel: (json['chatGptModel'] as String?) ?? '',
+      modelTier: parseTier(json['modelTier']),
     );
   }
 }
@@ -254,6 +361,11 @@ final class AiProviderController extends ValueNotifier<AiProviderSettings> {
 
   Future<void> setMode(AiProviderMode mode) async {
     value = value.copyWith(mode: mode);
+    await _persist();
+  }
+
+  Future<void> setModelTier(ChatModelTier tier) async {
+    value = value.copyWith(modelTier: tier);
     await _persist();
   }
 
