@@ -175,6 +175,8 @@ class _AppShellState extends State<AppShell> {
       ),
       GuidancePage(
         onOpenReader: _openReader,
+        chatHistoryPort: widget.locator<ChatHistoryPort>(),
+        corpusReadPort: widget.locator<CorpusReadPort>(),
         speechInputPort: widget.locator<OnDeviceSpeechInputPort>(),
         telemetryPort: widget.locator<DeviceTelemetryPort>(),
         feedbackClient: widget.locator<ZeroPiiFeedbackClientPort>(),

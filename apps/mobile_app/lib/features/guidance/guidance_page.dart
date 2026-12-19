@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:guidance_domain/guidance_domain.dart';
+import 'package:vault_domain/vault_domain.dart';
 
 import '../../services/ai_provider_config.dart';
 import '../../services/chatgpt_oauth_service.dart';
@@ -17,6 +18,7 @@ import '../../theme/app_theme.dart';
 import '../../theme/responsive_layout.dart';
 import '../common/plain_turkish_explanation_box.dart';
 import '../feedback/zero_pii_feedback_dialog.dart';
+import 'chat_history_sheet.dart';
 
 final class _GuidanceTurn {
   const _GuidanceTurn({
@@ -49,6 +51,8 @@ class GuidancePage extends StatefulWidget {
   const GuidancePage({
     super.key,
     required this.onOpenReader,
+    this.chatHistoryPort,
+    this.corpusReadPort,
     this.speechInputPort,
     this.telemetryPort,
     this.feedbackClient,
@@ -67,6 +71,8 @@ class GuidancePage extends StatefulWidget {
     PassageId? initialPassageId,
     String? langCode,
   }) onOpenReader;
+  final ChatHistoryPort? chatHistoryPort;
+  final CorpusReadPort? corpusReadPort;
   final OnDeviceSpeechInputPort? speechInputPort;
   final DeviceTelemetryPort? telemetryPort;
   final ZeroPiiFeedbackClientPort? feedbackClient;
@@ -119,6 +125,13 @@ class _GuidancePageState extends State<GuidancePage> {
       <String, PlainTurkishExplanation>{};
   final Set<String> _loadingExplanations = <String>{};
   final Set<String> _expandedFullPassages = <String>{};
+  final Map<int, GlobalKey> _turnKeys = <int, GlobalKey>{};
+
+  String? _activeSessionId;
+  DateTime? _activeSessionCreatedAtUtc;
+  String? _activeSessionTitle;
+  List<ChatSessionSummary> _recentSessions = const <ChatSessionSummary>[];
+  int? _highlightedTurnIndex;
 
   late DeviceRuntimeStatus _deviceStatus;
   bool _isListeningVoice = false;
@@ -202,6 +215,7 @@ class _GuidancePageState extends State<GuidancePage> {
       isLocalModelInstalled: widget.initialLocalModelInstalled,
     );
     _loadHardwareTelemetry();
+    _refreshRecentSessions();
     widget.aiProviderController?.addListener(_onProviderChanged);
     widget.pendingPromptListenable?.addListener(_onPendingPromptChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -333,12 +347,300 @@ class _GuidancePageState extends State<GuidancePage> {
             t.answer is EditorCardOnlyAnswer,
       );
 
+  Future<void> _refreshRecentSessions() async {
+    final port = widget.chatHistoryPort;
+    if (port == null) return;
+    final res = await port.listChatSessions(limit: 3);
+    if (!mounted) return;
+    setState(() {
+      _recentSessions = res is Success<List<ChatSessionSummary>, DomainFailure>
+          ? res.value
+          : const <ChatSessionSummary>[];
+    });
+  }
+
+  Future<void> _openHistorySheet({bool focusSearch = false}) async {
+    final port = widget.chatHistoryPort;
+    if (port == null) return;
+    _dismissKeyboard();
+    final result = await showChatHistorySheet(
+      context: context,
+      chatHistoryPort: port,
+      activeSessionId: _activeSessionId,
+      initialFocusSearch: focusSearch,
+      onSessionsChanged: _refreshRecentSessions,
+      onSessionDeleted: (deletedId) {
+        if (deletedId == _activeSessionId) {
+          _resetChat();
+        } else {
+          _refreshRecentSessions();
+        }
+      },
+    );
+    if (!mounted || result == null) return;
+    switch (result) {
+      case ChatHistoryNewChat():
+        _resetChat();
+      case ChatHistoryOpenSession(:final sessionId, :final targetTurnIndex):
+        await _restoreSession(sessionId, targetTurnIndex: targetTurnIndex);
+    }
+  }
+
+  Future<void> _persistAnsweredTurn({
+    required int turnIndex,
+    required String question,
+    required GroundedAnswer answer,
+    required GuidanceState state,
+  }) async {
+    final port = widget.chatHistoryPort;
+    if (port == null) return;
+
+    final now = DateTime.now().toUtc();
+    final sessionId = _activeSessionId ??
+        'chat-${now.microsecondsSinceEpoch}-${question.hashCode.abs()}';
+    final createdAt = _activeSessionCreatedAtUtc ?? now;
+    final sessionTitle = _activeSessionTitle ?? _deriveSessionTitle(question);
+
+    _activeSessionId = sessionId;
+    _activeSessionCreatedAtUtc = createdAt;
+    _activeSessionTitle = sessionTitle;
+
+    await port.upsertChatSession(
+      sessionId: sessionId,
+      title: sessionTitle,
+      createdAtUtc: createdAt,
+      updatedAtUtc: now,
+    );
+
+    final citedIds = _extractCitations(answer)
+        .map((c) => c.passage.id)
+        .toList(growable: false);
+    final (answerKind, replyText) = _serializeAnswerForStorage(answer);
+
+    await port.saveChatTurn(
+      StoredChatTurn(
+        turnId: '$sessionId-turn-$turnIndex',
+        sessionId: sessionId,
+        turnIndex: turnIndex,
+        questionText: question,
+        replyText: replyText,
+        answerKind: answerKind,
+        citedPassageIds: citedIds,
+        anchorThemeCodes: state.anchorThemeCodes,
+        anchorUserText: state.anchorUserText,
+        shownPassageIds: state.shownPassageIds,
+        shownCardIds: state.shownCardIds,
+        continuationPivotPassageId: state.continuationPivotPassageId,
+        createdAtUtc: now,
+      ),
+    );
+    await _refreshRecentSessions();
+  }
+
+  Future<void> _restoreSession(
+    String sessionId, {
+    int? targetTurnIndex,
+  }) async {
+    final port = widget.chatHistoryPort;
+    if (port == null) return;
+
+    final loadedRes = await port.loadChatSession(sessionId);
+    if (!mounted ||
+        loadedRes is! Success<StoredChatSession?, DomainFailure> ||
+        loadedRes.value == null) {
+      return;
+    }
+    final stored = loadedRes.value!;
+
+    // Batch-resolve all cited passages from the local corpus DB so source chips work live.
+    final allIds = <String, PassageId>{};
+    for (final turn in stored.turns) {
+      for (final pid in turn.citedPassageIds) {
+        allIds[pid.value] = pid;
+      }
+    }
+    final passageById = <String, Passage>{};
+    if (allIds.isNotEmpty && widget.corpusReadPort != null) {
+      final pRes = await widget.corpusReadPort!.getPassagesByIds(
+        allIds.values.toList(growable: false),
+      );
+      if (pRes is Success<List<Passage>, DomainFailure>) {
+        for (final p in pRes.value) {
+          passageById[p.id.value] = p;
+        }
+      }
+    }
+    if (!mounted) return;
+
+    final restoredTurns = stored.turns
+        .map(
+          (t) => _GuidanceTurn(
+            question: t.questionText,
+            answer: _reconstructAnswer(t, passageById),
+          ),
+        )
+        .toList(growable: false);
+
+    setState(() {
+      _activeSessionId = stored.summary.sessionId;
+      _activeSessionCreatedAtUtc = stored.summary.createdAtUtc;
+      _activeSessionTitle = stored.summary.title;
+      _turns
+        ..clear()
+        ..addAll(restoredTurns);
+      _expandedSourceTurns.clear();
+      _turnKeys.clear();
+      for (var i = 0; i < restoredTurns.length; i++) {
+        _turnKeys[i] = GlobalKey();
+      }
+      _highlightedTurnIndex =
+          targetTurnIndex != null && targetTurnIndex < restoredTurns.length
+              ? targetTurnIndex
+              : null;
+      _inputController.clear();
+    });
+
+    final lastTurn = stored.turns.isNotEmpty ? stored.turns.last : null;
+    context.read<GuidanceBloc>().add(
+          GuidanceSessionRestored(
+            anchorThemeCodes: lastTurn?.anchorThemeCodes ?? const <String>[],
+            turnCount: stored.turns.length,
+            anchorUserText: lastTurn?.anchorUserText,
+            shownPassageIds: lastTurn?.shownPassageIds ?? const <PassageId>[],
+            shownCardIds: lastTurn?.shownCardIds ?? const <String>[],
+            continuationPivotPassageId: lastTurn?.continuationPivotPassageId,
+          ),
+        );
+
+    final jumpIdx = _highlightedTurnIndex;
+    if (jumpIdx != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final ctx = _turnKeys[jumpIdx]?.currentContext;
+        if (ctx != null) {
+          Scrollable.ensureVisible(
+            ctx,
+            duration: const Duration(milliseconds: 280),
+            alignment: 0.12,
+          );
+        } else {
+          _scrollToBottom();
+        }
+      });
+    } else {
+      _scrollToBottom();
+    }
+  }
+
+  static String _deriveSessionTitle(String question) {
+    final clean = question.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (clean.isEmpty) return 'Yeni Sohbet';
+    return clean.length <= 56 ? clean : '${clean.substring(0, 56).trim()}…';
+  }
+
+  static String _stripCitationTags(String text) {
+    return text
+        .replaceAll(RegExp(r'\s*\[(?:TR|AR|EN|SYN)-[A-Z0-9-]+\]'), '')
+        .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
+        .trim();
+  }
+
+  static (String kind, String replyText) _serializeAnswerForStorage(
+    GroundedAnswer answer,
+  ) {
+    switch (answer) {
+      case VerifiedBridgeAnswer(
+          :final companionReply,
+          :final verifiedClaims,
+          :final editorCards,
+        ):
+        final text = (companionReply != null && companionReply.trim().isNotEmpty)
+            ? _stripCitationTags(companionReply)
+            : verifiedClaims.isNotEmpty
+                ? _stripCitationTags(
+                    verifiedClaims.map((c) => c.text).join('\n\n'),
+                  )
+                : editorCards
+                    .map((c) => '${c.titleTr}\n${c.summaryStrictTr}')
+                    .join('\n\n');
+        return ('verified_bridge', text);
+      case EditorCardOnlyAnswer(:final editorCards):
+        return (
+          'editor_card_only',
+          editorCards
+              .map((c) => '${c.titleTr}\n${c.summaryStrictTr}')
+              .join('\n\n'),
+        );
+      case AbstentionAnswer(:final message):
+        return ('abstention', message);
+      case CrisisRedirectAnswer(:final message):
+        return ('crisis', message);
+      case MedicalRedirectAnswer(:final message):
+        return ('medical', message);
+      case ScopeBoundaryAnswer(:final message):
+        return ('scope', message);
+    }
+  }
+
+  static GroundedAnswer _reconstructAnswer(
+    StoredChatTurn turn,
+    Map<String, Passage> passageById,
+  ) {
+    final citations = turn.citedPassageIds
+        .map((id) => passageById[id.value])
+        .whereType<Passage>()
+        .map((p) => VerifiedCitation(passage: p, retrievalScore: 1.0))
+        .toList(growable: false);
+
+    switch (turn.answerKind) {
+      case 'verified_bridge':
+        return VerifiedBridgeAnswer(
+          detectedThemeCodes: turn.anchorThemeCodes,
+          verifiedCitations: citations,
+          verifiedClaims: const <VerifiedClaim>[],
+          editorCards: const <VerifiedBridgeCard>[],
+          companionReply: turn.replyText,
+        );
+      case 'editor_card_only':
+        return VerifiedBridgeAnswer(
+          detectedThemeCodes: turn.anchorThemeCodes,
+          verifiedCitations: citations,
+          verifiedClaims: const <VerifiedClaim>[],
+          editorCards: const <VerifiedBridgeCard>[],
+          companionReply:
+              turn.replyText.trim().isNotEmpty ? turn.replyText : null,
+        );
+      case 'crisis':
+        return CrisisRedirectAnswer(
+          message: turn.replyText,
+          offlineHelpGuidance: '',
+        );
+      case 'medical':
+        return MedicalRedirectAnswer(
+          message: turn.replyText,
+          allowOptionalSpiritualReading: true,
+        );
+      case 'scope':
+        return ScopeBoundaryAnswer(
+          category: SafetyCategory.outOfScope,
+          message: turn.replyText,
+        );
+      default:
+        return AbstentionAnswer(message: turn.replyText);
+    }
+  }
+
   void _startFreshAndSubmit(String text) {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return;
 
     _dismissKeyboard();
     setState(() {
+      _activeSessionId = null;
+      _activeSessionCreatedAtUtc = null;
+      _activeSessionTitle = null;
+      _highlightedTurnIndex = null;
+      _turnKeys.clear();
       _turns
         ..clear()
         ..add(_GuidanceTurn(question: trimmed, isPending: true));
@@ -392,12 +694,18 @@ class _GuidancePageState extends State<GuidancePage> {
   void _resetChat() {
     _dismissKeyboard();
     setState(() {
+      _activeSessionId = null;
+      _activeSessionCreatedAtUtc = null;
+      _activeSessionTitle = null;
+      _highlightedTurnIndex = null;
+      _turnKeys.clear();
       _turns.clear();
       _expandedSourceTurns.clear();
       _inputController.clear();
       _voiceStatusMessage = null;
     });
     context.read<GuidanceBloc>().add(const GuidanceSessionCleared());
+    _refreshRecentSessions();
   }
 
   void _scrollToBottom() {
@@ -416,23 +724,33 @@ class _GuidancePageState extends State<GuidancePage> {
       case GuidanceIdle():
         if (_turns.isNotEmpty) {
           setState(() {
+            _activeSessionId = null;
+            _activeSessionCreatedAtUtc = null;
+            _activeSessionTitle = null;
+            _highlightedTurnIndex = null;
+            _turnKeys.clear();
             _turns.clear();
             _expandedSourceTurns.clear();
           });
         }
+      case GuidanceRestored():
+        break;
       case GuidanceProcessing():
         break;
       case GuidanceAnswered(:final answer):
         late int resolvedTurnIndex;
+        late String resolvedQuestion;
         setState(() {
           if (_turns.isNotEmpty && _turns.last.isPending) {
             resolvedTurnIndex = _turns.length - 1;
+            resolvedQuestion = _turns[resolvedTurnIndex].question;
             _turns[resolvedTurnIndex] = _turns.last.copyWith(
               answer: answer,
               isPending: false,
             );
           } else {
             resolvedTurnIndex = _turns.length;
+            resolvedQuestion = '';
             _turns.add(_GuidanceTurn(question: '', answer: answer));
           }
           // When there is no companion reply or editor card (e.g. pure offline fallback),
@@ -449,6 +767,12 @@ class _GuidancePageState extends State<GuidancePage> {
             _expandedSourceTurns.add(resolvedTurnIndex);
           }
         });
+        _persistAnsweredTurn(
+          turnIndex: resolvedTurnIndex,
+          question: resolvedQuestion,
+          answer: answer,
+          state: state,
+        );
         _scrollToBottom();
         if (_expandedSourceTurns.contains(resolvedTurnIndex)) {
           final citations = _extractCitations(answer);
@@ -667,16 +991,49 @@ class _GuidancePageState extends State<GuidancePage> {
                 ],
               ),
             ),
+            if (widget.chatHistoryPort != null) ...<Widget>[
+              IconButton(
+                key: const Key('guidance_search_history_button'),
+                tooltip: 'Tüm Sohbetlerde Ara',
+                visualDensity: VisualDensity.compact,
+                constraints: isCompactWidth
+                    ? const BoxConstraints(minWidth: 32, minHeight: 32)
+                    : null,
+                padding: isCompactWidth ? EdgeInsets.zero : null,
+                onPressed: () => _openHistorySheet(focusSearch: true),
+                icon: Icon(
+                  Icons.search_rounded,
+                  size: layout.isExtraCompact ? 20 : 21,
+                ),
+              ),
+              IconButton(
+                key: const Key('guidance_history_button'),
+                tooltip: 'Eski Sohbetler',
+                visualDensity: VisualDensity.compact,
+                constraints: isCompactWidth
+                    ? const BoxConstraints(minWidth: 32, minHeight: 32)
+                    : null,
+                padding: isCompactWidth ? EdgeInsets.zero : null,
+                onPressed: () => _openHistorySheet(),
+                icon: Icon(
+                  Icons.history_rounded,
+                  size: layout.isExtraCompact ? 20 : 21,
+                ),
+              ),
+            ],
             if (_turns.isNotEmpty && _showQuickChatGptConnect)
-              layout.isExtraCompact
+              layout.size.width < 420
                   ? IconButton.filledTonal(
                       key: const Key('guidance_header_connect_chatgpt'),
                       tooltip: 'ChatGPT ile Bağlan',
                       visualDensity: VisualDensity.compact,
+                      constraints:
+                          const BoxConstraints(minWidth: 32, minHeight: 32),
+                      padding: EdgeInsets.zero,
                       onPressed: _connectingChatGpt
                           ? null
                           : _connectChatGptDirectly,
-                      icon: const Icon(Icons.login_rounded, size: 18),
+                      icon: const Icon(Icons.login_rounded, size: 17),
                     )
                   : TextButton.icon(
                       key: const Key('guidance_header_connect_chatgpt'),
@@ -685,34 +1042,49 @@ class _GuidancePageState extends State<GuidancePage> {
                           : _connectChatGptDirectly,
                       style: TextButton.styleFrom(
                         visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
                       ),
                       icon: const Icon(Icons.login_rounded, size: 17),
                       label: Text(_connectingChatGpt ? '...' : 'Bağlan'),
                     ),
             if (_turns.isNotEmpty)
-              TextButton.icon(
-                key: const Key('guidance_new_chat_button'),
-                onPressed: _resetChat,
-                style: isCompactWidth
-                    ? TextButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: EdgeInsets.symmetric(
-                          horizontal: layout.isExtraCompact ? 6 : 8,
-                        ),
-                      )
-                    : null,
-                icon: const Icon(Icons.refresh_rounded, size: 18),
-                label: Text(isCompactWidth ? 'Yeni' : 'Yeni Sohbet'),
-              ),
+              layout.size.width < 420
+                  ? IconButton(
+                      key: const Key('guidance_new_chat_button'),
+                      tooltip: 'Yeni Sohbet',
+                      visualDensity: VisualDensity.compact,
+                      constraints:
+                          const BoxConstraints(minWidth: 32, minHeight: 32),
+                      padding: EdgeInsets.zero,
+                      onPressed: _resetChat,
+                      icon: const Icon(Icons.refresh_rounded, size: 20),
+                    )
+                  : TextButton.icon(
+                      key: const Key('guidance_new_chat_button'),
+                      onPressed: _resetChat,
+                      style: isCompactWidth
+                          ? TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 6),
+                            )
+                          : null,
+                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                      label: Text(isCompactWidth ? 'Yeni' : 'Yeni Sohbet'),
+                    ),
             if (widget.onOpenSettings != null)
               IconButton(
                 tooltip: 'Sohbet Motoru ve Ayarlar',
-                visualDensity: layout.isExtraCompact
-                    ? VisualDensity.compact
-                    : VisualDensity.standard,
+                visualDensity: VisualDensity.compact,
+                constraints: isCompactWidth
+                    ? const BoxConstraints(minWidth: 32, minHeight: 32)
+                    : null,
+                padding: isCompactWidth ? EdgeInsets.zero : null,
                 onPressed: widget.onOpenSettings,
-                icon: const Icon(Icons.tune_rounded),
+                icon: Icon(
+                  Icons.tune_rounded,
+                  size: layout.isExtraCompact ? 20 : 21,
+                ),
               ),
           ],
         ),
@@ -722,7 +1094,7 @@ class _GuidancePageState extends State<GuidancePage> {
 
   Widget _buildEmptyState(BuildContext context, ThemeData theme) {
     final layout = AppResponsive.of(context);
-    return ListView(
+    return SingleChildScrollView(
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: EdgeInsets.fromLTRB(
         layout.horizontalPadding,
@@ -730,7 +1102,9 @@ class _GuidancePageState extends State<GuidancePage> {
         layout.horizontalPadding,
         16,
       ),
-      children: <Widget>[
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
         if (_showQuickChatGptConnect) ...<Widget>[
           Card(
             key: const Key('guidance_quick_connect_card'),
@@ -847,7 +1221,96 @@ class _GuidancePageState extends State<GuidancePage> {
             ),
           ),
         ),
-        const SizedBox(height: 16),
+        if (widget.chatHistoryPort != null &&
+            _recentSessions.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 12),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  'Son Sohbetlerin',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: theme.colorScheme.outline,
+                  ),
+                ),
+              ),
+              TextButton.icon(
+                key: const Key('guidance_view_all_chats_button'),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
+                onPressed: () => _openHistorySheet(focusSearch: true),
+                icon: const Icon(Icons.search_rounded, size: 16),
+                label: const Text('Tümünü Gör / Ara'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          ..._recentSessions.take(3).map(
+                (session) => Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Card(
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      key: Key('guidance_recent_chat_${session.sessionId}'),
+                      onTap: () => _restoreSession(session.sessionId),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 8,
+                        ),
+                        child: Row(
+                          children: <Widget>[
+                            Icon(
+                              Icons.history_rounded,
+                              size: 18,
+                              color: theme.colorScheme.primary,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: <Widget>[
+                                  Text(
+                                    session.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.bodyMedium?.copyWith(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  if (session
+                                      .lastMessagePreview.isNotEmpty) ...<Widget>[
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      session.lastMessagePreview,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style:
+                                          theme.textTheme.bodySmall?.copyWith(
+                                        color: theme.colorScheme.outline,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                            Text(
+                              '${session.turnCount}',
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: theme.colorScheme.outline,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+        ],
+        const SizedBox(height: 12),
         Text(
           'Örnek sohbet başlangıçları',
           style: theme.textTheme.titleSmall?.copyWith(
@@ -907,7 +1370,8 @@ class _GuidancePageState extends State<GuidancePage> {
             ),
           ),
         ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -931,9 +1395,31 @@ class _GuidancePageState extends State<GuidancePage> {
       itemBuilder: (context, index) {
         final turn = _turns[index];
         final isLatestTurn = index == _turns.length - 1;
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
+        final isHighlighted = _highlightedTurnIndex == index;
+        final turnKey = _turnKeys.putIfAbsent(index, GlobalKey.new);
+        return GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onTap: isHighlighted
+              ? () => setState(() => _highlightedTurnIndex = null)
+              : null,
+          child: AnimatedContainer(
+            key: turnKey,
+            duration: const Duration(milliseconds: 240),
+            padding: isHighlighted ? const EdgeInsets.all(8) : EdgeInsets.zero,
+            decoration: isHighlighted
+                ? BoxDecoration(
+                    color: theme.colorScheme.primaryContainer
+                        .withValues(alpha: 0.24),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: theme.colorScheme.primary.withValues(alpha: 0.45),
+                      width: 1.5,
+                    ),
+                  )
+                : null,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
             if (turn.question.isNotEmpty) ...<Widget>[
               LayoutBuilder(
                 builder: (context, constraints) {
@@ -1035,7 +1521,9 @@ class _GuidancePageState extends State<GuidancePage> {
                 turnIndex: index,
                 showQuickFollowUps: isLatestTurn && !isProcessing,
               ),
-          ],
+              ],
+            ),
+          ),
         );
       },
     );

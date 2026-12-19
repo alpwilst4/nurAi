@@ -83,3 +83,113 @@ abstract interface class VaultCryptoPort {
     required String recoveryCode,
   });
 }
+
+/// Summary metadata for a locally stored chat session in `user_vault.db`.
+final class ChatSessionSummary {
+  const ChatSessionSummary({
+    required this.sessionId,
+    required this.title,
+    required this.createdAtUtc,
+    required this.updatedAtUtc,
+    required this.turnCount,
+    required this.lastMessagePreview,
+  });
+
+  final String sessionId;
+  final String title;
+  final DateTime createdAtUtc;
+  final DateTime updatedAtUtc;
+  final int turnCount;
+  final String lastMessagePreview;
+}
+
+/// Single persisted Q&A turn belonging to a local chat session.
+/// Stores Stateless Re-Grounding metadata only (never sent back as AI prose prompt).
+final class StoredChatTurn {
+  const StoredChatTurn({
+    required this.turnId,
+    required this.sessionId,
+    required this.turnIndex,
+    required this.questionText,
+    required this.replyText,
+    required this.answerKind,
+    required this.citedPassageIds,
+    required this.anchorThemeCodes,
+    required this.shownPassageIds,
+    required this.shownCardIds,
+    required this.createdAtUtc,
+    this.anchorUserText,
+    this.continuationPivotPassageId,
+  });
+
+  final String turnId;
+  final String sessionId;
+  final int turnIndex;
+  final String questionText;
+  final String replyText;
+  final String answerKind;
+  final List<PassageId> citedPassageIds;
+  final List<String> anchorThemeCodes;
+  final String? anchorUserText;
+  final List<PassageId> shownPassageIds;
+  final List<String> shownCardIds;
+  final PassageId? continuationPivotPassageId;
+  final DateTime createdAtUtc;
+}
+
+/// Full local chat session with ordered turns.
+final class StoredChatSession {
+  const StoredChatSession({
+    required this.summary,
+    required this.turns,
+  });
+
+  final ChatSessionSummary summary;
+  final List<StoredChatTurn> turns;
+}
+
+/// Search match across all locally saved chat sessions and turns.
+final class ChatSearchHit {
+  const ChatSearchHit({
+    required this.sessionId,
+    required this.sessionTitle,
+    required this.turnIndex,
+    required this.matchedSnippet,
+    required this.matchedInQuestion,
+    required this.turnCreatedAtUtc,
+  });
+
+  final String sessionId;
+  final String sessionTitle;
+  final int turnIndex;
+  final String matchedSnippet;
+  final bool matchedInQuestion;
+  final DateTime turnCreatedAtUtc;
+}
+
+/// Strictly local, zero-account chat history & full-text search port (`user_vault.db`).
+abstract interface class ChatHistoryPort {
+  Future<Result<void, DomainFailure>> upsertChatSession({
+    required String sessionId,
+    required String title,
+    required DateTime createdAtUtc,
+    required DateTime updatedAtUtc,
+  });
+
+  Future<Result<void, DomainFailure>> saveChatTurn(StoredChatTurn turn);
+
+  Future<Result<List<ChatSessionSummary>, DomainFailure>> listChatSessions({
+    int limit = 100,
+  });
+
+  Future<Result<StoredChatSession?, DomainFailure>> loadChatSession(
+    String sessionId,
+  );
+
+  Future<Result<void, DomainFailure>> deleteChatSession(String sessionId);
+
+  Future<Result<List<ChatSearchHit>, DomainFailure>> searchChats(
+    String query, {
+    int limit = 50,
+  });
+}

@@ -25,6 +25,7 @@ final class AppDiContainer {
     LexiconLookupPort? lexiconOverride,
     PassageAlignmentPort? alignmentOverride,
     PersonalVaultPort? personalVaultOverride,
+    ChatHistoryPort? chatHistoryOverride,
     VaultCryptoPort? vaultCryptoOverride,
     AudioCatalogPort? audioCatalogOverride,
     PlatformAudioDriverPort? audioDriverOverride,
@@ -33,6 +34,10 @@ final class AppDiContainer {
     final fallbackCorpus = corpusOverride ?? SyntheticCorpusRepository();
     final vault =
         personalVaultOverride ?? SqlitePersonalVaultRepository.inMemory();
+    final chatHistory = chatHistoryOverride ??
+        (vault is ChatHistoryPort
+            ? vault as ChatHistoryPort
+            : SqlitePersonalVaultRepository.inMemory());
     final vaultCrypto = vaultCryptoOverride ?? AesGcmVaultCrypto();
     final audioCatalog =
         audioCatalogOverride ?? SyntheticAudioCatalogRepository();
@@ -53,6 +58,7 @@ final class AppDiContainer {
         alignmentOverride ?? fallbackCorpus,
       )
       ..registerSingleton<PersonalVaultPort>(vault)
+      ..registerSingleton<ChatHistoryPort>(chatHistory)
       ..registerSingleton<VaultCryptoPort>(vaultCrypto)
       ..registerSingleton<AudioCatalogPort>(audioCatalog)
       ..registerSingleton<AudioPlaybackPort>(
