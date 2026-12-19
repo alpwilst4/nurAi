@@ -18,7 +18,8 @@ final class SwitchableInferenceEngine
     http.Client? httpClient,
   })  : _localEngine = localEngine,
         _providerController = providerController,
-        _chatGptOAuthService = chatGptOAuthService ?? ChatGptOAuthService(),
+        _chatGptOAuthService =
+            chatGptOAuthService ?? ChatGptOAuthService(client: httpClient),
         _httpClient = httpClient;
 
   final LocalInferenceEnginePort _localEngine;
@@ -32,9 +33,9 @@ final class SwitchableInferenceEngine
       case AiProviderMode.localOnDevice:
         return _localEngine;
       case AiProviderMode.chatGptOAuth:
-        return OpenAiCompatibleInferenceAdapter(
+        return OpenAiResponsesInferenceAdapter(
           tokenProvider: _resolveFreshChatGptToken,
-          model: cfg.effectiveChatGptModel,
+          modelResolver: _resolveChatGptModelSlug,
           client: _httpClient,
         );
       case AiProviderMode.byokApiKey:
@@ -56,6 +57,24 @@ final class SwitchableInferenceEngine
             ),
         };
     }
+  }
+
+  Future<String> _resolveChatGptModelSlug(String accessToken) async {
+    final current = _providerController.value.chatGptModel.trim();
+    if (current.isNotEmpty && current != 'gpt-4.1-mini') {
+      return current;
+    }
+    final models = await _chatGptOAuthService.fetchEligibleModels(accessToken);
+    if (models.isNotEmpty) {
+      final selected = models.first;
+      await _providerController.saveChatGptSession(
+        accessToken: accessToken,
+        model: selected,
+        switchToChatGpt: false,
+      );
+      return selected;
+    }
+    return current.isNotEmpty ? current : 'gpt-5-mini';
   }
 
   Future<String?> _resolveFreshChatGptToken() async {

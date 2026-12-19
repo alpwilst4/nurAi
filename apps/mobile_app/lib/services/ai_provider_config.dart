@@ -37,7 +37,7 @@ final class AiProviderSettings {
     this.chatGptRefreshToken = '',
     this.chatGptTokenExpiryUtc,
     this.chatGptAccountLabel = '',
-    this.chatGptModel = 'gpt-4.1-mini',
+    this.chatGptModel = '',
   });
 
   final AiProviderMode mode;
@@ -82,7 +82,7 @@ final class AiProviderSettings {
       byokModel.trim().isNotEmpty ? byokModel.trim() : defaultModelFor(byokVendor);
 
   String get effectiveChatGptModel =>
-      chatGptModel.trim().isNotEmpty ? chatGptModel.trim() : 'gpt-4.1-mini';
+      chatGptModel.trim().isNotEmpty ? chatGptModel.trim() : 'gpt-5-mini';
 
   bool get isChatGptConnected => chatGptAccessToken.trim().isNotEmpty;
 
@@ -203,7 +203,7 @@ final class AiProviderSettings {
       chatGptTokenExpiryUtc:
           expiryRaw == null ? null : DateTime.tryParse(expiryRaw)?.toUtc(),
       chatGptAccountLabel: (json['chatGptAccountLabel'] as String?) ?? '',
-      chatGptModel: (json['chatGptModel'] as String?) ?? 'gpt-4.1-mini',
+      chatGptModel: (json['chatGptModel'] as String?) ?? '',
     );
   }
 }
@@ -304,6 +304,11 @@ final class AiProviderController extends ValueNotifier<AiProviderSettings> {
           : value.chatGptAccountLabel,
       chatGptModel: model ?? value.chatGptModel,
     );
+    await _persist();
+  }
+
+  Future<void> clearIssuedChatGptClientId() async {
+    value = value.copyWith(issuedChatGptClientId: '');
     await _persist();
   }
 
