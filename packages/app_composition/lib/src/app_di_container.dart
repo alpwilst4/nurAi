@@ -83,6 +83,10 @@ final class AppDiContainer {
           safeFallbackResponder: const EditorCardOnlyResponder(
             defaultReason: 'circuit_breaker_safe_source_mode',
           ),
+          maxAcceptableLatencyMs:
+              inferenceEngine is ConversationalInferenceEnginePort
+                  ? 180000
+                  : 8000,
         ),
         instanceName: 'localLlm',
       )

@@ -110,10 +110,10 @@ final class AiProviderSettings {
         '%100 cihaz içi · Yalnızca doğrulanmış Risale-i Nur kaynakları',
       AiProviderMode.chatGptOAuth => isChatGptConnected
           ? 'ChatGPT hesabı bağlı · Yalnızca doğrulanmış Risale kaynaklarıyla'
-          : 'ChatGPT hesabı bağlı değil · Ayarlar\'dan bağlayabilirsin',
+          : 'ChatGPT bağlı değil · Şu an cihaz içi model aktif',
       AiProviderMode.byokApiKey => isByokConfigured
           ? '${vendorDisplayName(byokVendor)} bağlı · Yalnızca doğrulanmış Risale kaynaklarıyla'
-          : 'API anahtarı girilmedi · Ayarlar\'dan ekleyebilirsin',
+          : 'API anahtarı girilmedi · Şu an cihaz içi model aktif',
     };
   }
 
@@ -235,6 +235,12 @@ final class AiProviderController extends ValueNotifier<AiProviderSettings> {
             decoded,
             fallbackOAuthClientId: defaultOpenAiOAuthClientId,
           );
+          if ((settings.mode == AiProviderMode.chatGptOAuth &&
+                  !settings.isChatGptConnected) ||
+              (settings.mode == AiProviderMode.byokApiKey &&
+                  !settings.isByokConfigured)) {
+            settings = settings.copyWith(mode: AiProviderMode.localOnDevice);
+          }
         }
       } catch (_) {
         // Keep safe offline default on corrupted local prefs.
