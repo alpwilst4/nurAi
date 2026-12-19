@@ -18,12 +18,17 @@ final class RuleBasedNarrativeThemeExtractor
     required List<SituationTheme> availableThemes,
   }) async {
     final normalizedText = _normalizer.normalize(userText);
+    final stemmedTokens = _normalizer.tokenizeWithStems(userText);
     final scores = <String, int>{};
 
     for (final theme in availableThemes) {
       var hitCount = 0;
       for (final keyword in theme.triggerKeywordsNormalized) {
-        if (normalizedText.contains(keyword)) {
+        if (_normalizer.matchesNormalizedKeyword(
+          normalizedText: normalizedText,
+          stemmedTokens: stemmedTokens,
+          normalizedKeyword: keyword,
+        )) {
           hitCount++;
         }
       }
@@ -33,7 +38,10 @@ final class RuleBasedNarrativeThemeExtractor
     }
 
     final ranked = scores.entries.toList()
-      ..sort((a, b) => b.value.compareTo(a.value));
+      ..sort((a, b) {
+        final cmp = b.value.compareTo(a.value);
+        return cmp != 0 ? cmp : a.key.compareTo(b.key);
+      });
 
     return ranked.take(3).map((e) => e.key).toList(growable: false);
   }

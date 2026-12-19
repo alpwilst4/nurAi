@@ -34,8 +34,10 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from benchmark_retrieval_embeddings import (  # noqa: E402
     build_query_vectors,
+    matches_normalized_keyword,
     search_fts5,
     search_hybrid_rrf,
+    tokenize_query,
 )
 from build_closed_world_dataset import (  # noqa: E402
     CLOSED_WORLD_SYSTEM_PROMPT,
@@ -193,6 +195,7 @@ def _match_ontology_from_db(
     limit_themes: int = 2,
 ) -> tuple[list[str], list[str]]:
     norm = normalize_tr(user_text)
+    stemmed_tokens = set(tokenize_query(user_text, max_tokens=48))
     scored: list[tuple[int, str]] = []
 
     if ontology_themes:
@@ -200,22 +203,26 @@ def _match_ontology_from_db(
             hits = 0
             for kw in t.get("trigger_keywords", []):
                 nkw = normalize_tr(str(kw))
-                if nkw and nkw in norm:
+                if nkw and matches_normalized_keyword(norm, stemmed_tokens, nkw):
                     hits += 2
             for ct in t.get("concept_match_terms", []):
                 nct = normalize_tr(str(ct))
-                if nct and nct in norm:
+                if nct and matches_normalized_keyword(norm, stemmed_tokens, nct):
                     hits += 1
             if hits > 0:
                 scored.append((hits, str(t["theme_code"])))
     else:
         rows = conn.execute(
-            "SELECT theme_code, display_title_tr, risale_concepts_csv FROM situation_themes"
+            "SELECT theme_code, display_title_tr, risale_concepts_csv, trigger_keywords_normalized FROM situation_themes"
         ).fetchall()
-        for tc, title, concepts_csv in rows:
+        for tc, title, concepts_csv, triggers_norm in rows:
             hits = 0
+            for kw in (triggers_norm or "").split(","):
+                nkw = normalize_tr(kw)
+                if nkw and matches_normalized_keyword(norm, stemmed_tokens, nkw):
+                    hits += 2
             for tok in re.split(r"[\s,;/]+", normalize_tr(f"{title} {concepts_csv}")):
-                if len(tok) >= 4 and tok in norm:
+                if len(tok) >= 4 and matches_normalized_keyword(norm, stemmed_tokens, tok):
                     hits += 1
             if hits > 0:
                 scored.append((hits, str(tc)))
@@ -226,6 +233,9 @@ def _match_ontology_from_db(
         return [], []
 
     placeholders = ",".join("?" for _ in theme_codes)
+    priority_case = " ".join(
+        f"WHEN ? THEN {idx}" for idx in range(len(theme_codes))
+    )
     link_rows = conn.execute(
         f"""
         SELECT l.passage_id
@@ -235,11 +245,12 @@ def _match_ontology_from_db(
         JOIN rights_matrix r ON r.edition_id = e.edition_id
         WHERE l.theme_code IN ({placeholders})
           AND e.lang_code = 'tr'
+          AND e.is_canonical = 1
           AND r.allow_display = 1
-        ORDER BY l.relevance_rank ASC
+        ORDER BY CASE l.theme_code {priority_case} ELSE 99 END ASC, l.relevance_rank ASC
         LIMIT 6
         """,
-        theme_codes,
+        theme_codes + theme_codes,
     ).fetchall()
     return theme_codes, [str(r[0]) for r in link_rows]
 
@@ -254,51 +265,44 @@ def retrieve_verified_passages(
     query_vec: list[int] | None = None,
     embedding_model_rev: str = "multilingual-e5-small-int8-256",
 ) -> tuple[list[str], list[dict[str, Any]], bool]:
-    """Retrieves top-k licensed Turkish passages with SHA-256 verbatim verification."""
+    """Retrieves top-k deduplicated Turkish passages via Dart-parity 3-way RRF + SHA-256 check."""
     theme_codes, ontology_pids = _match_ontology_from_db(
         conn, user_text, ontology_themes=ontology_themes
     )
 
+    fts_pids = search_fts5(conn, user_text, limit=30, lang_code=lang_code)
+
+    rrf_k = 60.0
+    scores: dict[str, float] = {}
+    for rank, pid in enumerate(ontology_pids):
+        scores[pid] = scores.get(pid, 0.0) + (35.0 / (rrf_k + rank + 1))
+    for rank, pid in enumerate(fts_pids):
+        scores[pid] = scores.get(pid, 0.0) + (25.0 / (rrf_k + rank + 1))
+
     if query_vec is not None:
-        search_pids, _ = search_hybrid_rrf(
+        hyb_pids, _ = search_hybrid_rrf(
             conn,
             query=user_text,
             query_vec=query_vec,
             embedding_model_rev=embedding_model_rev,
             dimensions=len(query_vec),
-            limit=max(6, top_k * 2),
+            limit=30,
             lang_code=lang_code,
         )
-    else:
-        search_pids = search_fts5(
-            conn, user_text, limit=max(6, top_k * 2), lang_code=lang_code
-        )
+        for rank, pid in enumerate(hyb_pids):
+            scores[pid] = scores.get(pid, 0.0) + (20.0 / (rrf_k + rank + 1))
 
-    # Fuse ontology curated passage links + lexical/neural search deterministically
-    ordered_pids: list[str] = []
-    seen: set[str] = set()
-    # Interleave ontology and search so both curated thematic bridges and direct lexical hits appear
-    max_len = max(len(ontology_pids), len(search_pids))
-    for i in range(max_len):
-        for bucket in (search_pids, ontology_pids):
-            if i < len(bucket):
-                pid = bucket[i]
-                if pid not in seen:
-                    seen.add(pid)
-                    ordered_pids.append(pid)
-            if len(ordered_pids) >= top_k:
-                break
-        if len(ordered_pids) >= top_k:
-            break
-
-    if not ordered_pids:
+    candidate_pids = [
+        pid for pid, _ in sorted(scores.items(), key=lambda x: (-x[1], x[0]))[: max(15, top_k * 5)]
+    ]
+    if not candidate_pids:
         return theme_codes, [], True
 
-    placeholders = ",".join("?" for _ in ordered_pids)
+    placeholders = ",".join("?" for _ in candidate_pids)
     rows = conn.execute(
         f"""
         SELECT p.passage_id, p.work_id, w.canonical_title, p.chapter_path,
-               p.page_ref, p.original_text, p.sha256_utf8
+               p.page_ref, p.original_text, p.sha256_utf8, p.duplicate_cluster_id
         FROM passages p
         JOIN works w ON w.work_id = p.work_id
         JOIN editions e ON e.edition_id = p.edition_id
@@ -306,22 +310,34 @@ def retrieve_verified_passages(
         WHERE p.passage_id IN ({placeholders})
           AND r.allow_display = 1
         """,
-        ordered_pids,
+        candidate_pids,
     ).fetchall()
     by_id = {str(r[0]): r for r in rows}
 
     passages: list[dict[str, Any]] = []
+    seen_clusters: set[str] = set()
+    seen_fps: set[str] = set()
     all_sha_ok = True
-    for pid in ordered_pids:
+    for pid in candidate_pids:
         r = by_id.get(pid)
         if not r:
             continue
         orig = str(r[5])
         expected_sha = str(r[6])
+        cluster = str(r[7] or "").strip()
+        fp = normalize_tr(orig)[:160]
+        if cluster and cluster in seen_clusters:
+            continue
+        if fp and fp in seen_fps:
+            continue
         sha_ok = verify_passage_sha256(orig, expected_sha)
         if not sha_ok:
             all_sha_ok = False
             continue
+        if cluster:
+            seen_clusters.add(cluster)
+        if fp:
+            seen_fps.add(fp)
         passages.append(
             {
                 "passage_id": str(r[0]),
@@ -333,6 +349,8 @@ def retrieve_verified_passages(
                 "sha256_verified": True,
             }
         )
+        if len(passages) >= top_k:
+            break
     return theme_codes, passages, all_sha_ok
 
 

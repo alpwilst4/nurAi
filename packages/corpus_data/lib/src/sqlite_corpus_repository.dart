@@ -279,7 +279,9 @@ final class SqliteCorpusRepository
           JOIN works w ON w.work_id = p.work_id
           JOIN editions e ON e.edition_id = p.edition_id
           JOIN rights_matrix r ON r.edition_id = e.edition_id
-          WHERE spl.theme_code IN ($placeholders) AND r.allow_display = 1
+          WHERE spl.theme_code IN ($placeholders)
+            AND e.is_canonical = 1
+            AND r.allow_display = 1
           ORDER BY spl.relevance_rank ASC
           LIMIT 30
           ''',
@@ -310,7 +312,10 @@ final class SqliteCorpusRepository
           JOIN works w ON w.work_id = p.work_id
           JOIN editions e ON e.edition_id = p.edition_id
           JOIN rights_matrix r ON r.edition_id = e.edition_id
-          WHERE passages_fts MATCH ? AND r.allow_display = 1 AND r.allow_fts_index = 1
+          WHERE passages_fts MATCH ?
+            AND e.is_canonical = 1
+            AND r.allow_display = 1
+            AND r.allow_fts_index = 1
           ORDER BY rank_score ASC
           LIMIT 30
           ''',
@@ -345,6 +350,7 @@ final class SqliteCorpusRepository
           JOIN rights_matrix r ON r.edition_id = e.edition_id
           WHERE v.embedding_model_rev = ?
             AND v.dimensions = ?
+            AND e.is_canonical = 1
             AND r.allow_display = 1
             AND r.allow_vector_index = 1
           ''',
@@ -373,13 +379,31 @@ final class SqliteCorpusRepository
       final ranked = rrfScores.entries.toList()
         ..sort((a, b) => b.value.compareTo(a.value));
 
-      final results = ranked.take(limit).map((entry) {
-        final normalizedScore = entry.value.clamp(0.0, 1.0);
-        return VerifiedCitation(
-          passage: passageById[entry.key]!,
-          retrievalScore: normalizedScore,
+      // Deduplicate anthology reprints sharing duplicateClusterId or normalized text prefix.
+      final seenClusters = <String>{};
+      final seenFingerprints = <String>{};
+      final results = <VerifiedCitation>[];
+      for (final entry in ranked) {
+        final passage = passageById[entry.key]!;
+        final cluster = passage.duplicateClusterId;
+        final fp = _normalizer.normalize(passage.originalText);
+        final prefix = fp.length > 160 ? fp.substring(0, 160) : fp;
+        if (cluster != null && cluster.isNotEmpty && seenClusters.contains(cluster)) {
+          continue;
+        }
+        if (prefix.isNotEmpty && seenFingerprints.contains(prefix)) {
+          continue;
+        }
+        if (cluster != null && cluster.isNotEmpty) seenClusters.add(cluster);
+        if (prefix.isNotEmpty) seenFingerprints.add(prefix);
+        results.add(
+          VerifiedCitation(
+            passage: passage,
+            retrievalScore: entry.value.clamp(0.0, 1.0),
+          ),
         );
-      }).toList(growable: false);
+        if (results.length >= limit) break;
+      }
 
       return Success<List<VerifiedCitation>, DomainFailure>(results);
     } catch (e) {
@@ -598,11 +622,11 @@ final class SqliteCorpusRepository
   }
 
   List<String> _expandTokensWithLexicon(String rawQuery) {
-    final baseTokens = _normalizer.tokenize(rawQuery);
-    if (baseTokens.isEmpty) return const <String>[];
-    final expanded = <String>{...baseTokens};
+    final expanded = _normalizer.tokenizeWithStems(rawQuery).toSet();
+    if (expanded.isEmpty) return const <String>[];
 
-    final placeholders = List<String>.filled(baseTokens.length, '?').join(',');
+    final lookupList = expanded.toList(growable: false);
+    final placeholders = List<String>.filled(lookupList.length, '?').join(',');
     final rows = _db.select(
       '''
       SELECT DISTINCT l.normalized_headword
@@ -610,7 +634,7 @@ final class SqliteCorpusRepository
       JOIN lexicon_entries l ON l.entry_id = s.entry_id
       WHERE s.synonym_normalized IN ($placeholders)
       ''',
-      baseTokens.toList(growable: false),
+      lookupList,
     );
     for (final row in rows) {
       final hw = (row['normalized_headword'] as String?) ?? '';

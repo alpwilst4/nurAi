@@ -380,44 +380,144 @@ export function importMultilingualJsonlToBundle(
       readFileSync(params.ontologyJsonPath, 'utf8'),
     ) as RawOntologyTheme[];
     const maxLinks = params.maxLinksPerTheme ?? 5;
+    const workTitleById = new Map(works.map((w) => [w.work_id, normalizeForSearch(w.canonical_title)]));
+    const chronicleWorkIds = new Set([
+      'WORK-TARIHCE-I-HAYAT',
+      'WORK-BARLA-LAHIKASI',
+      'WORK-KASTAMONU-LAHIKASI',
+      'WORK-EMIRDAG-LAHIKASI',
+      'WORK-HIZMET-REHBERI',
+      'WORK-DIVAN-I-HARB-I-ORFI',
+      'WORK-ASAR-I-BEDIIYE',
+    ]);
     const trPassages = passages
       .filter((p) => p.edition_id.startsWith('ED-TR-'))
-      .map((p) => ({
-        passage_id: p.passage_id,
-        normChapter: normalizeForSearch(p.chapter_path),
-        normText: normalizeForSearch(p.original_text),
-      }));
+      .map((p) => {
+        const normText = normalizeForSearch(p.original_text);
+        return {
+          passage_id: p.passage_id,
+          work_id: p.work_id,
+          duplicate_cluster_id: p.duplicate_cluster_id,
+          normWork: workTitleById.get(p.work_id) ?? '',
+          normChapter: normalizeForSearch(p.chapter_path),
+          normText,
+          fingerprint: normText.slice(0, 160),
+          workWeight: chronicleWorkIds.has(p.work_id) ? 0.72 : 1.25,
+        };
+      });
+
+    const isWordChar = (ch: string | undefined): boolean =>
+      ch !== undefined && /[a-z0-9\u0600-\u06FF]/.test(ch);
+
+    const countCapped = (haystack: string, needle: string, cap = 4): number => {
+      if (!needle) return 0;
+      const requireRightBoundary = needle.length <= 3 && !needle.includes(' ');
+      let count = 0;
+      let pos = 0;
+      while (count < cap) {
+        const found = haystack.indexOf(needle, pos);
+        if (found === -1) break;
+        const leftOk = found === 0 || !isWordChar(haystack[found - 1]);
+        const end = found + needle.length;
+        const rightOk =
+          !requireRightBoundary || end === haystack.length || !isWordChar(haystack[end]);
+        if (leftOk && rightOk) {
+          count++;
+        }
+        pos = end;
+      }
+      return count;
+    };
+
+    const containsTermAtBoundary = (haystack: string, needle: string): boolean =>
+      countCapped(haystack, needle, 1) > 0;
 
     for (const theme of rawThemes) {
-      const terms = Array.from(
+      const coreTerms = Array.from(
         new Set(
           [
             ...(theme.concept_match_terms ?? []),
             ...theme.risale_concepts_csv.split(','),
-            ...theme.trigger_keywords,
           ]
             .map((t) => normalizeForSearch(t.trim()))
             .filter((t) => t.length >= 3),
         ),
       );
+      const coreSet = new Set(coreTerms);
+      const triggerTerms = Array.from(
+        new Set(
+          theme.trigger_keywords
+            .map((t) => normalizeForSearch(t.trim()))
+            .filter((t) => t.length >= 3 && !coreSet.has(t)),
+        ),
+      );
 
-      const scored: Array<{ passage_id: string; score: number }> = [];
+      const scored: Array<{
+        passage_id: string;
+        duplicate_cluster_id: string | null | undefined;
+        fingerprint: string;
+        score: number;
+      }> = [];
       for (const p of trPassages) {
-        let score = 0;
-        for (const term of terms) {
-          if (p.normChapter.includes(term)) score += 3;
-          if (p.normText.includes(term)) score += 1;
+        let rawScore = 0;
+        let coreHits = 0;
+        for (const term of coreTerms) {
+          if (containsTermAtBoundary(p.normWork, term)) {
+            rawScore += 7.0;
+            coreHits++;
+          }
+          if (containsTermAtBoundary(p.normChapter, term)) {
+            rawScore += 4.5;
+            coreHits++;
+          }
+          const tf = countCapped(p.normText, term, 4);
+          if (tf > 0) {
+            rawScore += 1.6 * tf;
+            coreHits++;
+          }
         }
-        if (score > 0) {
-          scored.push({ passage_id: p.passage_id, score });
+        for (const term of triggerTerms) {
+          if (containsTermAtBoundary(p.normChapter, term)) rawScore += 2.0;
+          const tf = countCapped(p.normText, term, 2);
+          if (tf > 0) rawScore += 0.6 * tf;
         }
+        if (rawScore <= 0) continue;
+
+        const len = p.normText.length;
+        const lenNorm = Math.log2(Math.max(256, len));
+        const lengthFactor =
+          len < 160 ? 0.45 : len > 15000 ? 0.35 : len > 8000 ? 0.65 : 1.0;
+        const coreBonus = coreHits > 0 ? 1.0 : 0.4;
+        const finalScore = (rawScore / lenNorm) * lengthFactor * p.workWeight * coreBonus;
+        scored.push({
+          passage_id: p.passage_id,
+          duplicate_cluster_id: p.duplicate_cluster_id,
+          fingerprint: p.fingerprint,
+          score: finalScore,
+        });
       }
       scored.sort((a, b) => b.score - a.score || a.passage_id.localeCompare(b.passage_id));
 
-      const passageLinks = scored.slice(0, maxLinks).map((item, idx) => ({
+      const deduped: typeof scored = [];
+      const seenClusters = new Set<string>();
+      const seenFingerprints = new Set<string>();
+      for (const item of scored) {
+        if (item.duplicate_cluster_id && seenClusters.has(item.duplicate_cluster_id)) {
+          continue;
+        }
+        if (item.fingerprint && seenFingerprints.has(item.fingerprint)) {
+          continue;
+        }
+        if (item.duplicate_cluster_id) seenClusters.add(item.duplicate_cluster_id);
+        if (item.fingerprint) seenFingerprints.add(item.fingerprint);
+        deduped.push(item);
+        if (deduped.length >= maxLinks) break;
+      }
+
+      const passageLinks = deduped.map((item, idx) => ({
         passage_id: item.passage_id,
         relevance_rank: idx + 1,
-        editorial_rationale: `Otomatik kavram eşleşmesi (${theme.theme_code}, skor=${item.score})`,
+        editorial_rationale: `Otomatik kavram yoğunluğu eşleşmesi (${theme.theme_code}, skor=${item.score.toFixed(2)})`,
         approved_by: 'auto-ontology-candidate',
       }));
 
