@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:guidance_data/guidance_data.dart';
 import 'package:nurai_mobile/bootstrap.dart';
 import 'package:nurai_mobile/main.dart';
+import 'package:nurai_mobile/services/ai_provider_config.dart';
 import 'package:nurai_mobile/services/native_device_runtime_bridge.dart';
 
 final class _FakeMultilingualCorpus implements CorpusReadPort {
@@ -279,6 +280,25 @@ void main() {
 
       // Confusing separate follow-up input box is completely removed
       expect(find.byKey(const Key('guidance_followup_input')), findsNothing);
+
+      // Anonymous model tier selector (Instant / Medium / High) without exposing model names
+      expect(find.byKey(const Key('chat_model_tier_instant')), findsOneWidget);
+      expect(find.byKey(const Key('chat_model_tier_medium')), findsOneWidget);
+      expect(find.byKey(const Key('chat_model_tier_high')), findsOneWidget);
+      expect(find.textContaining('Gemma'), findsNothing);
+      expect(find.textContaining('Qwen'), findsNothing);
+      await tester.tap(find.byKey(const Key('chat_model_tier_high')));
+      await tester.pumpAndSettle();
+      expect(
+        locator<AiProviderController>().value.modelTier,
+        equals(ChatModelTier.high),
+      );
+      await tester.tap(find.byKey(const Key('chat_model_tier_medium')));
+      await tester.pumpAndSettle();
+      expect(
+        locator<AiProviderController>().value.modelTier,
+        equals(ChatModelTier.medium),
+      );
 
       // 1. Personal life narrative -> Warm companion chat bubble + collapsible Sources drawer
       await tester.enterText(

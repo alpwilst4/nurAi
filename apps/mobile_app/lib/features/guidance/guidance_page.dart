@@ -117,6 +117,18 @@ class _GuidancePageState extends State<GuidancePage> {
   late DeviceRuntimeStatus _deviceStatus;
   bool _isListeningVoice = false;
   String? _voiceStatusMessage;
+  ChatModelTier _localModelTierFallback = ChatModelTier.medium;
+
+  ChatModelTier get _currentModelTier =>
+      widget.aiProviderController?.value.modelTier ?? _localModelTierFallback;
+
+  void _selectModelTier(ChatModelTier tier) {
+    final controller = widget.aiProviderController;
+    if (controller != null) {
+      controller.setModelTier(tier);
+    }
+    setState(() => _localModelTierFallback = tier);
+  }
 
   @override
   void initState() {
@@ -1428,6 +1440,56 @@ class _GuidancePageState extends State<GuidancePage> {
     return '${clean.substring(0, maxChars - 1).trimRight()}…';
   }
 
+  Widget _buildModelTierSelector(
+    ThemeData theme, {
+    required bool isProcessing,
+  }) {
+    final selected = _currentModelTier;
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        key: const Key('chat_model_tier_selector'),
+        children: <Widget>[
+          for (final tier in ChatModelTier.values) ...<Widget>[
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: Tooltip(
+                message: AiProviderSettings.tierDescriptionTr(tier),
+                child: ChoiceChip(
+                  key: Key('chat_model_tier_${tier.name}'),
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  showCheckmark: false,
+                  avatar: Icon(
+                    switch (tier) {
+                      ChatModelTier.instant => Icons.bolt_rounded,
+                      ChatModelTier.medium => Icons.balance_rounded,
+                      ChatModelTier.high => Icons.auto_awesome_rounded,
+                    },
+                    size: 15,
+                    color: selected == tier
+                        ? theme.colorScheme.onPrimaryContainer
+                        : theme.colorScheme.outline,
+                  ),
+                  label: Text(
+                    AiProviderSettings.tierLabel(tier),
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      fontWeight:
+                          selected == tier ? FontWeight.w700 : FontWeight.w500,
+                    ),
+                  ),
+                  selected: selected == tier,
+                  onSelected:
+                      isProcessing ? null : (_) => _selectModelTier(tier),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildBottomComposer(
     BuildContext context,
     ThemeData theme, {
@@ -1447,6 +1509,8 @@ class _GuidancePageState extends State<GuidancePage> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
+          _buildModelTierSelector(theme, isProcessing: isProcessing),
+          const SizedBox(height: 8),
           if (_voiceStatusMessage != null) ...<Widget>[
             Padding(
               padding: const EdgeInsets.only(left: 4, bottom: 6),

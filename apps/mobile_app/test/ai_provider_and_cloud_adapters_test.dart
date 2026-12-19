@@ -360,4 +360,55 @@ void main() {
     final testRes = await router.testActiveConnection();
     expect(testRes.isFailure, isTrue);
   });
+
+  test('ChatModelTier persists locally and maps anonymous Instant/Medium/High to real backend models', () async {
+    final dir = await Directory.systemTemp.createTemp('nurai_tier_prefs_');
+    try {
+      final file = File('${dir.path}/prefs.json');
+      final controller = await AiProviderController.loadFromFile(storageFile: file);
+      expect(controller.value.modelTier, equals(ChatModelTier.medium));
+
+      await controller.setModelTier(ChatModelTier.high);
+      final reloaded = await AiProviderController.loadFromFile(storageFile: file);
+      expect(reloaded.value.modelTier, equals(ChatModelTier.high));
+
+      // Local router aliases
+      expect(
+        AiProviderSettings.localRouterModelIdFor(ChatModelTier.instant),
+        equals('nurai-instant'),
+      );
+      expect(
+        AiProviderSettings.localRouterModelIdFor(ChatModelTier.medium),
+        equals('nurai-medium'),
+      );
+      expect(
+        AiProviderSettings.localRouterModelIdFor(ChatModelTier.high),
+        equals('nurai-high'),
+      );
+
+      // ChatGPT /v1/models tier selection
+      const catalog = <String>['gpt-5', 'gpt-5-mini', 'gpt-5-pro'];
+      expect(
+        AiProviderSettings.selectChatGptSlugForTier(catalog, ChatModelTier.instant),
+        equals('gpt-5-mini'),
+      );
+      expect(
+        AiProviderSettings.selectChatGptSlugForTier(catalog, ChatModelTier.medium),
+        equals('gpt-5'),
+      );
+      expect(
+        AiProviderSettings.selectChatGptSlugForTier(catalog, ChatModelTier.high),
+        equals('gpt-5-pro'),
+      );
+
+      // BYOK auto-tiering when user has not entered a custom override
+      await reloaded.saveByokConfig(vendor: ByokVendor.gemini, apiKey: 'AIza-x');
+      await reloaded.setModelTier(ChatModelTier.instant);
+      expect(reloaded.value.effectiveByokModel, equals('gemini-2.5-flash-lite'));
+      await reloaded.setModelTier(ChatModelTier.high);
+      expect(reloaded.value.effectiveByokModel, equals('gemini-2.5-pro'));
+    } finally {
+      await dir.delete(recursive: true);
+    }
+  });
 }
