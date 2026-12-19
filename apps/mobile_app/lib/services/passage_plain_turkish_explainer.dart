@@ -72,6 +72,32 @@ ws ::= [ \\t\\n]*
 
   PlainTurkishExplanation? peekCached(PassageId id) => _cache[id.value];
 
+  /// Instant `< 2ms` path when a passage already has a verified per-passage modern Turkish
+  /// summary from an elaboration/simplification turn: attaches offline Ottoman lexicon glosses
+  /// without firing a redundant second local LLM call.
+  Future<PlainTurkishExplanation> explainWithPrefilledSummary(
+    Passage passage,
+    String summary,
+  ) async {
+    final termsRes = await _lexiconPort.findTermsInText(
+      passage.originalText,
+      limit: 8,
+    );
+    final terms = termsRes.fold(
+      onSuccess: (items) => items,
+      onFailure: (_) => const <LexiconEntry>[],
+    );
+    final trimmed = summary.trim();
+    final result = PlainTurkishExplanation(
+      passageId: passage.id,
+      lexiconTerms: terms,
+      plainTurkishSummary: trimmed.isNotEmpty ? trimmed : null,
+      isFromLocalAi: trimmed.isNotEmpty,
+    );
+    _cache[passage.id.value] = result;
+    return result;
+  }
+
   Future<PlainTurkishExplanation> explainPassage(
     Passage passage, {
     bool useLocalAi = true,

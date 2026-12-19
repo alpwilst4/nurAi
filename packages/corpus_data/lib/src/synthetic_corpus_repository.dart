@@ -373,6 +373,7 @@ final class SyntheticCorpusRepository
     required List<String> themeCodes,
     int limit = 5,
     String? langCode,
+    Set<PassageId> excludePassageIds = const <PassageId>{},
   }) async {
     final queryTokens = _normalizer.tokenize(query);
     final expandedTokens = <String>{...queryTokens};
@@ -388,6 +389,7 @@ final class SyntheticCorpusRepository
 
     final scored = <VerifiedCitation>[];
     for (final passage in _passages) {
+      if (excludePassageIds.contains(passage.id)) continue;
       final passageTokens = _normalizer.tokenize(
         '${passage.chapterPath} ${passage.originalText}',
       );

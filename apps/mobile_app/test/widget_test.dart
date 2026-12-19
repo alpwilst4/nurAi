@@ -272,8 +272,18 @@ void main() {
       expect(find.textContaining('Kaynak Pasajlar'), findsOneWidget);
       expect(find.text('Anlaşılır Türkçe Açıklama'), findsWidgets);
       expect(find.byKey(const Key('guidance_new_chat_button')), findsOneWidget);
+      expect(find.byKey(const Key('guidance_quick_elaborate')), findsOneWidget);
+      expect(find.byKey(const Key('guidance_quick_more_sources')), findsOneWidget);
+      expect(find.byKey(const Key('guidance_quick_simplify')), findsOneWidget);
 
-      // 2. Follow-up in the SAME bottom input bar (seamless Stateless Re-Grounding)
+      // 2. Tap 1-tap "Daha sade anlat" quick chip -> triggers FollowUpIntent.simplify in same chat
+      await tester.ensureVisible(find.byKey(const Key('guidance_quick_simplify')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('guidance_quick_simplify')));
+      await tester.pumpAndSettle();
+      expect(find.text('Bunu daha sade anlatır mısın?'), findsOneWidget);
+
+      // 3. Follow-up in the SAME bottom input bar (seamless Stateless Re-Grounding)
       await tester.enterText(
         find.byKey(const Key('guidance_narrative_input')),
         'Buradaki tevekkül kavramı ne demektir?',
@@ -285,7 +295,7 @@ void main() {
         findsOneWidget,
       );
 
-      // 3. Reset chat with "Yeni Sohbet"
+      // 4. Reset chat with "Yeni Sohbet"
       await tester.tap(find.byKey(const Key('guidance_new_chat_button')));
       await tester.pumpAndSettle();
       expect(find.text('Örnek sorular'), findsOneWidget);

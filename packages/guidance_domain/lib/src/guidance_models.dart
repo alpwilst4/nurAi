@@ -1,6 +1,21 @@
 import 'package:core_domain/core_domain.dart';
 import 'package:corpus_domain/corpus_domain.dart';
 
+/// Intent of the current user turn within a Stateless Re-Grounding conversation.
+enum FollowUpIntent {
+  /// Standard fresh question or specific topical follow-up.
+  standard,
+
+  /// User asked for deeper explanation / continuation ("daha detaylı açıklar mısın", "biraz daha aç").
+  elaborate,
+
+  /// User asked for different/additional unseen passages ("başka pasaj var mı", "farklı eserden").
+  moreSources,
+
+  /// User asked to simplify the current passage in plain everyday Turkish ("anlamadım", "daha sade anlat").
+  simplify,
+}
+
 /// Stateless Re-Grounding input contract:
 /// By design, previous AI outputs are NOT accepted as evidence or context,
 /// structurally eliminating multi-turn hallucination drift.
@@ -8,12 +23,32 @@ final class NarrativeQuery {
   const NarrativeQuery({
     required this.userText,
     this.anchorThemeCodes = const <String>[],
+    this.anchorUserText,
+    this.alreadyShownPassageIds = const <PassageId>[],
+    this.alreadyShownCardIds = const <String>[],
+    this.continuationPivotPassageId,
+    this.explicitIntent,
   });
 
   final String userText;
 
   /// Optional theme codes from the user's initial situation turn (never AI text).
   final List<String> anchorThemeCodes;
+
+  /// Optional raw original user prompt for topic continuity (never AI text).
+  final String? anchorUserText;
+
+  /// Canonical DB passage IDs already displayed earlier in this chat (never AI text).
+  final List<PassageId> alreadyShownPassageIds;
+
+  /// Editorial bridge card IDs already displayed earlier in this chat so they are not repeated.
+  final List<String> alreadyShownCardIds;
+
+  /// Canonical passage ID from which sequential chapter continuation advances on "elaborate".
+  final PassageId? continuationPivotPassageId;
+
+  /// Optional explicit intent selected by a 1-tap quick follow-up chip.
+  final FollowUpIntent? explicitIntent;
 }
 
 enum SafetyCategory {
@@ -97,6 +132,7 @@ final class VerifiedBridgeAnswer extends GroundedAnswer {
     required this.editorCards,
     this.boundaryNotice,
     this.droppedClaimCount = 0,
+    this.responseIntent = FollowUpIntent.standard,
   });
 
   final List<String> detectedThemeCodes;
@@ -105,6 +141,7 @@ final class VerifiedBridgeAnswer extends GroundedAnswer {
   final List<VerifiedBridgeCard> editorCards;
   final String? boundaryNotice;
   final int droppedClaimCount;
+  final FollowUpIntent responseIntent;
 }
 
 /// 3-4 GB RAM default or automatic degradation when AI output fails closed-world verification.
@@ -115,6 +152,7 @@ final class EditorCardOnlyAnswer extends GroundedAnswer {
     required this.editorCards,
     required this.degradationReason,
     this.boundaryNotice,
+    this.responseIntent = FollowUpIntent.standard,
   });
 
   final List<String> detectedThemeCodes;
@@ -122,6 +160,7 @@ final class EditorCardOnlyAnswer extends GroundedAnswer {
   final List<VerifiedBridgeCard> editorCards;
   final String degradationReason;
   final String? boundaryNotice;
+  final FollowUpIntent responseIntent;
 }
 
 /// Honest refusal when retrieved passages fall below confidence threshold.

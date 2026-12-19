@@ -19,6 +19,8 @@ final class GroundedResponseRequest {
     required this.verifiedCitations,
     required this.approvedEditorCards,
     this.boundaryNotice,
+    this.responseIntent = FollowUpIntent.standard,
+    this.anchorUserText,
   });
 
   final String userText;
@@ -26,6 +28,8 @@ final class GroundedResponseRequest {
   final List<VerifiedCitation> verifiedCitations;
   final List<VerifiedBridgeCard> approvedEditorCards;
   final String? boundaryNotice;
+  final FollowUpIntent responseIntent;
+  final String? anchorUserText;
 }
 
 /// LSP Port: Both EditorCardOnlyResponder (3-4 GB) and LocalLlmGroundedResponder (6 GB+)

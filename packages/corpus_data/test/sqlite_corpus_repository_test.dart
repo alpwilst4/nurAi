@@ -147,6 +147,35 @@ void main() {
     final terms = (termsRes as Success<List<LexiconEntry>, DomainFailure>).value;
     expect(terms.map((t) => t.headword.toLowerCase()), contains("ye's"));
   });
+
+  test('excludePassageIds pages to unseen passages without repeating already-shown ones', () async {
+    final firstRes = await repo.searchPassages(
+      query: 'umutsuzluk sabır tevekkül',
+      themeCodes: const <String>[
+        'umutsuzluk_basarisizlik',
+        'gecim_rizik_kaygisi',
+      ],
+      limit: 1,
+      langCode: 'tr',
+    );
+    final firstHits = (firstRes as Success<List<VerifiedCitation>, DomainFailure>).value;
+    expect(firstHits.length, equals(1));
+    final firstId = firstHits.first.passage.id;
+
+    final secondRes = await repo.searchPassages(
+      query: 'umutsuzluk sabır tevekkül',
+      themeCodes: const <String>[
+        'umutsuzluk_basarisizlik',
+        'gecim_rizik_kaygisi',
+      ],
+      limit: 5,
+      langCode: 'tr',
+      excludePassageIds: <PassageId>{firstId},
+    );
+    final secondHits = (secondRes as Success<List<VerifiedCitation>, DomainFailure>).value;
+    expect(secondHits, isNotEmpty);
+    expect(secondHits.any((c) => c.passage.id == firstId), isFalse);
+  });
 }
 
 String _resolveSyntheticPackPath() {

@@ -1,4 +1,5 @@
 import 'package:core_domain/core_domain.dart';
+import 'package:guidance_domain/guidance_domain.dart';
 
 sealed class GuidanceEvent {
   const GuidanceEvent();
@@ -18,10 +19,12 @@ final class FollowUpSubmitted extends GuidanceEvent {
   const FollowUpSubmitted({
     required this.followUpText,
     required this.deviceStatus,
+    this.explicitIntent,
   });
 
   final String followUpText;
   final DeviceRuntimeStatus deviceStatus;
+  final FollowUpIntent? explicitIntent;
 }
 
 final class GuidanceSessionCleared extends GuidanceEvent {

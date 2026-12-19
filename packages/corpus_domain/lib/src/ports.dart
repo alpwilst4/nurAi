@@ -38,6 +38,7 @@ abstract interface class HybridSearchPort {
     required List<String> themeCodes,
     int limit = 5,
     String? langCode,
+    Set<PassageId> excludePassageIds = const <PassageId>{},
   });
 }
 
