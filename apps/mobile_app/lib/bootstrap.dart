@@ -6,6 +6,7 @@ import 'package:audio_domain/audio_domain.dart';
 import 'package:core_domain/core_domain.dart';
 import 'package:corpus_data/corpus_data.dart';
 import 'package:corpus_domain/corpus_domain.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:get_it/get_it.dart';
 import 'package:guidance_data/guidance_data.dart';
@@ -52,6 +53,14 @@ final class MobileBootstrap {
 
   static const String starterPackAssetPath =
       'assets/packs/starter_corpus_pack.db';
+
+  /// Optional gitignored full Risale-i Nur corpus pack bundled into standalone APKs.
+  static const String bundledFullPackAssetPath =
+      'assets/packs/bundled_corpus_pack.db.gz';
+
+  static const int _fullPackUpgradeThresholdBytes = 1024 * 1024;
+  static const MethodChannel _deviceRuntimeChannel =
+      MethodChannel('com.nurai/device_runtime');
 
   /// Fast isolated DI container for widget/unit tests and headless previews.
   static GetIt createLocator({
@@ -343,17 +352,8 @@ final class MobileBootstrap {
         : File(
             '${packsDir.path}${Platform.pathSeparator}corpus_pack.db',
           );
-    if (!corpusFile.existsSync()) {
-      final assetBytes = await rootBundle.load(starterPackAssetPath);
-      final tempFile = File('${corpusFile.path}.seed');
-      await tempFile.writeAsBytes(
-        assetBytes.buffer.asUint8List(
-          assetBytes.offsetInBytes,
-          assetBytes.lengthInBytes,
-        ),
-        flush: true,
-      );
-      await tempFile.rename(corpusFile.path);
+    if (overrideFile == null || !overrideFile.existsSync()) {
+      await seedCorpusFromAssetsIfNeeded(corpusFile: corpusFile);
     }
 
     final vaultFile = File(
@@ -375,5 +375,114 @@ final class MobileBootstrap {
       ),
       endpointsConfig: endpointsConfig,
     );
+  }
+
+  /// Streams a gzipped corpus pack asset (via native 64 KB buffer on Android when available,
+  /// or Dart `gzip.decoder` fallback) into [corpusFile] atomically, upgrading missing or
+  /// tiny `< 1 MB` starter packs while never overwriting an installed full corpus DB.
+  @visibleForTesting
+  static Future<void> seedCorpusFromAssetsIfNeeded({
+    required File corpusFile,
+    Future<bool> Function(String assetKey, String destPath)?
+        nativeExtractGzip,
+    Future<ByteData?> Function(String assetKey)? loadAsset,
+  }) async {
+    final alreadyExists = corpusFile.existsSync();
+    final existingBytes = alreadyExists ? corpusFile.lengthSync() : 0;
+    if (alreadyExists && existingBytes >= _fullPackUpgradeThresholdBytes) {
+      return;
+    }
+
+    await corpusFile.parent.create(recursive: true);
+
+    var extractedFull = false;
+    final nativeExtractor = nativeExtractGzip ??
+        (String assetKey, String destPath) async {
+          try {
+            final ok = await _deviceRuntimeChannel.invokeMethod<bool>(
+              'extractBundledAsset',
+              <String, Object?>{
+                'assetKey': assetKey,
+                'destPath': destPath,
+                'gunzip': true,
+              },
+            );
+            return ok == true;
+          } on MissingPluginException {
+            return false;
+          } on PlatformException {
+            return false;
+          }
+        };
+
+    extractedFull = await nativeExtractor(
+          bundledFullPackAssetPath,
+          corpusFile.path,
+        ) &&
+        corpusFile.existsSync() &&
+        corpusFile.lengthSync() > existingBytes;
+
+    final assetLoader = loadAsset ??
+        (String assetKey) async {
+          try {
+            return await rootBundle.load(assetKey);
+          } catch (_) {
+            return null;
+          }
+        };
+
+    if (!extractedFull) {
+      final gzData = await assetLoader(bundledFullPackAssetPath);
+      if (gzData != null && gzData.lengthInBytes > 0) {
+        final rawBytes = gzData.buffer.asUint8List(
+          gzData.offsetInBytes,
+          gzData.lengthInBytes,
+        );
+        await extractGzipBytesToFile(rawBytes, corpusFile);
+        extractedFull =
+            corpusFile.existsSync() && corpusFile.lengthSync() > 0;
+      }
+    }
+
+    if (!corpusFile.existsSync()) {
+      final starterBytes = await assetLoader(starterPackAssetPath);
+      if (starterBytes != null && starterBytes.lengthInBytes > 0) {
+        final tempFile = File('${corpusFile.path}.seed');
+        await tempFile.writeAsBytes(
+          starterBytes.buffer.asUint8List(
+            starterBytes.offsetInBytes,
+            starterBytes.lengthInBytes,
+          ),
+          flush: true,
+        );
+        await tempFile.rename(corpusFile.path);
+      }
+    }
+  }
+
+  /// Atomically decompresses gzip bytes into [targetFile] using a temp `.seed` file.
+  @visibleForTesting
+  static Future<void> extractGzipBytesToFile(
+    List<int> gzippedBytes,
+    File targetFile,
+  ) async {
+    await targetFile.parent.create(recursive: true);
+    final tempFile = File('${targetFile.path}.seed');
+    final sink = tempFile.openWrite();
+    try {
+      await Stream<List<int>>.value(gzippedBytes)
+          .transform(gzip.decoder)
+          .pipe(sink);
+      if (targetFile.existsSync()) {
+        await targetFile.delete();
+      }
+      await tempFile.rename(targetFile.path);
+    } catch (_) {
+      await sink.close();
+      if (tempFile.existsSync()) {
+        await tempFile.delete();
+      }
+      rethrow;
+    }
   }
 }

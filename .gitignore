@@ -43,6 +43,7 @@ ml/cache/
 *.db
 *.db-wal
 *.db-shm
+*.db.gz
 !apps/mobile_app/assets/packs/starter_corpus_pack.db
 
 # Audio, media, book archives & temporary files
