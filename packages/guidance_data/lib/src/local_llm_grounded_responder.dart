@@ -21,7 +21,7 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
     required LocalInferenceEnginePort engine,
     ClosedWorldEntailmentGate? entailmentGate,
     this.maxOutputTokens = 384,
-    this.conversationalMaxOutputTokens = 760,
+    this.conversationalMaxOutputTokens = 580,
   })  : _engine = engine,
         _entailmentGate = entailmentGate ?? const ClosedWorldEntailmentGate();
 
@@ -31,6 +31,7 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
   final int conversationalMaxOutputTokens;
 
   static const int maxPassageContextChars = 1100;
+  static const int conversationalMaxPassageContextChars = 900;
 
   static const String closedWorldSystemPrompt =
       'Sen yalnizca verilen Risale-i Nur pasajlarina dayanan kapali-dunya bir aciklama motorusun. '
@@ -83,10 +84,13 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
     GroundedResponseRequest request,
   ) async {
     final topCitations =
-        request.verifiedCitations.take(4).toList(growable: false);
+        request.verifiedCitations.take(3).toList(growable: false);
     final evidenceBuffer = StringBuffer();
     for (final c in topCitations) {
-      final excerpt = _truncatePassageExcerpt(c.passage.originalText);
+      final excerpt = _truncatePassageExcerpt(
+        c.passage.originalText,
+        maxChars: conversationalMaxPassageContextChars,
+      );
       evidenceBuffer.writeln(
         '[${c.passage.id.value}] (${c.passage.workTitle} · ${c.passage.chapterPath}):\n$excerpt\n',
       );
@@ -416,12 +420,15 @@ ws ::= [ \\t\\n]*
 ''';
   }
 
-  static String _truncatePassageExcerpt(String text) {
+  static String _truncatePassageExcerpt(
+    String text, {
+    int maxChars = maxPassageContextChars,
+  }) {
     final cleaned = text.trim().replaceAll(RegExp(r'\s+'), ' ');
-    if (cleaned.length <= maxPassageContextChars) {
+    if (cleaned.length <= maxChars) {
       return cleaned;
     }
-    var cutoff = cleaned.substring(0, maxPassageContextChars - 3).trimRight();
+    var cutoff = cleaned.substring(0, maxChars - 3).trimRight();
     final lastSpace = cutoff.lastIndexOf(' ');
     if (lastSpace > 0) {
       cutoff = cutoff.substring(0, lastSpace);

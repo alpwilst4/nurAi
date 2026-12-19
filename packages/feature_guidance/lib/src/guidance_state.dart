@@ -33,7 +33,14 @@ final class GuidanceProcessing extends GuidanceState {
     super.shownPassageIds = const <PassageId>[],
     super.shownCardIds = const <String>[],
     super.continuationPivotPassageId,
+    this.stage = GuidanceProgressStage.searching,
+    this.matchedWorkTitles = const <String>[],
+    this.matchedPassageCount = 0,
   });
+
+  final GuidanceProgressStage stage;
+  final List<String> matchedWorkTitles;
+  final int matchedPassageCount;
 }
 
 final class GuidanceAnswered extends GuidanceState {

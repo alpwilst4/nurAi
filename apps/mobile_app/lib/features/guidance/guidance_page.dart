@@ -15,6 +15,7 @@ import '../../services/passage_plain_turkish_explainer.dart';
 import '../../theme/app_theme.dart';
 import '../common/plain_turkish_explanation_box.dart';
 import '../feedback/zero_pii_feedback_dialog.dart';
+import 'companion_thinking_bubble.dart';
 
 final class _GuidanceTurn {
   const _GuidanceTurn({
@@ -117,6 +118,9 @@ class _GuidancePageState extends State<GuidancePage> {
   late DeviceRuntimeStatus _deviceStatus;
   bool _isListeningVoice = false;
   String? _voiceStatusMessage;
+  final Stopwatch _turnStopwatch = Stopwatch();
+  int _estimatedLocalSeconds = 18;
+  int _estimatedCloudSeconds = 6;
 
   @override
   void initState() {
@@ -268,6 +272,9 @@ class _GuidancePageState extends State<GuidancePage> {
       _expandedSourceTurns.clear();
       _inputController.clear();
     });
+    _turnStopwatch
+      ..reset()
+      ..start();
 
     context.read<GuidanceBloc>().add(
           NarrativeSubmitted(
@@ -287,6 +294,9 @@ class _GuidancePageState extends State<GuidancePage> {
       _turns.add(_GuidanceTurn(question: text, isPending: true));
       _inputController.clear();
     });
+    _turnStopwatch
+      ..reset()
+      ..start();
 
     final bloc = context.read<GuidanceBloc>();
     if (useFollowUp) {
@@ -332,6 +342,7 @@ class _GuidancePageState extends State<GuidancePage> {
   void _handleBlocState(BuildContext context, GuidanceState state) {
     switch (state) {
       case GuidanceIdle():
+        _turnStopwatch.stop();
         if (_turns.isNotEmpty) {
           setState(() {
             _turns.clear();
@@ -341,6 +352,25 @@ class _GuidancePageState extends State<GuidancePage> {
       case GuidanceProcessing():
         break;
       case GuidanceAnswered(:final answer):
+        if (_turnStopwatch.isRunning) {
+          _turnStopwatch.stop();
+          final elapsedSec = (_turnStopwatch.elapsedMilliseconds / 1000).round();
+          if (answer is VerifiedBridgeAnswer && elapsedSec >= 2) {
+            final isCloud =
+                widget.aiProviderController?.value.isCloudActiveAndReady == true;
+            if (isCloud) {
+              _estimatedCloudSeconds =
+                  ((_estimatedCloudSeconds * 0.55) + (elapsedSec * 0.45))
+                      .round()
+                      .clamp(3, 30);
+            } else {
+              _estimatedLocalSeconds =
+                  ((_estimatedLocalSeconds * 0.55) + (elapsedSec * 0.45))
+                      .round()
+                      .clamp(6, 60);
+            }
+          }
+        }
         late int resolvedTurnIndex;
         setState(() {
           if (_turns.isNotEmpty && _turns.last.isPending) {
@@ -375,6 +405,7 @@ class _GuidancePageState extends State<GuidancePage> {
           }
         }
       case GuidanceError(:final message):
+        _turnStopwatch.stop();
         setState(() {
           if (_turns.isNotEmpty && _turns.last.isPending) {
             _turns[_turns.length - 1] = _turns.last.copyWith(
@@ -522,7 +553,8 @@ class _GuidancePageState extends State<GuidancePage> {
                     : _buildConversationList(
                         context,
                         theme,
-                        isProcessing: isProcessing,
+                        processingState:
+                            state is GuidanceProcessing ? state : null,
                       ),
               ),
               _buildBottomComposer(context, theme, isProcessing: isProcessing),
@@ -688,8 +720,13 @@ class _GuidancePageState extends State<GuidancePage> {
   Widget _buildConversationList(
     BuildContext context,
     ThemeData theme, {
-    required bool isProcessing,
+    required GuidanceProcessing? processingState,
   }) {
+    final isProcessing = processingState != null;
+    final isCloudProvider =
+        widget.aiProviderController?.value.isCloudActiveAndReady == true;
+    final estimatedSeconds =
+        isCloudProvider ? _estimatedCloudSeconds : _estimatedLocalSeconds;
     return ListView.separated(
       controller: _scrollController,
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
@@ -733,41 +770,14 @@ class _GuidancePageState extends State<GuidancePage> {
               const SizedBox(height: 12),
             ],
             if (turn.isPending)
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Card(
-                  shape: const RoundedRectangleBorder(
-                    borderRadius: BorderRadius.only(
-                      topLeft: Radius.circular(4),
-                      topRight: Radius.circular(18),
-                      bottomLeft: Radius.circular(18),
-                      bottomRight: Radius.circular(18),
-                    ),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 14,
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        ),
-                        const SizedBox(width: 12),
-                        Flexible(
-                          child: Text(
-                            'Senin için külliyattan bakıp yanıt hazırlıyorum...',
-                            style: theme.textTheme.bodyMedium,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
+              CompanionThinkingBubble(
+                stage: processingState?.stage ?? GuidanceProgressStage.searching,
+                matchedWorkTitles:
+                    processingState?.matchedWorkTitles ?? const <String>[],
+                matchedPassageCount: processingState?.matchedPassageCount ?? 0,
+                isCloudProvider: isCloudProvider,
+                estimatedSeconds: estimatedSeconds,
+                isFollowUp: index > 0,
               )
             else if (turn.error != null)
               Card(
