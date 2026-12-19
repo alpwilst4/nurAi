@@ -6,6 +6,7 @@ import 'package:nurai_mobile/bootstrap.dart';
 import 'package:nurai_mobile/features/settings/settings_page.dart';
 import 'package:nurai_mobile/main.dart';
 import 'package:nurai_mobile/services/native_device_runtime_bridge.dart';
+import 'package:nurai_mobile/services/on_device_speech_service.dart';
 
 final class _StaticTelemetryPort implements DeviceTelemetryPort {
   const _StaticTelemetryPort();
@@ -333,4 +334,74 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'Voice active recording panel and long error banner stay overflow-free on compact 320x568 phone',
+    (WidgetTester tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      tester.view.physicalSize = const Size(320, 568);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        debugDefaultTargetPlatformOverride = null;
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final speech = _CompactVoiceFakeSpeech();
+      final locator = MobileBootstrap.createLocator(
+        speechInputOverride: speech,
+        telemetryOverride: const _StaticTelemetryPort(),
+      );
+      await tester.pumpWidget(RisaleNurAiApp(locator: locator));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Sor'));
+      await tester.pumpAndSettle();
+
+      // Active voice panel with level bars + elapsed timer + Cancel + Done
+      await tester.tap(find.byKey(const Key('guidance_voice_input_button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('guidance_voice_active_panel')), findsOneWidget);
+      expect(find.byKey(const Key('guidance_voice_done_button')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      // Long Turkish offline error message renders fully unwrapped with zero overflow
+      const longErr =
+          'Cihaz içi çevrimdışı Türkçe ses paketi bulunamadı; gizlilik gereği buluta ses gönderilmedi.';
+      speech.onPhase?.call(VoiceInputPhase.error, longErr);
+      await tester.pumpAndSettle();
+      expect(find.text(longErr), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+}
+
+final class _CompactVoiceFakeSpeech implements OnDeviceSpeechInputPort {
+  bool _active = false;
+  void Function(VoiceInputPhase phase, String message)? onPhase;
+
+  @override
+  bool get isListening => _active;
+
+  @override
+  Future<bool> initialize() async => true;
+
+  @override
+  Future<String?> startTurkishOnDeviceListening({
+    required void Function(String recognizedText) onTranscript,
+    required void Function(String statusMessage) onStatus,
+    void Function(VoiceInputPhase phase, String message)? onPhaseChanged,
+    void Function(double normalizedLevel)? onSoundLevel,
+  }) async {
+    _active = true;
+    onPhase = onPhaseChanged;
+    const msg = 'Dinleniyor (yalnızca cihaz içi · buluta ses gitmez)...';
+    onPhaseChanged?.call(VoiceInputPhase.listening, msg);
+    onStatus(msg);
+    onSoundLevel?.call(0.6);
+    return null;
+  }
+
+  @override
+  Future<void> stopListening() async => _active = false;
 }
