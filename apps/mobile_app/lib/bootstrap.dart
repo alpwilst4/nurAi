@@ -62,6 +62,7 @@ final class MobileBootstrap {
     LexiconLookupPort? lexiconOverride,
     PassageAlignmentPort? alignmentOverride,
     PersonalVaultPort? personalVaultOverride,
+    ChatHistoryPort? chatHistoryOverride,
     VaultCryptoPort? vaultCryptoOverride,
     AudioCatalogPort? audioCatalogOverride,
     PlatformAudioDriverPort? audioDriverOverride,
@@ -104,6 +105,7 @@ final class MobileBootstrap {
       lexiconOverride: lexiconOverride,
       alignmentOverride: alignmentOverride,
       personalVaultOverride: personalVaultOverride,
+      chatHistoryOverride: chatHistoryOverride,
       vaultCryptoOverride: vaultCryptoOverride,
       audioCatalogOverride: audioCatalogOverride,
       audioDriverOverride: audioDriverOverride,
@@ -299,6 +301,7 @@ final class MobileBootstrap {
             cdnBaseUri: endpoints.cdnBaseUri,
           ),
       personalVaultOverride: vaultRepo,
+      chatHistoryOverride: vaultRepo,
       telemetryOverride: telemetry,
       speechInputOverride: speechInputOverride,
       feedbackClientOverride: HttpZeroPiiFeedbackClient(

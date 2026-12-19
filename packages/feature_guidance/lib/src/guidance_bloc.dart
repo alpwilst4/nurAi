@@ -15,6 +15,7 @@ final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
     on<NarrativeSubmitted>(_onNarrativeSubmitted);
     on<FollowUpSubmitted>(_onFollowUpSubmitted);
     on<GuidanceSessionCleared>(_onCleared);
+    on<GuidanceSessionRestored>(_onRestored);
   }
 
   final AnswerNarrativeUseCase _answerNarrative;
@@ -221,6 +222,22 @@ final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
     Emitter<GuidanceState> emit,
   ) {
     emit(const GuidanceIdle());
+  }
+
+  void _onRestored(
+    GuidanceSessionRestored event,
+    Emitter<GuidanceState> emit,
+  ) {
+    emit(
+      GuidanceRestored(
+        anchorThemeCodes: event.anchorThemeCodes,
+        turnCount: event.turnCount,
+        anchorUserText: event.anchorUserText,
+        shownPassageIds: event.shownPassageIds,
+        shownCardIds: event.shownCardIds,
+        continuationPivotPassageId: event.continuationPivotPassageId,
+      ),
+    );
   }
 }
 

@@ -25,6 +25,19 @@ final class GuidanceIdle extends GuidanceState {
   const GuidanceIdle() : super();
 }
 
+/// Emitted after reopening a saved chat session so UI preserves restored turns
+/// (unlike [GuidanceIdle], which resets visible chat history).
+final class GuidanceRestored extends GuidanceState {
+  const GuidanceRestored({
+    required super.anchorThemeCodes,
+    required super.turnCount,
+    super.anchorUserText,
+    super.shownPassageIds = const <PassageId>[],
+    super.shownCardIds = const <String>[],
+    super.continuationPivotPassageId,
+  });
+}
+
 final class GuidanceProcessing extends GuidanceState {
   const GuidanceProcessing({
     required super.anchorThemeCodes,
