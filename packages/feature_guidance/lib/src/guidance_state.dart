@@ -46,7 +46,12 @@ final class GuidanceProcessing extends GuidanceState {
     super.shownPassageIds = const <PassageId>[],
     super.shownCardIds = const <String>[],
     super.continuationPivotPassageId,
+    this.streamingReply = '',
   });
+
+  /// Transient live reply preview emitted during SSE streaming.
+  /// Discarded upon [GuidanceAnswered] and never forwarded as AI context.
+  final String streamingReply;
 }
 
 final class GuidanceAnswered extends GuidanceState {

@@ -10,7 +10,7 @@ import 'cloud_inference_adapters.dart';
 /// between on-device local inference, official ChatGPT OAuth PKCE, and BYOK APIs
 /// whenever the user changes their selection in Settings.
 final class SwitchableInferenceEngine
-    implements ConversationalInferenceEnginePort {
+    implements StreamingConversationalInferenceEnginePort {
   SwitchableInferenceEngine({
     required LocalInferenceEnginePort localEngine,
     required AiProviderController providerController,
@@ -238,8 +238,9 @@ final class SwitchableInferenceEngine
   Future<Result<String, DomainFailure>> _runChatGptWithFallback(
     Future<Result<String, DomainFailure>> Function(
       LocalInferenceEnginePort engine,
-    ) invoke,
-  ) async {
+    ) invoke, {
+    bool Function()? canRetryFallback,
+  }) async {
     final token = (await _resolveFreshChatGptToken())?.trim() ?? '';
     if (token.isEmpty) {
       return invoke(_cloudProxyEngine ?? _localEngine);
@@ -254,6 +255,7 @@ final class SwitchableInferenceEngine
         _cloudProxyEngine != null) {
       final proxyRes = await invoke(_cloudProxyEngine);
       if (proxyRes.isSuccess) return proxyRes;
+      if (canRetryFallback != null && !canRetryFallback()) return proxyRes;
     }
 
     // 2. Active direct cooldown after plan/quota rejection: skip failing call cleanly.
@@ -263,11 +265,13 @@ final class SwitchableInferenceEngine
         _cloudProxyEngine != null) {
       final proxyRes = await invoke(_cloudProxyEngine);
       if (proxyRes.isSuccess) return proxyRes;
+      if (canRetryFallback != null && !canRetryFallback()) return proxyRes;
     }
 
     // 3. Call ChatGPT OAuth (with internal step-down); auto-fallback on plan/quota failure.
     final chatRes = await invoke(_buildChatGptAdapter());
     if (chatRes.isSuccess) return chatRes;
+    if (canRetryFallback != null && !canRetryFallback()) return chatRes;
 
     if (chatRes case FailureResult<String, DomainFailure>(:final failure)) {
       if (_isChatGptPlanOrQuotaFailure(failure.message)) {
@@ -356,6 +360,72 @@ final class SwitchableInferenceEngine
           'safe-string ::= "\\"" [^"\\\\\\n\\r]{20,650} "\\""\n'
           'ws ::= [ \\t\\n]*\n',
       maxOutputTokens: maxOutputTokens,
+    );
+  }
+
+  Future<Result<String, DomainFailure>> _invokeConversationalStream(
+    LocalInferenceEnginePort engine, {
+    required String systemInstruction,
+    required String promptPayload,
+    required int maxOutputTokens,
+    required double temperature,
+    required void Function(String rawDelta) onRawDelta,
+  }) {
+    if (engine is StreamingConversationalInferenceEnginePort) {
+      return engine.generateConversationalJsonStream(
+        systemInstruction: systemInstruction,
+        promptPayload: promptPayload,
+        maxOutputTokens: maxOutputTokens,
+        temperature: temperature,
+        onRawDelta: onRawDelta,
+      );
+    }
+    return _invokeConversational(
+      engine,
+      systemInstruction: systemInstruction,
+      promptPayload: promptPayload,
+      maxOutputTokens: maxOutputTokens,
+      temperature: temperature,
+    );
+  }
+
+  @override
+  Future<Result<String, DomainFailure>> generateConversationalJsonStream({
+    required String systemInstruction,
+    required String promptPayload,
+    required int maxOutputTokens,
+    double temperature = 0.45,
+    required void Function(String rawDelta) onRawDelta,
+  }) {
+    var emittedAnyDelta = false;
+    void trackedOnRawDelta(String delta) {
+      if (delta.isNotEmpty) {
+        emittedAnyDelta = true;
+      }
+      onRawDelta(delta);
+    }
+
+    final cfg = _providerController.value;
+    if (cfg.mode == AiProviderMode.chatGptOAuth && cfg.isChatGptConnected) {
+      return _runChatGptWithFallback(
+        (engine) => _invokeConversationalStream(
+          engine,
+          systemInstruction: systemInstruction,
+          promptPayload: promptPayload,
+          maxOutputTokens: maxOutputTokens,
+          temperature: temperature,
+          onRawDelta: trackedOnRawDelta,
+        ),
+        canRetryFallback: () => !emittedAnyDelta,
+      );
+    }
+    return _invokeConversationalStream(
+      _resolveActiveEngine(),
+      systemInstruction: systemInstruction,
+      promptPayload: promptPayload,
+      maxOutputTokens: maxOutputTokens,
+      temperature: temperature,
+      onRawDelta: trackedOnRawDelta,
     );
   }
 

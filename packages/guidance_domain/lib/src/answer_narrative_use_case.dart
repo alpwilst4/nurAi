@@ -45,6 +45,7 @@ final class AnswerNarrativeUseCase {
   Future<Result<GroundedAnswer, DomainFailure>> execute({
     required NarrativeQuery query,
     required DeviceRuntimeStatus deviceStatus,
+    void Function(String partialReply)? onPartialReply,
   }) async {
     // Stage 1: Deterministic Safety Firewall BEFORE any search or LLM execution.
     final triage = _safetyTriage.evaluate(query.userText);
@@ -156,6 +157,7 @@ final class AnswerNarrativeUseCase {
       boundaryNotice: boundaryNotice,
       responseIntent: intent,
       anchorUserText: effectiveAnchorUserText,
+      onPartialReply: onPartialReply,
     );
 
     // Stage 5: LSP Device Routing with automatic safe fallback to EditorCardOnlyResponder.

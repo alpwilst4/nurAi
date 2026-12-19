@@ -761,6 +761,16 @@ class _GuidancePageState extends State<GuidancePage> {
     });
   }
 
+  void _scrollToBottomIfNearEnd() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) return;
+      final position = _scrollController.position;
+      if (position.maxScrollExtent - position.pixels <= 160) {
+        _scrollController.jumpTo(position.maxScrollExtent);
+      }
+    });
+  }
+
   void _handleBlocState(BuildContext context, GuidanceState state) {
     switch (state) {
       case GuidanceIdle():
@@ -777,8 +787,10 @@ class _GuidancePageState extends State<GuidancePage> {
         }
       case GuidanceRestored():
         break;
-      case GuidanceProcessing():
-        break;
+      case GuidanceProcessing(:final streamingReply):
+        if (streamingReply.isNotEmpty) {
+          _scrollToBottomIfNearEnd();
+        }
       case GuidanceAnswered(:final answer):
         late int resolvedTurnIndex;
         late String resolvedQuestion;
@@ -966,6 +978,8 @@ class _GuidancePageState extends State<GuidancePage> {
       listener: _handleBlocState,
       builder: (context, state) {
         final isProcessing = state is GuidanceProcessing;
+        final streamingReply =
+            state is GuidanceProcessing ? state.streamingReply : '';
         return CalmContentFrame(
           child: Column(
             children: <Widget>[
@@ -974,12 +988,13 @@ class _GuidancePageState extends State<GuidancePage> {
                 child: GestureDetector(
                   behavior: HitTestBehavior.translucent,
                   onTap: _dismissKeyboard,
-                  child: _turns.isEmpty && !isProcessing
+                  child: _turns.isEmpty
                       ? _buildEmptyState(context, theme)
                       : _buildConversationList(
                           context,
                           theme,
                           isProcessing: isProcessing,
+                          streamingReply: streamingReply,
                         ),
                 ),
               ),
@@ -1432,6 +1447,7 @@ class _GuidancePageState extends State<GuidancePage> {
     BuildContext context,
     ThemeData theme, {
     required bool isProcessing,
+    required String streamingReply,
   }) {
     final layout = AppResponsive.of(context);
     return ListView.separated(
@@ -1511,42 +1527,49 @@ class _GuidancePageState extends State<GuidancePage> {
               const SizedBox(height: 12),
             ],
             if (turn.isPending)
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Card(
-                  shape: const RoundedRectangleBorder(
-                    borderRadius: BorderRadius.only(
-                      topLeft: Radius.circular(4),
-                      topRight: Radius.circular(18),
-                      bottomLeft: Radius.circular(18),
-                      bottomRight: Radius.circular(18),
+              if (isLatestTurn && streamingReply.trim().isNotEmpty)
+                _buildStreamingAssistantBubble(
+                  context,
+                  theme,
+                  streamingReply,
+                )
+              else
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Card(
+                    shape: const RoundedRectangleBorder(
+                      borderRadius: BorderRadius.only(
+                        topLeft: Radius.circular(4),
+                        topRight: Radius.circular(18),
+                        bottomLeft: Radius.circular(18),
+                        bottomRight: Radius.circular(18),
+                      ),
                     ),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 14,
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        ),
-                        const SizedBox(width: 12),
-                        Flexible(
-                          child: Text(
-                            'Senin için külliyattan bakıp yanıt hazırlıyorum...',
-                            style: theme.textTheme.bodyMedium,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 14,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
                           ),
-                        ),
-                      ],
+                          const SizedBox(width: 12),
+                          Flexible(
+                            child: Text(
+                              'Senin için külliyattan bakıp yanıt hazırlıyorum...',
+                              style: theme.textTheme.bodyMedium,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                ),
-              )
+                )
             else if (turn.error != null)
               Card(
                 child: Padding(
@@ -1579,6 +1602,105 @@ class _GuidancePageState extends State<GuidancePage> {
           ),
         );
       },
+    );
+  }
+
+  Widget _buildStreamingAssistantBubble(
+    BuildContext context,
+    ThemeData theme,
+    String liveReply,
+  ) {
+    final cleaned = _stripCitationTags(liveReply);
+    final paragraphs = cleaned
+        .split(RegExp(r'\n\s*\n'))
+        .map((p) => p.trim())
+        .where((p) => p.isNotEmpty)
+        .toList(growable: false);
+    final bodyStyle = theme.textTheme.bodyLarge?.copyWith(height: 1.66);
+
+    return Card(
+      key: const Key('streaming_companion_bubble'),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.only(
+          topLeft: Radius.circular(4),
+          topRight: Radius.circular(18),
+          bottomLeft: Radius.circular(18),
+          bottomRight: Radius.circular(18),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                CircleAvatar(
+                  radius: 13,
+                  backgroundColor: theme.colorScheme.primaryContainer,
+                  child: Icon(
+                    Icons.auto_awesome_rounded,
+                    size: 15,
+                    color: theme.colorScheme.primary,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  'NurAI',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: theme.colorScheme.primary,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.primaryContainer
+                        .withValues(alpha: 0.5),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    'Yazıyor…',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.primary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            if (paragraphs.isEmpty)
+              const _StreamingCursor()
+            else
+              for (var i = 0; i < paragraphs.length; i++) ...<Widget>[
+                if (i == paragraphs.length - 1)
+                  Text.rich(
+                    TextSpan(
+                      style: bodyStyle,
+                      children: <InlineSpan>[
+                        TextSpan(text: paragraphs[i]),
+                        const WidgetSpan(
+                          alignment: PlaceholderAlignment.middle,
+                          child: Padding(
+                            padding: EdgeInsets.only(left: 3),
+                            child: _StreamingCursor(),
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                else
+                  Text(paragraphs[i], style: bodyStyle),
+                if (i < paragraphs.length - 1) const SizedBox(height: 10),
+              ],
+          ],
+        ),
+      ),
     );
   }
 
@@ -2477,6 +2599,44 @@ class _GuidancePageState extends State<GuidancePage> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _StreamingCursor extends StatefulWidget {
+  const _StreamingCursor();
+
+  @override
+  State<_StreamingCursor> createState() => _StreamingCursorState();
+}
+
+class _StreamingCursorState extends State<_StreamingCursor>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 520),
+  )..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final color = Theme.of(context).colorScheme.primary;
+    return FadeTransition(
+      opacity: Tween<double>(begin: 0.2, end: 1.0).animate(_controller),
+      child: Container(
+        key: const Key('streaming_cursor'),
+        width: 7,
+        height: 16,
+        decoration: BoxDecoration(
+          color: color,
+          borderRadius: BorderRadius.circular(2),
+        ),
       ),
     );
   }

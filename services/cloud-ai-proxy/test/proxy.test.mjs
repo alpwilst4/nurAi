@@ -26,6 +26,7 @@ test('GET /health reports healthy status, provider, and supported tiers', async 
       assert.equal(data.service, 'nurai-ai-proxy');
       assert.equal(data.provider, 'gemini-api');
       assert.deepEqual(data.tiers, ['instant', 'medium', 'high']);
+      assert.equal(data.streaming, true);
       assert.equal(data.paidVertexBlocked, true);
       assert.equal(data.guards.maxPerDay, 350);
     },
@@ -425,6 +426,216 @@ test('enforces global daily requests, CPU-seconds, egress bytes, and concurrency
         body: JSON.stringify({ promptPayload: 'hi' }),
       });
       assert.equal(after.status, 200);
+    },
+  );
+});
+
+function makeSseResponse(chunks) {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(encoder.encode(chunk));
+      }
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+  });
+}
+
+function parseSseFrames(rawText) {
+  const events = [];
+  for (const line of rawText.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('data:')) continue;
+    const payload = trimmed.slice(5).trim();
+    if (!payload) continue;
+    events.push(JSON.parse(payload));
+  }
+  return events;
+}
+
+test('POST /v1/stream streams SSE deltas, skips thought chunks, preserves whitespace, and runs fallback before headers', async () => {
+  const seenUrls = [];
+  let attempt = 0;
+
+  const fakeFetch = async (url) => {
+    seenUrls.push(url);
+    attempt++;
+    // Call 1: primary high model returns 503 -> fallback #1 returns thought-only 200 -> fallback #2 streams real JSON
+    if (attempt === 1) {
+      return new Response('overloaded', { status: 503 });
+    }
+    if (attempt === 2) {
+      return makeSseResponse([
+        `data: ${JSON.stringify({
+          candidates: [{ content: { parts: [{ thought: true, text: 'scratchpad only' }] } }],
+        })}\n\n`,
+      ]);
+    }
+    return makeSseResponse([
+      `data: ${JSON.stringify({
+        candidates: [{ content: { parts: [{ thought: true, text: 'hidden thinking' }] } }],
+      })}\n\n`,
+      `data: ${JSON.stringify({
+        candidates: [{ content: { parts: [{ text: '{"reply":"Merha' }] } }],
+      })}\n\n`,
+      // Split across UTF-8 chunk boundary + leading space
+      `data: ${JSON.stringify({
+        candidates: [{ content: { parts: [{ text: 'ba güzel ' }] } }],
+      })}\n\n`,
+      `data: ${JSON.stringify({
+        candidates: [{ content: { parts: [{ text: 'dostum","abstain":false}' }] } }],
+      })}\n\n`,
+    ]);
+  };
+
+  await withServer(
+    {
+      geminiApiKey: 'AIza-stream-test',
+      proxyAppToken: 'stream-token',
+      fetchImpl: fakeFetch,
+    },
+    async (baseUrl) => {
+      const resp = await fetch(`${baseUrl}/v1/stream`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-nurai-app-token': 'stream-token',
+          'x-nurai-device-id': 'dev-stream-1',
+        },
+        body: JSON.stringify({
+          tier: 'high',
+          systemInstruction: 'sys',
+          promptPayload: 'hello',
+          maxOutputTokens: 256,
+        }),
+      });
+      assert.equal(resp.status, 200);
+      assert.match(resp.headers.get('content-type') ?? '', /text\/event-stream/);
+      const raw = await resp.text();
+      const events = parseSseFrames(raw);
+      const deltas = events.filter((e) => typeof e.delta === 'string').map((e) => e.delta);
+      assert.deepEqual(deltas, [
+        '{"reply":"Merha',
+        'ba güzel ',
+        'dostum","abstain":false}',
+      ]);
+      assert.equal(deltas.join(''), '{"reply":"Merhaba güzel dostum","abstain":false}');
+      assert.deepEqual(events[events.length - 1], { done: true, tier: 'high' });
+
+      const health = await (await fetch(`${baseUrl}/health`)).json();
+      assert.equal(health.guards.activeConcurrent, 0);
+      assert.equal(health.guards.dailyRequests, 1);
+      assert.ok(health.guards.dailyEgressMb >= 0);
+    },
+  );
+
+  assert.equal(seenUrls.length, 3);
+  assert.match(seenUrls[0], /gemini-4-hydrogen:streamGenerateContent\?alt=sse$/);
+  assert.match(seenUrls[1], /gemini-4-helium:streamGenerateContent\?alt=sse$/);
+  assert.match(seenUrls[2], /gemini-3-flash-preview:streamGenerateContent\?alt=sse$/);
+});
+
+test('POST /v1/stream enforces auth, paid_vertex_blocked, and releases concurrency lease on client abort', async () => {
+  let upstreamAborted = false;
+  let notifyStarted;
+  const started = new Promise((r) => {
+    notifyStarted = r;
+  });
+
+  const fakeFetch = async (_url, init) => {
+    const stream = new ReadableStream({
+      start(controller) {
+        const encoder = new TextEncoder();
+        controller.enqueue(
+          encoder.encode(
+            `data: ${JSON.stringify({
+              candidates: [{ content: { parts: [{ text: '{"reply":"ilk' }] } }],
+            })}\n\n`,
+          ),
+        );
+        notifyStarted();
+        init.signal?.addEventListener('abort', () => {
+          upstreamAborted = true;
+          try {
+            controller.error(new Error('aborted'));
+          } catch {
+            // already closed
+          }
+        });
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  };
+
+  await withServer(
+    {
+      geminiApiKey: '',
+      vertexProjectId: 'reconditum-hq',
+      allowPaidVertex: false,
+      fetchImpl: fakeFetch,
+    },
+    async (baseUrl) => {
+      const blocked = await fetch(`${baseUrl}/v1/stream`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ promptPayload: 'hi' }),
+      });
+      assert.equal(blocked.status, 503);
+      assert.equal((await blocked.json()).error, 'paid_vertex_blocked');
+    },
+  );
+
+  await withServer(
+    {
+      geminiApiKey: 'AIza-abort-test',
+      proxyAppToken: 'tok',
+      globalMaxConcurrent: 1,
+      fetchImpl: fakeFetch,
+    },
+    async (baseUrl) => {
+      const unauth = await fetch(`${baseUrl}/v1/stream`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ promptPayload: 'hi' }),
+      });
+      assert.equal(unauth.status, 401);
+
+      const abortController = new AbortController();
+      const streamResp = await fetch(`${baseUrl}/v1/stream`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-nurai-app-token': 'tok',
+          'x-nurai-device-id': 'dev-abort-1',
+        },
+        body: JSON.stringify({ tier: 'instant', promptPayload: 'hi' }),
+        signal: abortController.signal,
+      });
+      assert.equal(streamResp.status, 200);
+      await started;
+      const reader = streamResp.body.getReader();
+      const firstChunk = await reader.read();
+      assert.equal(firstChunk.done, false);
+      abortController.abort();
+      await reader.cancel().catch(() => {});
+
+      // Wait briefly for socket close + lease cleanup
+      for (let i = 0; i < 20; i++) {
+        const h = await (await fetch(`${baseUrl}/health`)).json();
+        if (h.guards.activeConcurrent === 0 && upstreamAborted) break;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      const health = await (await fetch(`${baseUrl}/health`)).json();
+      assert.equal(health.guards.activeConcurrent, 0);
+      assert.equal(upstreamAborted, true);
     },
   );
 });
