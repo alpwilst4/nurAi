@@ -119,7 +119,7 @@ class _GuidancePageState extends State<GuidancePage> {
   bool _isListeningVoice = false;
   String? _voiceStatusMessage;
   final Stopwatch _turnStopwatch = Stopwatch();
-  int _estimatedLocalSeconds = 18;
+  int _estimatedLocalSeconds = 25;
   int _estimatedCloudSeconds = 6;
 
   @override
@@ -1034,13 +1034,10 @@ class _GuidancePageState extends State<GuidancePage> {
       FollowUpIntent.standard => null,
     };
 
-    // Prepare warm readable paragraphs for the chat bubble, stripping any raw internal ID tags.
+    // Prepare warm readable paragraphs for the chat bubble, replacing/stripping any raw internal ID tags.
     final paragraphs = <String>[];
     if (companionReply != null && companionReply.trim().isNotEmpty) {
-      final cleaned = companionReply
-          .replaceAll(RegExp(r'\s*\[(?:TR|AR|EN|SYN)-[A-Z0-9-]+\]'), '')
-          .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
-          .trim();
+      final cleaned = sanitizeCompanionProse(companionReply);
       paragraphs.addAll(
         cleaned
             .split(RegExp(r'\n\s*\n'))
@@ -1527,4 +1524,44 @@ class _GuidancePageState extends State<GuidancePage> {
       ),
     );
   }
+}
+
+/// Cleans any raw internal passage IDs (e.g. `[TR-SOZLER-00001]` or inflected
+/// `[TR-HASTALAR-RISALESI-00009]’da`) out of conversational prose without leaving
+/// dangling apostrophes or empty parentheses.
+String sanitizeCompanionProse(String raw) {
+  var text = raw.replaceAll(
+    RegExp(r'\s*\(\s*\[(?:TR|AR|EN|SYN)-[A-Z0-9-]+\]\s*\)'),
+    '',
+  );
+
+  text = text.replaceAllMapped(
+    RegExp(
+      r'(^|[.!?]\s+|\n\s*)\[(?:TR|AR|EN|SYN)-[A-Z0-9-]+\][’\x27]([a-zA-ZçğıöşüÇĞİÖŞÜ]+)',
+    ),
+    (m) => '${m.group(1)}${_turkishSectionPhrase(m.group(2)!, capitalize: true)}',
+  );
+
+  text = text.replaceAllMapped(
+    RegExp(r'\[(?:TR|AR|EN|SYN)-[A-Z0-9-]+\][’\x27]([a-zA-ZçğıöşüÇĞİÖŞÜ]+)'),
+    (m) => _turkishSectionPhrase(m.group(1)!, capitalize: false),
+  );
+
+  return text
+      .replaceAll(RegExp(r'\s*\[(?:TR|AR|EN|SYN)-[A-Z0-9-]+\]'), '')
+      .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
+      .trim();
+}
+
+String _turkishSectionPhrase(String suffix, {required bool capitalize}) {
+  final lower = suffix.toLowerCase();
+  final base = switch (lower) {
+    'da' || 'de' || 'ta' || 'te' => 'bu bölümde',
+    'dan' || 'den' || 'tan' || 'ten' => 'bu bölümden',
+    'ın' || 'in' || 'un' || 'ün' || 'nın' || 'nin' => 'bu bölümün',
+    'daki' || 'deki' || 'taki' || 'teki' => 'bu bölümdeki',
+    _ => 'bu bölüm',
+  };
+  if (!capitalize) return base;
+  return '${base[0].toUpperCase()}${base.substring(1)}';
 }

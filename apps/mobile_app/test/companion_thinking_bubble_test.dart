@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidance_domain/guidance_domain.dart';
 import 'package:nurai_mobile/features/guidance/companion_thinking_bubble.dart';
+import 'package:nurai_mobile/features/guidance/guidance_page.dart';
 
 void main() {
   testWidgets(
@@ -49,6 +50,21 @@ void main() {
 
       // Dispose cleanly -> zero pending timers remain
       await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  test(
+    'sanitizeCompanionProse replaces inflected raw passage IDs naturally without dangling suffixes',
+    () {
+      const sample =
+          'Bediüzzaman şöyle diyor. [TR-HASTALAR-RISALESI-00009]’da sabır anlatılır. '
+          'İçin daraldığında [TR-HASTALAR-RISALESI-00033]\'te geçtiği gibi bakabilirsin ([TR-SOZLER-00001]).';
+      final cleaned = sanitizeCompanionProse(sample);
+      expect(cleaned, isNot(contains('[TR-')));
+      expect(cleaned, isNot(contains('()')));
+      expect(cleaned, isNot(contains('’da')));
+      expect(cleaned, contains('Bu bölümde sabır anlatılır.'));
+      expect(cleaned, contains('bu bölümde geçtiği gibi bakabilirsin.'));
     },
   );
 }
