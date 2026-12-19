@@ -105,7 +105,9 @@ class _GuidancePageState extends State<GuidancePage> {
   ];
 
   final TextEditingController _inputController = TextEditingController();
+  final FocusNode _inputFocusNode = FocusNode();
   final ScrollController _scrollController = ScrollController();
+  final Object _composerTapRegionGroupId = Object();
 
   final List<_GuidanceTurn> _turns = <_GuidanceTurn>[];
   final Set<int> _expandedSourceTurns = <int>{};
@@ -123,11 +125,19 @@ class _GuidancePageState extends State<GuidancePage> {
       widget.aiProviderController?.value.modelTier ?? _localModelTierFallback;
 
   void _selectModelTier(ChatModelTier tier) {
+    _dismissKeyboard();
     final controller = widget.aiProviderController;
     if (controller != null) {
       controller.setModelTier(tier);
     }
     setState(() => _localModelTierFallback = tier);
+  }
+
+  void _dismissKeyboard() {
+    if (_inputFocusNode.hasFocus) {
+      _inputFocusNode.unfocus();
+    }
+    FocusManager.instance.primaryFocus?.unfocus();
   }
 
   @override
@@ -165,6 +175,7 @@ class _GuidancePageState extends State<GuidancePage> {
     widget.aiProviderController?.removeListener(_onProviderChanged);
     widget.pendingPromptListenable?.removeListener(_onPendingPromptChanged);
     widget.speechInputPort?.stopListening();
+    _inputFocusNode.dispose();
     _inputController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -215,6 +226,7 @@ class _GuidancePageState extends State<GuidancePage> {
   }
 
   Future<void> _toggleVoiceInput() async {
+    _dismissKeyboard();
     final speech = widget.speechInputPort;
     if (speech == null) return;
 
@@ -273,6 +285,7 @@ class _GuidancePageState extends State<GuidancePage> {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return;
 
+    _dismissKeyboard();
     setState(() {
       _turns
         ..clear()
@@ -292,8 +305,12 @@ class _GuidancePageState extends State<GuidancePage> {
 
   void _submitMessage([String? overrideText, FollowUpIntent? explicitIntent]) {
     final text = (overrideText ?? _inputController.text).trim();
-    if (text.isEmpty) return;
+    if (text.isEmpty) {
+      _dismissKeyboard();
+      return;
+    }
 
+    _dismissKeyboard();
     final useFollowUp = explicitIntent != null || _hasGroundedHistory;
     setState(() {
       _turns.add(_GuidanceTurn(question: text, isPending: true));
@@ -321,6 +338,7 @@ class _GuidancePageState extends State<GuidancePage> {
   }
 
   void _resetChat() {
+    _dismissKeyboard();
     setState(() {
       _turns.clear();
       _expandedSourceTurns.clear();
@@ -529,13 +547,17 @@ class _GuidancePageState extends State<GuidancePage> {
             children: <Widget>[
               _buildHeader(context, theme),
               Expanded(
-                child: _turns.isEmpty && !isProcessing
-                    ? _buildEmptyState(context, theme)
-                    : _buildConversationList(
-                        context,
-                        theme,
-                        isProcessing: isProcessing,
-                      ),
+                child: GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onTap: _dismissKeyboard,
+                  child: _turns.isEmpty && !isProcessing
+                      ? _buildEmptyState(context, theme)
+                      : _buildConversationList(
+                          context,
+                          theme,
+                          isProcessing: isProcessing,
+                        ),
+                ),
               ),
               _buildBottomComposer(context, theme, isProcessing: isProcessing),
             ],
@@ -548,51 +570,73 @@ class _GuidancePageState extends State<GuidancePage> {
   Widget _buildHeader(BuildContext context, ThemeData theme) {
     final subtitle = widget.aiProviderController?.value.statusSubtitleTr ??
         '%100 cihaz içi · Yalnızca doğrulanmış Risale-i Nur kaynakları';
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 12, 8),
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  'Risale-i Nur Sohbeti',
-                  style: theme.textTheme.headlineSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
+    final isCompactWidth = MediaQuery.sizeOf(context).width < 460;
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onTap: _dismissKeyboard,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          16,
+          isCompactWidth ? 8 : 12,
+          12,
+          isCompactWidth ? 6 : 8,
+        ),
+        child: Row(
+          children: <Widget>[
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    'Risale-i Nur Sohbeti',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: (isCompactWidth
+                            ? theme.textTheme.titleLarge
+                            : theme.textTheme.headlineSmall)
+                        ?.copyWith(fontWeight: FontWeight.w700),
                   ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  subtitle,
-                  key: const Key('guidance_provider_status_subtitle'),
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.outline,
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    key: const Key('guidance_provider_status_subtitle'),
+                    maxLines: isCompactWidth ? 1 : 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.outline,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-          if (_turns.isNotEmpty)
-            TextButton.icon(
-              key: const Key('guidance_new_chat_button'),
-              onPressed: _resetChat,
-              icon: const Icon(Icons.refresh_rounded, size: 18),
-              label: const Text('Yeni Sohbet'),
-            ),
-          if (widget.onOpenSettings != null)
-            IconButton(
-              tooltip: 'Sohbet Motoru ve Ayarlar',
-              onPressed: widget.onOpenSettings,
-              icon: const Icon(Icons.tune_rounded),
-            ),
-        ],
+            if (_turns.isNotEmpty)
+              TextButton.icon(
+                key: const Key('guidance_new_chat_button'),
+                onPressed: _resetChat,
+                style: isCompactWidth
+                    ? TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      )
+                    : null,
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: Text(isCompactWidth ? 'Yeni' : 'Yeni Sohbet'),
+              ),
+            if (widget.onOpenSettings != null)
+              IconButton(
+                tooltip: 'Sohbet Motoru ve Ayarlar',
+                onPressed: widget.onOpenSettings,
+                icon: const Icon(Icons.tune_rounded),
+              ),
+          ],
+        ),
       ),
     );
   }
 
   Widget _buildEmptyState(BuildContext context, ThemeData theme) {
     return ListView(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
       children: <Widget>[
         Card(
@@ -613,10 +657,12 @@ class _GuidancePageState extends State<GuidancePage> {
                       ),
                     ),
                     const SizedBox(width: 10),
-                    Text(
-                      'Hoş geldin, içini dökebilirsin',
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
+                    Expanded(
+                      child: Text(
+                        'Hoş geldin, içini dökebilirsin',
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
                   ],
@@ -704,6 +750,7 @@ class _GuidancePageState extends State<GuidancePage> {
   }) {
     return ListView.separated(
       controller: _scrollController,
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
       itemCount: _turns.length,
       separatorBuilder: (_, __) => const SizedBox(height: 20),
@@ -843,11 +890,13 @@ class _GuidancePageState extends State<GuidancePage> {
                       size: 20,
                     ),
                     const SizedBox(width: 8),
-                    Text(
-                      'Acil Destek',
-                      style: theme.textTheme.titleSmall?.copyWith(
-                        color: theme.colorScheme.error,
-                        fontWeight: FontWeight.w700,
+                    Expanded(
+                      child: Text(
+                        'Acil Destek',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          color: theme.colorScheme.error,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
                   ],
@@ -890,11 +939,13 @@ class _GuidancePageState extends State<GuidancePage> {
                       size: 20,
                     ),
                     const SizedBox(width: 8),
-                    Text(
-                      'Sağlık Uyarısı',
-                      style: theme.textTheme.titleSmall?.copyWith(
-                        color: theme.colorScheme.error,
-                        fontWeight: FontWeight.w700,
+                    Expanded(
+                      child: Text(
+                        'Sağlık Uyarısı',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          color: theme.colorScheme.error,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
                   ],
@@ -923,11 +974,13 @@ class _GuidancePageState extends State<GuidancePage> {
                       size: 20,
                     ),
                     const SizedBox(width: 8),
-                    Text(
-                      'Kapsam Sınırı',
-                      style: theme.textTheme.titleSmall?.copyWith(
-                        color: theme.colorScheme.secondary,
-                        fontWeight: FontWeight.w700,
+                    Expanded(
+                      child: Text(
+                        'Kapsam Sınırı',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          color: theme.colorScheme.secondary,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
                   ],
@@ -955,10 +1008,12 @@ class _GuidancePageState extends State<GuidancePage> {
                       size: 20,
                     ),
                     const SizedBox(width: 8),
-                    Text(
-                      'Doğrudan Kaynak Bulunamadı',
-                      style: theme.textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
+                    Expanded(
+                      child: Text(
+                        'Doğrudan Kaynak Bulunamadı',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
                   ],
@@ -1183,9 +1238,18 @@ class _GuidancePageState extends State<GuidancePage> {
                                 size: 14,
                                 color: theme.colorScheme.primary,
                               ),
-                              label: Text(
-                                '${cit.passage.workTitle} · ${_shorten(cit.passage.chapterPath, 26)}',
-                                style: theme.textTheme.labelSmall,
+                              label: ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth:
+                                      (MediaQuery.sizeOf(context).width - 136)
+                                          .clamp(160.0, 360.0),
+                                ),
+                                child: Text(
+                                  '${cit.passage.workTitle} · ${_shorten(cit.passage.chapterPath, 26)}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.labelSmall,
+                                ),
                               ),
                               onPressed: () => widget.onOpenReader(
                                 workId: cit.passage.workId,
@@ -1524,58 +1588,67 @@ class _GuidancePageState extends State<GuidancePage> {
               ),
             ),
           ],
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: <Widget>[
-              if (widget.speechInputPort != null)
+          TapRegion(
+            groupId: _composerTapRegionGroupId,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: <Widget>[
+                if (widget.speechInputPort != null)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6, bottom: 2),
+                    child: IconButton(
+                      key: const Key('guidance_voice_input_button'),
+                      tooltip: _isListeningVoice
+                          ? 'Dinlemeyi Durdur'
+                          : 'Sesle Anlat (Yerel)',
+                      onPressed: _toggleVoiceInput,
+                      icon: Icon(
+                        _isListeningVoice
+                            ? Icons.stop_circle_rounded
+                            : Icons.mic_none_rounded,
+                        color: _isListeningVoice
+                            ? theme.colorScheme.error
+                            : theme.colorScheme.primary,
+                      ),
+                    ),
+                  ),
+                Expanded(
+                  child: TextField(
+                    key: const Key('guidance_narrative_input'),
+                    controller: _inputController,
+                    focusNode: _inputFocusNode,
+                    groupId: _composerTapRegionGroupId,
+                    autofocus: false,
+                    keyboardType: TextInputType.text,
+                    textCapitalization: TextCapitalization.sentences,
+                    minLines: 1,
+                    maxLines: 3,
+                    textInputAction: TextInputAction.send,
+                    onTapOutside: (_) => _dismissKeyboard(),
+                    onSubmitted: isProcessing ? null : (_) => _submitMessage(),
+                    decoration: InputDecoration(
+                      hintText: _turns.isEmpty
+                          ? 'İçini dök veya bir şey sor...'
+                          : 'Sohbete devam et...',
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
                 Padding(
-                  padding: const EdgeInsets.only(right: 6, bottom: 2),
-                  child: IconButton(
-                    key: const Key('guidance_voice_input_button'),
-                    tooltip: _isListeningVoice
-                        ? 'Dinlemeyi Durdur'
-                        : 'Sesle Anlat (Yerel)',
-                    onPressed: _toggleVoiceInput,
-                    icon: Icon(
-                      _isListeningVoice
-                          ? Icons.stop_circle_rounded
-                          : Icons.mic_none_rounded,
-                      color: _isListeningVoice
-                          ? theme.colorScheme.error
-                          : theme.colorScheme.primary,
-                    ),
+                  padding: const EdgeInsets.only(bottom: 2),
+                  child: IconButton.filled(
+                    key: const Key('guidance_submit_button'),
+                    tooltip: 'Gönder',
+                    onPressed: isProcessing ? null : () => _submitMessage(),
+                    icon: const Icon(Icons.arrow_upward_rounded),
                   ),
                 ),
-              Expanded(
-                child: TextField(
-                  key: const Key('guidance_narrative_input'),
-                  controller: _inputController,
-                  minLines: 1,
-                  maxLines: 4,
-                  textInputAction: TextInputAction.send,
-                  onSubmitted: isProcessing ? null : (_) => _submitMessage(),
-                  decoration: InputDecoration(
-                    hintText: _turns.isEmpty
-                        ? 'İçini dök veya bir şey sor...'
-                        : 'Sohbete devam et...',
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 12,
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 2),
-                child: IconButton.filled(
-                  key: const Key('guidance_submit_button'),
-                  tooltip: 'Gönder',
-                  onPressed: isProcessing ? null : () => _submitMessage(),
-                  icon: const Icon(Icons.arrow_upward_rounded),
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
         ],
       ),

@@ -65,7 +65,12 @@ class _AppShellState extends State<AppShell> {
     _vaultRevision.value++;
   }
 
+  void _unfocusActiveInput() {
+    FocusManager.instance.primaryFocus?.unfocus();
+  }
+
   void _openPackManager() {
+    _unfocusActiveInput();
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => PackAndModelManagerPage(
@@ -76,6 +81,7 @@ class _AppShellState extends State<AppShell> {
   }
 
   void _openSettings() {
+    _unfocusActiveInput();
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => SettingsPage(
@@ -90,6 +96,7 @@ class _AppShellState extends State<AppShell> {
   }
 
   void _openGuidanceTab({String? initialPrompt}) {
+    _unfocusActiveInput();
     setState(() => _selectedIndex = 2);
     if (initialPrompt != null && initialPrompt.trim().isNotEmpty) {
       _pendingGuidancePrompt.value = initialPrompt.trim();
@@ -101,6 +108,7 @@ class _AppShellState extends State<AppShell> {
     PassageId? initialPassageId,
     String? langCode,
   }) {
+    _unfocusActiveInput();
     final effectiveLang =
         langCode ?? widget.settingsController.value.selectedLangCode;
     Navigator.of(context).push(
@@ -131,6 +139,7 @@ class _AppShellState extends State<AppShell> {
   }
 
   void _switchTab(int index) {
+    _unfocusActiveInput();
     setState(() => _selectedIndex = index);
     if (index == 3) {
       _notifyVaultChanged();
@@ -168,6 +177,7 @@ class _AppShellState extends State<AppShell> {
         lexiconPort: widget.locator<LexiconLookupPort>(),
         aiProviderController: widget.locator<AiProviderController>(),
         onOpenSettings: _openSettings,
+        onOpenPackManager: _openPackManager,
         initialLocalModelInstalled: manager.isLocalModelReady,
         pendingPromptListenable: _pendingGuidancePrompt,
       ),
@@ -194,7 +204,13 @@ class _AppShellState extends State<AppShell> {
               Expanded(
                 child: IndexedStack(
                   index: _selectedIndex,
-                  children: pages,
+                  children: <Widget>[
+                    for (var i = 0; i < pages.length; i++)
+                      ExcludeFocus(
+                        excluding: _selectedIndex != i,
+                        child: pages[i],
+                      ),
+                  ],
                 ),
               ),
               MiniAudioPlayerBar(

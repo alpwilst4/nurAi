@@ -304,6 +304,16 @@ final class DynamicIosEmbedderHost: NuraiNativeEmbedderHost {
     deviceChannel.setMethodCallHandler { [weak self] call, result in
       if call.method == "getDeviceTelemetry" {
         result(self?.readDeviceTelemetry() ?? [:])
+      } else if call.method == "openExternalUrl",
+                let args = call.arguments as? [String: Any],
+                let rawUrl = args["url"] as? String,
+                let url = URL(string: rawUrl),
+                (url.scheme == "https" || url.scheme == "http") {
+        DispatchQueue.main.async {
+          UIApplication.shared.open(url, options: [:]) { opened in
+            result(opened)
+          }
+        }
       } else {
         result(FlutterMethodNotImplemented)
       }
