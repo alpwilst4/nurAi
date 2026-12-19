@@ -305,7 +305,7 @@ function createMetadataTokenProvider(fetchImpl = fetch) {
   };
 }
 
-function extractCandidateText(payload) {
+function extractCandidateDelta(payload) {
   const candidates = payload?.candidates;
   if (!Array.isArray(candidates) || candidates.length === 0) return '';
   const parts = candidates[0]?.content?.parts;
@@ -317,7 +317,11 @@ function extractCandidateText(payload) {
       textParts.push(part.text);
     }
   }
-  return textParts.join('').trim();
+  return textParts.join('');
+}
+
+function extractCandidateText(payload) {
+  return extractCandidateDelta(payload).trim();
 }
 
 export function createRateLimiter({
@@ -374,21 +378,127 @@ export function createRateLimiter({
   };
 }
 
-function buildVertexUrl(projectId, location, model) {
+function buildVertexUrl(projectId, location, model, { stream = false } = {}) {
   const host =
     location === 'global'
       ? 'aiplatform.googleapis.com'
       : `${location}-aiplatform.googleapis.com`;
+  const suffix = stream ? ':streamGenerateContent?alt=sse' : ':generateContent';
   return (
     `https://${host}/v1/` +
     `projects/${encodeURIComponent(projectId)}/` +
     `locations/${encodeURIComponent(location)}/` +
-    `publishers/google/models/${model}:generateContent`
+    `publishers/google/models/${model}${suffix}`
   );
 }
 
-function buildGeminiApiUrl(model) {
-  return `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+function buildGeminiApiUrl(model, { stream = false } = {}) {
+  const suffix = stream ? ':streamGenerateContent?alt=sse' : ':generateContent';
+  return `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}${suffix}`;
+}
+
+async function* iterateUpstreamSsePayloads(upstream) {
+  const contentType = String(upstream.headers?.get?.('content-type') ?? '').toLowerCase();
+  if (!upstream.body || typeof upstream.body.getReader !== 'function') {
+    const raw = await upstream.text();
+    if (raw.includes('data:')) {
+      for (const rawLine of raw.split(/\r?\n/)) {
+        const trimmed = rawLine.trim();
+        if (!trimmed.startsWith('data:')) continue;
+        const payload = trimmed.slice(5).trim();
+        if (!payload || payload === '[DONE]') continue;
+        try {
+          yield JSON.parse(payload);
+        } catch {
+          // Ignore malformed keepalive lines
+        }
+      }
+      return;
+    }
+    const trimmed = raw.trim();
+    if (trimmed) {
+      try {
+        yield JSON.parse(trimmed);
+      } catch {
+        // Ignore unparseable body
+      }
+    }
+    return;
+  }
+
+  const reader = upstream.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let sawSsePrefix = contentType.includes('text/event-stream');
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) {
+        buffer += decoder.decode(value, { stream: true });
+      }
+      if (!sawSsePrefix && buffer.includes('data:')) {
+        sawSsePrefix = true;
+      }
+      if (!sawSsePrefix) {
+        continue;
+      }
+      let newlineIndex = buffer.indexOf('\n');
+      while (newlineIndex !== -1) {
+        const line = buffer.slice(0, newlineIndex).trim();
+        buffer = buffer.slice(newlineIndex + 1);
+        if (line.startsWith('data:')) {
+          const payload = line.slice(5).trim();
+          if (payload && payload !== '[DONE]') {
+            try {
+              yield JSON.parse(payload);
+            } catch {
+              // Ignore non-JSON keepalive data lines
+            }
+          }
+        }
+        newlineIndex = buffer.indexOf('\n');
+      }
+    }
+
+    buffer += decoder.decode();
+    const trailing = buffer.trim();
+    if (!trailing) return;
+
+    if (sawSsePrefix || trailing.includes('data:')) {
+      for (const rawLine of trailing.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line.startsWith('data:')) continue;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === '[DONE]') continue;
+        try {
+          yield JSON.parse(payload);
+        } catch {
+          // Ignore trailing keepalive
+        }
+      }
+    } else {
+      try {
+        const parsed = JSON.parse(trailing);
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (item && typeof item === 'object') yield item;
+          }
+        } else if (parsed && typeof parsed === 'object') {
+          yield parsed;
+        }
+      } catch {
+        // Ignore unparseable non-SSE body
+      }
+    }
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      // Ignore cancel errors on already closed streams
+    }
+  }
 }
 
 export function createProxyServer({
@@ -424,7 +534,7 @@ export function createProxyServer({
   const useGeminiApi = geminiApiKey.trim().length > 0;
   const cleanGeminiKey = geminiApiKey.trim();
 
-  async function callUpstream({
+  function buildUpstreamRequestBody({
     targetCfg,
     systemInstruction,
     promptPayload,
@@ -460,42 +570,83 @@ export function createProxyServer({
       generationConfig,
     };
 
+    if (systemInstruction.length > 0) {
+      if (useGeminiApi) {
+        requestBody.system_instruction = {
+          parts: [{ text: systemInstruction }],
+        };
+      } else {
+        requestBody.systemInstruction = {
+          parts: [{ text: systemInstruction }],
+        };
+      }
+    }
+    return requestBody;
+  }
+
+  async function fetchUpstream({
+    targetCfg,
+    systemInstruction,
+    promptPayload,
+    clampedBaseTokens,
+    temperature,
+    stream = false,
+    signal,
+  }) {
+    const requestBody = buildUpstreamRequestBody({
+      targetCfg,
+      systemInstruction,
+      promptPayload,
+      clampedBaseTokens,
+      temperature,
+    });
+
+    if (useGeminiApi) {
+      return fetchImpl(buildGeminiApiUrl(targetCfg.model, { stream }), {
+        method: 'POST',
+        headers: {
+          'x-goog-api-key': cleanGeminiKey,
+          'content-type': 'application/json',
+          ...(stream ? { accept: 'text/event-stream' } : {}),
+        },
+        body: JSON.stringify(requestBody),
+        signal,
+      });
+    }
+
+    const accessToken = await getAccessToken();
+    return fetchImpl(buildVertexUrl(vertexProjectId, vertexLocation, targetCfg.model, { stream }), {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+        'content-type': 'application/json',
+        ...(stream ? { accept: 'text/event-stream' } : {}),
+      },
+      body: JSON.stringify(requestBody),
+      signal,
+    });
+  }
+
+  async function callUpstream({
+    targetCfg,
+    systemInstruction,
+    promptPayload,
+    clampedBaseTokens,
+    temperature,
+  }) {
     const controller = new AbortController();
     const timeoutMs = Number(targetCfg.timeoutMs ?? 25_000);
     const timer = setTimeout(() => controller.abort(new Error(`upstream_timeout_${timeoutMs}ms`)), timeoutMs);
     if (typeof timer.unref === 'function') timer.unref();
 
     try {
-      if (useGeminiApi) {
-        if (systemInstruction.length > 0) {
-          requestBody.system_instruction = {
-            parts: [{ text: systemInstruction }],
-          };
-        }
-        return await fetchImpl(buildGeminiApiUrl(targetCfg.model), {
-          method: 'POST',
-          headers: {
-            'x-goog-api-key': cleanGeminiKey,
-            'content-type': 'application/json',
-          },
-          body: JSON.stringify(requestBody),
-          signal: controller.signal,
-        });
-      }
-
-      if (systemInstruction.length > 0) {
-        requestBody.systemInstruction = {
-          parts: [{ text: systemInstruction }],
-        };
-      }
-      const accessToken = await getAccessToken();
-      return await fetchImpl(buildVertexUrl(vertexProjectId, vertexLocation, targetCfg.model), {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${accessToken}`,
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify(requestBody),
+      return await fetchUpstream({
+        targetCfg,
+        systemInstruction,
+        promptPayload,
+        clampedBaseTokens,
+        temperature,
+        stream: false,
         signal: controller.signal,
       });
     } finally {
@@ -513,13 +664,16 @@ export function createProxyServer({
         provider: useGeminiApi ? 'gemini-api' : 'vertex-ai',
         region: vertexLocation,
         tiers: ['instant', 'medium', 'high'],
+        streaming: true,
         paidVertexBlocked: !allowPaidVertex,
         guards: globalGuard.snapshot(),
       });
       return;
     }
 
-    if (req.method !== 'POST' || url.pathname !== '/v1/generate') {
+    const isStreamRoute = req.method === 'POST' && url.pathname === '/v1/stream';
+    const isGenerateRoute = req.method === 'POST' && url.pathname === '/v1/generate';
+    if (!isStreamRoute && !isGenerateRoute) {
       sendJson(res, 404, { error: 'not_found' });
       return;
     }
@@ -618,41 +772,164 @@ export function createProxyServer({
       let lastError = null;
       let sawEmptyOutput = false;
 
-      for (let i = 0; i < candidates.length; i++) {
-        const targetCfg = candidates[i];
-        const hasMore = i < candidates.length - 1;
+      if (isStreamRoute) {
+        let clientClosed = false;
+        let activeAbortController = null;
+        const onClientClose = () => {
+          if (!res.writableEnded) {
+            clientClosed = true;
+            activeAbortController?.abort(new Error('client_disconnected'));
+          }
+        };
+        res.on('close', onClientClose);
+
+        const writeSseEvent = (eventPayload) => {
+          if (clientClosed || res.writableEnded) return false;
+          const frame = `data: ${JSON.stringify(eventPayload)}\n\n`;
+          responseBytes += Buffer.byteLength(frame);
+          res.write(frame);
+          return true;
+        };
+
         try {
-          const upstream = await callUpstream({
-            targetCfg,
-            systemInstruction,
-            promptPayload,
-            clampedBaseTokens,
-            temperature,
-          });
+          for (let i = 0; i < candidates.length; i++) {
+            if (clientClosed) return;
+            const targetCfg = candidates[i];
+            const hasMore = i < candidates.length - 1;
+            const controller = new AbortController();
+            activeAbortController = controller;
+            const firstTokenTimeoutMs = Number(targetCfg.timeoutMs ?? 25_000);
+            const hardStreamTimeoutMs = Math.min(48_000, firstTokenTimeoutMs + 25_000);
+            const firstTokenTimer = setTimeout(
+              () => controller.abort(new Error(`upstream_timeout_${firstTokenTimeoutMs}ms`)),
+              firstTokenTimeoutMs,
+            );
+            const hardStreamTimer = setTimeout(
+              () => controller.abort(new Error(`upstream_stream_deadline_${hardStreamTimeoutMs}ms`)),
+              hardStreamTimeoutMs,
+            );
+            if (typeof firstTokenTimer.unref === 'function') firstTokenTimer.unref();
+            if (typeof hardStreamTimer.unref === 'function') hardStreamTimer.unref();
 
-          if (!upstream.ok) {
-            lastStatus = upstream.status;
-            lastErrText = await upstream.text().catch(() => '');
-            if (RETRYABLE_UPSTREAM_STATUSES.has(upstream.status) && hasMore) {
-              continue;
+            let headersSent = false;
+            try {
+              const upstream = await fetchUpstream({
+                targetCfg,
+                systemInstruction,
+                promptPayload,
+                clampedBaseTokens,
+                temperature,
+                stream: true,
+                signal: controller.signal,
+              });
+
+              if (!upstream.ok) {
+                lastStatus = upstream.status;
+                lastErrText = await upstream.text().catch(() => '');
+                if (RETRYABLE_UPSTREAM_STATUSES.has(upstream.status) && hasMore) {
+                  continue;
+                }
+                break;
+              }
+
+              for await (const chunkPayload of iterateUpstreamSsePayloads(upstream)) {
+                if (clientClosed) return;
+                const delta = extractCandidateDelta(chunkPayload);
+                if (!delta) continue;
+                if (!headersSent) {
+                  clearTimeout(firstTokenTimer);
+                  res.writeHead(200, {
+                    'content-type': 'text/event-stream; charset=utf-8',
+                    'cache-control': 'no-cache, no-store',
+                    'x-accel-buffering': 'no',
+                    connection: 'keep-alive',
+                  });
+                  if (typeof res.flushHeaders === 'function') {
+                    res.flushHeaders();
+                  }
+                  headersSent = true;
+                }
+                writeSseEvent({ delta });
+              }
+
+              if (headersSent) {
+                if (!clientClosed && !res.writableEnded) {
+                  const doneFrame = `data: ${JSON.stringify({ done: true, tier })}\n\n`;
+                  responseBytes += Buffer.byteLength(doneFrame);
+                  res.end(doneFrame);
+                }
+                return;
+              }
+
+              sawEmptyOutput = true;
+              if (!hasMore) {
+                break;
+              }
+            } catch (err) {
+              if (clientClosed) return;
+              if (headersSent) {
+                if (!res.writableEnded) {
+                  const errFrame = `data: ${JSON.stringify({
+                    error: 'stream_interrupted',
+                    message: 'Bulut akışı kesildi.',
+                  })}\n\n`;
+                  responseBytes += Buffer.byteLength(errFrame);
+                  res.end(errFrame);
+                }
+                return;
+              }
+              lastError = err;
+              if (!hasMore) {
+                break;
+              }
+            } finally {
+              clearTimeout(firstTokenTimer);
+              clearTimeout(hardStreamTimer);
+              if (activeAbortController === controller) {
+                activeAbortController = null;
+              }
             }
-            break;
           }
+        } finally {
+          res.off('close', onClientClose);
+        }
+      } else {
+        for (let i = 0; i < candidates.length; i++) {
+          const targetCfg = candidates[i];
+          const hasMore = i < candidates.length - 1;
+          try {
+            const upstream = await callUpstream({
+              targetCfg,
+              systemInstruction,
+              promptPayload,
+              clampedBaseTokens,
+              temperature,
+            });
 
-          const data = await upstream.json();
-          const text = extractCandidateText(data);
-          if (text) {
-            responseBytes = sendJson(res, 200, { text, tier });
-            return;
-          }
-          sawEmptyOutput = true;
-          if (!hasMore) {
-            break;
-          }
-        } catch (err) {
-          lastError = err;
-          if (!hasMore) {
-            break;
+            if (!upstream.ok) {
+              lastStatus = upstream.status;
+              lastErrText = await upstream.text().catch(() => '');
+              if (RETRYABLE_UPSTREAM_STATUSES.has(upstream.status) && hasMore) {
+                continue;
+              }
+              break;
+            }
+
+            const data = await upstream.json();
+            const text = extractCandidateText(data);
+            if (text) {
+              responseBytes = sendJson(res, 200, { text, tier });
+              return;
+            }
+            sawEmptyOutput = true;
+            if (!hasMore) {
+              break;
+            }
+          } catch (err) {
+            lastError = err;
+            if (!hasMore) {
+              break;
+            }
           }
         }
       }
