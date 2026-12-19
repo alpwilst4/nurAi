@@ -5,28 +5,91 @@ const MAX_BODY_BYTES = 64 * 1024;
 const ONE_MINUTE_MS = 60 * 1000;
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
+const RETRYABLE_UPSTREAM_STATUSES = new Set([400, 403, 404, 429, 500, 502, 503, 504]);
+
 export const TIER_CONFIG = Object.freeze({
   instant: Object.freeze({
     model: 'gemini-3.5-flash-lite',
+    thinkingLevel: null,
     thinkingBudget: null,
     thinkingHeadroom: 0,
-    fallback: null,
+    timeoutMs: 15_000,
+    fallbacks: Object.freeze([
+      Object.freeze({
+        model: 'gemini-3.1-flash-lite',
+        thinkingLevel: null,
+        thinkingBudget: null,
+        thinkingHeadroom: 0,
+        timeoutMs: 20_000,
+      }),
+    ]),
   }),
   medium: Object.freeze({
-    model: 'gemini-3.5-flash-lite',
-    thinkingBudget: 512,
-    thinkingHeadroom: 512,
-    fallback: null,
+    model: 'gemini-4-helium',
+    thinkingLevel: 'minimal',
+    thinkingBudget: null,
+    thinkingHeadroom: 0,
+    timeoutMs: 14_000,
+    fallbacks: Object.freeze([
+      Object.freeze({
+        model: 'gemini-3.5-flash',
+        thinkingLevel: 'minimal',
+        thinkingBudget: null,
+        thinkingHeadroom: 0,
+        timeoutMs: 16_000,
+      }),
+      Object.freeze({
+        model: 'gemini-3.5-flash-lite',
+        thinkingLevel: null,
+        thinkingBudget: 512,
+        thinkingHeadroom: 512,
+        timeoutMs: 25_000,
+      }),
+    ]),
   }),
   high: Object.freeze({
-    model: 'gemini-3-flash-preview',
-    thinkingBudget: 512,
-    thinkingHeadroom: 512,
-    fallback: Object.freeze({
-      model: 'gemini-3.5-flash-lite',
-      thinkingBudget: 1536,
-      thinkingHeadroom: 1536,
-    }),
+    model: 'gemini-4-helium',
+    thinkingLevel: 'medium',
+    thinkingBudget: null,
+    thinkingHeadroom: 1536,
+    timeoutMs: 22_000,
+    fallbacks: Object.freeze([
+      Object.freeze({
+        model: 'gemini-4-hydrogen',
+        thinkingLevel: 'low',
+        thinkingBudget: null,
+        thinkingHeadroom: 768,
+        timeoutMs: 18_000,
+      }),
+      Object.freeze({
+        model: 'gemini-3.8-flash',
+        thinkingLevel: 'low',
+        thinkingBudget: null,
+        thinkingHeadroom: 768,
+        timeoutMs: 16_000,
+      }),
+      Object.freeze({
+        model: 'gemini-3.5-flash',
+        thinkingLevel: 'low',
+        thinkingBudget: null,
+        thinkingHeadroom: 512,
+        timeoutMs: 16_000,
+      }),
+      Object.freeze({
+        model: 'gemini-3-flash-preview',
+        thinkingLevel: 'low',
+        thinkingBudget: null,
+        thinkingHeadroom: 512,
+        timeoutMs: 20_000,
+      }),
+      Object.freeze({
+        model: 'gemini-3.5-flash-lite',
+        thinkingLevel: null,
+        thinkingBudget: 1536,
+        thinkingHeadroom: 1536,
+        timeoutMs: 25_000,
+      }),
+    ]),
   }),
 });
 
@@ -259,7 +322,11 @@ export function createProxyServer({
       maxOutputTokens: effectiveMaxTokens,
       responseMimeType: 'application/json',
     };
-    if (targetCfg.thinkingBudget != null) {
+    if (targetCfg.thinkingLevel) {
+      generationConfig.thinkingConfig = {
+        thinkingLevel: targetCfg.thinkingLevel,
+      };
+    } else if (targetCfg.thinkingBudget != null) {
       generationConfig.thinkingConfig = {
         thinkingBudget: targetCfg.thinkingBudget,
       };
@@ -275,36 +342,47 @@ export function createProxyServer({
       generationConfig,
     };
 
-    if (useGeminiApi) {
+    const controller = new AbortController();
+    const timeoutMs = Number(targetCfg.timeoutMs ?? 25_000);
+    const timer = setTimeout(() => controller.abort(new Error(`upstream_timeout_${timeoutMs}ms`)), timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
+
+    try {
+      if (useGeminiApi) {
+        if (systemInstruction.length > 0) {
+          requestBody.system_instruction = {
+            parts: [{ text: systemInstruction }],
+          };
+        }
+        return await fetchImpl(buildGeminiApiUrl(targetCfg.model), {
+          method: 'POST',
+          headers: {
+            'x-goog-api-key': cleanGeminiKey,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify(requestBody),
+          signal: controller.signal,
+        });
+      }
+
       if (systemInstruction.length > 0) {
-        requestBody.system_instruction = {
+        requestBody.systemInstruction = {
           parts: [{ text: systemInstruction }],
         };
       }
-      return fetchImpl(buildGeminiApiUrl(targetCfg.model), {
+      const accessToken = await getAccessToken();
+      return await fetchImpl(buildVertexUrl(vertexProjectId, vertexLocation, targetCfg.model), {
         method: 'POST',
         headers: {
-          'x-goog-api-key': cleanGeminiKey,
+          authorization: `Bearer ${accessToken}`,
           'content-type': 'application/json',
         },
         body: JSON.stringify(requestBody),
+        signal: controller.signal,
       });
+    } finally {
+      clearTimeout(timer);
     }
-
-    if (systemInstruction.length > 0) {
-      requestBody.systemInstruction = {
-        parts: [{ text: systemInstruction }],
-      };
-    }
-    const accessToken = await getAccessToken();
-    return fetchImpl(buildVertexUrl(vertexProjectId, vertexLocation, targetCfg.model), {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${accessToken}`,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify(requestBody),
-    });
   }
 
   return http.createServer(async (req, res) => {
@@ -392,60 +470,76 @@ export function createProxyServer({
       ? Math.max(0.0, Math.min(1.0, requestedTemp))
       : 0.45;
 
-    try {
-      let upstream = await callUpstream({
-        targetCfg: tierCfg,
-        systemInstruction,
-        promptPayload,
-        clampedBaseTokens,
-        temperature,
-      });
+    const candidates = [tierCfg, ...(tierCfg.fallbacks ?? [])];
+    let lastStatus = null;
+    let lastErrText = '';
+    let lastError = null;
+    let sawEmptyOutput = false;
 
-      if (
-        !upstream.ok &&
-        tierCfg.fallback &&
-        (upstream.status === 429 || upstream.status === 503)
-      ) {
-        upstream = await callUpstream({
-          targetCfg: tierCfg.fallback,
+    for (let i = 0; i < candidates.length; i++) {
+      const targetCfg = candidates[i];
+      const hasMore = i < candidates.length - 1;
+      try {
+        const upstream = await callUpstream({
+          targetCfg,
           systemInstruction,
           promptPayload,
           clampedBaseTokens,
           temperature,
         });
-      }
 
-      if (!upstream.ok) {
-        const errText = await upstream.text().catch(() => '');
-        sendJson(res, upstream.status === 429 ? 429 : 502, {
-          error: 'upstream_error',
-          status: upstream.status,
-          message:
-            upstream.status === 429
-              ? 'Bulut servisi şu an yoğun, lütfen birkaç saniye sonra tekrar dene.'
-              : `Bulut yanıt üretemedi (HTTP ${upstream.status}).`,
-          detail: errText.slice(0, 240),
-        });
-        return;
-      }
+        if (!upstream.ok) {
+          lastStatus = upstream.status;
+          lastErrText = await upstream.text().catch(() => '');
+          if (RETRYABLE_UPSTREAM_STATUSES.has(upstream.status) && hasMore) {
+            continue;
+          }
+          break;
+        }
 
-      const data = await upstream.json();
-      const text = extractCandidateText(data);
-      if (!text) {
-        sendJson(res, 502, {
-          error: 'empty_output',
-          message: 'Bulut servisi boş yanıt döndürdü.',
-        });
-        return;
+        const data = await upstream.json();
+        const text = extractCandidateText(data);
+        if (text) {
+          sendJson(res, 200, { text, tier });
+          return;
+        }
+        sawEmptyOutput = true;
+        if (!hasMore) {
+          break;
+        }
+      } catch (err) {
+        lastError = err;
+        if (!hasMore) {
+          break;
+        }
       }
-
-      sendJson(res, 200, { text, tier });
-    } catch (err) {
-      sendJson(res, 502, {
-        error: 'proxy_failure',
-        message: 'Bulut servisine şu an ulaşılamıyor.',
-        detail: String(err?.message ?? '').slice(0, 160),
-      });
     }
+
+    if (lastStatus !== null) {
+      sendJson(res, lastStatus === 429 ? 429 : 502, {
+        error: 'upstream_error',
+        status: lastStatus,
+        message:
+          lastStatus === 429
+            ? 'Bulut servisi şu an yoğun, lütfen birkaç saniye sonra tekrar dene.'
+            : `Bulut yanıt üretemedi (HTTP ${lastStatus}).`,
+        detail: lastErrText.slice(0, 240),
+      });
+      return;
+    }
+
+    if (sawEmptyOutput) {
+      sendJson(res, 502, {
+        error: 'empty_output',
+        message: 'Bulut servisi boş yanıt döndürdü.',
+      });
+      return;
+    }
+
+    sendJson(res, 502, {
+      error: 'proxy_failure',
+      message: 'Bulut servisine şu an ulaşılamıyor.',
+      detail: String(lastError?.message ?? '').slice(0, 160),
+    });
   });
 }

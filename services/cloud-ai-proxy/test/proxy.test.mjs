@@ -30,17 +30,28 @@ test('GET /health reports healthy status, provider, and supported tiers', async 
   );
 });
 
-test('POST /v1/generate routes instant/medium/high via Gemini API, omits thinking on instant, skips thought parts, and falls back on high 429', async () => {
+test('POST /v1/generate routes instant/medium/high via Gemini API, uses thinkingLevel, skips thought parts, and runs multi-hop fallbacks', async () => {
   const seenCalls = [];
-  let forceHigh429 = false;
+  let forceHighMultiHop = false;
+  let forceMedium429 = false;
   const fakeFetch = async (url, init) => {
     seenCalls.push({
       url,
       body: JSON.parse(init.body),
       apiKey: init.headers['x-goog-api-key'],
+      hasSignal: Boolean(init.signal),
     });
-    if (forceHigh429 && url.includes('gemini-3-flash-preview')) {
-      forceHigh429 = false;
+    if (forceHighMultiHop) {
+      if (url.includes('gemini-4-helium')) {
+        return new Response('overloaded', { status: 503 });
+      }
+      if (url.includes('gemini-4-hydrogen')) {
+        throw new Error('upstream_timeout_18000ms');
+      }
+      forceHighMultiHop = false;
+    }
+    if (forceMedium429 && url.includes('gemini-4-helium')) {
+      forceMedium429 = false;
       return new Response('quota exceeded', { status: 429 });
     }
     return new Response(
@@ -90,9 +101,9 @@ test('POST /v1/generate routes instant/medium/high via Gemini API, omits thinkin
         assert.equal(data.model, undefined);
       }
 
-      // High HTTP 429 triggers automatic fallback to gemini-3.5-flash-lite (thinkingBudget=1536)
-      forceHigh429 = true;
-      const fallbackResp = await fetch(`${baseUrl}/v1/generate`, {
+      // High: gemini-4-helium (503) -> gemini-4-hydrogen (timeout) -> gemini-3.8-flash (200)
+      forceHighMultiHop = true;
+      const highFallbackResp = await fetch(`${baseUrl}/v1/generate`, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
@@ -106,28 +117,60 @@ test('POST /v1/generate routes instant/medium/high via Gemini API, omits thinkin
           maxOutputTokens: 256,
         }),
       });
-      assert.equal(fallbackResp.status, 200);
+      assert.equal(highFallbackResp.status, 200);
+
+      // Medium: gemini-4-helium (429) -> gemini-3.5-flash (minimal, 200)
+      forceMedium429 = true;
+      const medFallbackResp = await fetch(`${baseUrl}/v1/generate`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-nurai-app-token': 'secret-app-token',
+          'x-nurai-device-id': 'dev-test-003',
+        },
+        body: JSON.stringify({
+          tier: 'medium',
+          systemInstruction: 'sys',
+          promptPayload: 'hello',
+          maxOutputTokens: 256,
+        }),
+      });
+      assert.equal(medFallbackResp.status, 200);
     },
   );
 
-  assert.equal(seenCalls.length, 5);
+  assert.equal(seenCalls.length, 8);
+  assert.equal(seenCalls.every((c) => c.hasSignal), true);
+
+  // instant -> gemini-3.5-flash-lite (no thinkingConfig)
   assert.match(seenCalls[0].url, /gemini-3\.5-flash-lite:generateContent$/);
   assert.equal(seenCalls[0].body.generationConfig.thinkingConfig, undefined);
   assert.equal(seenCalls[0].body.generationConfig.maxOutputTokens, 256);
   assert.equal(seenCalls[0].apiKey, 'AIza-server-only');
 
-  assert.match(seenCalls[1].url, /gemini-3\.5-flash-lite:generateContent$/);
-  assert.equal(seenCalls[1].body.generationConfig.thinkingConfig.thinkingBudget, 512);
-  assert.equal(seenCalls[1].body.generationConfig.maxOutputTokens, 768);
+  // medium -> gemini-4-helium (minimal)
+  assert.match(seenCalls[1].url, /gemini-4-helium:generateContent$/);
+  assert.equal(seenCalls[1].body.generationConfig.thinkingConfig.thinkingLevel, 'minimal');
+  assert.equal(seenCalls[1].body.generationConfig.maxOutputTokens, 256);
 
-  assert.match(seenCalls[2].url, /gemini-3-flash-preview:generateContent$/);
-  assert.equal(seenCalls[2].body.generationConfig.thinkingConfig.thinkingBudget, 512);
-  assert.equal(seenCalls[2].body.generationConfig.maxOutputTokens, 768);
+  // high -> gemini-4-helium (medium, +1536 headroom)
+  assert.match(seenCalls[2].url, /gemini-4-helium:generateContent$/);
+  assert.equal(seenCalls[2].body.generationConfig.thinkingConfig.thinkingLevel, 'medium');
+  assert.equal(seenCalls[2].body.generationConfig.maxOutputTokens, 1792);
 
-  assert.match(seenCalls[3].url, /gemini-3-flash-preview:generateContent$/);
-  assert.match(seenCalls[4].url, /gemini-3\.5-flash-lite:generateContent$/);
-  assert.equal(seenCalls[4].body.generationConfig.thinkingConfig.thinkingBudget, 1536);
-  assert.equal(seenCalls[4].body.generationConfig.maxOutputTokens, 1792);
+  // high multi-hop: helium -> hydrogen -> 3.8-flash (low)
+  assert.match(seenCalls[3].url, /gemini-4-helium:generateContent$/);
+  assert.match(seenCalls[4].url, /gemini-4-hydrogen:generateContent$/);
+  assert.equal(seenCalls[4].body.generationConfig.thinkingConfig.thinkingLevel, 'low');
+  assert.match(seenCalls[5].url, /gemini-3\.8-flash:generateContent$/);
+  assert.equal(seenCalls[5].body.generationConfig.thinkingConfig.thinkingLevel, 'low');
+  assert.equal(seenCalls[5].body.generationConfig.maxOutputTokens, 1024);
+
+  // medium fallback: helium (429) -> 3.5-flash (minimal)
+  assert.match(seenCalls[6].url, /gemini-4-helium:generateContent$/);
+  assert.match(seenCalls[7].url, /gemini-3\.5-flash:generateContent$/);
+  assert.equal(seenCalls[7].body.generationConfig.thinkingConfig.thinkingLevel, 'minimal');
+  assert.equal(seenCalls[7].body.generationConfig.maxOutputTokens, 256);
 });
 
 test('enforces app token auth (401), rate limits (429), body cap (413), and upstream errors (502)', async () => {
