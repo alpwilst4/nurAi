@@ -872,18 +872,23 @@ class _GuidancePageState extends State<GuidancePage> {
     }
   }
 
-  Future<void> _loadExplanationForPassage(Passage passage) async {
+  Future<void> _loadExplanationForPassage(
+    Passage passage, {
+    bool forceRefresh = false,
+  }) async {
     final explainer = widget.explainer;
     if (explainer == null) return;
 
     final idKey = passage.id.value;
     final useAi = _effectiveDeviceStatus.canRunLocalLlm;
-    final cached = _explanations[idKey] ?? explainer.peekCached(passage.id);
-    if (cached != null && (cached.isFromLocalAi || !useAi)) {
-      if (_explanations[idKey] == null && mounted) {
-        setState(() => _explanations[idKey] = cached);
+    if (!forceRefresh) {
+      final cached = _explanations[idKey] ?? explainer.peekCached(passage.id);
+      if (cached != null && (cached.isFromLocalAi || !useAi)) {
+        if (_explanations[idKey] == null && mounted) {
+          setState(() => _explanations[idKey] = cached);
+        }
+        return;
       }
-      return;
     }
 
     if (_loadingExplanations.contains(idKey)) return;
@@ -895,6 +900,7 @@ class _GuidancePageState extends State<GuidancePage> {
     final result = await explainer.explainPassage(
       passage,
       useLocalAi: useAi,
+      forceRefresh: forceRefresh,
     );
 
     if (!mounted) return;
@@ -2158,6 +2164,12 @@ class _GuidancePageState extends State<GuidancePage> {
                   PlainTurkishExplanationBox(
                     explanation: explanation,
                     loading: isLoadingExplanation,
+                    onRefresh: _effectiveDeviceStatus.canRunLocalLlm
+                        ? () => _loadExplanationForPassage(
+                              passage,
+                              forceRefresh: true,
+                            )
+                        : null,
                   )
                 else if (explanation == null)
                   OutlinedButton.icon(

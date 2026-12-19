@@ -161,6 +161,24 @@ class _ReaderPageState extends State<ReaderPage> {
     });
   }
 
+  Future<void> _refreshPlainTurkish(Passage passage) async {
+    final key = passage.id.value;
+    final explainer = widget.explainer;
+    if (explainer == null) return;
+
+    setState(() => _loadingExplanations.add(key));
+    final result = await explainer.explainPassage(
+      passage,
+      useLocalAi: widget.isLocalAiReady,
+      forceRefresh: true,
+    );
+    if (!mounted) return;
+    setState(() {
+      _loadingExplanations.remove(key);
+      _explanations[key] = result;
+    });
+  }
+
   void _jumpToIndex(int index) {
     setState(() => _startIndex = index.clamp(0, _passages.length - 1));
     if (_scrollController.hasClients) {
@@ -776,6 +794,9 @@ class _ReaderPageState extends State<ReaderPage> {
                                             _explanations[passage.id.value],
                                         loading: isExplainLoading,
                                         showEmptyHint: true,
+                                        onRefresh: widget.isLocalAiReady
+                                            ? () => _refreshPlainTurkish(passage)
+                                            : null,
                                       ),
                                     ],
                                     const SizedBox(height: 12),
