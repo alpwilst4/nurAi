@@ -1,6 +1,27 @@
 import 'package:core_domain/core_domain.dart';
 import 'package:corpus_domain/corpus_domain.dart';
 
+/// Live deterministic execution stage emitted while composing a grounded guidance reply.
+enum GuidanceProgressStage {
+  searching,
+  verifying,
+  composing,
+}
+
+/// Real-time progress snapshot emitted before LLM generation completes so the UI can
+/// show actual found Risale-i Nur works and an honest waiting experience.
+final class GuidanceProgressUpdate {
+  const GuidanceProgressUpdate({
+    required this.stage,
+    this.matchedWorkTitles = const <String>[],
+    this.matchedPassageCount = 0,
+  });
+
+  final GuidanceProgressStage stage;
+  final List<String> matchedWorkTitles;
+  final int matchedPassageCount;
+}
+
 /// Intent of the current user turn within a Stateless Re-Grounding conversation.
 enum FollowUpIntent {
   /// Standard fresh question or specific topical follow-up.

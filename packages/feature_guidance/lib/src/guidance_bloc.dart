@@ -85,6 +85,23 @@ final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
     final result = await _answerNarrative.execute(
       query: query,
       deviceStatus: deviceStatus,
+      onProgress: (update) {
+        if (update.stage == GuidanceProgressStage.composing && !emit.isDone) {
+          emit(
+            GuidanceProcessing(
+              anchorThemeCodes: priorState.anchorThemeCodes,
+              turnCount: turnCount,
+              anchorUserText: priorState.anchorUserText ?? query.userText,
+              shownPassageIds: priorState.shownPassageIds,
+              shownCardIds: priorState.shownCardIds,
+              continuationPivotPassageId: priorState.continuationPivotPassageId,
+              stage: update.stage,
+              matchedWorkTitles: update.matchedWorkTitles,
+              matchedPassageCount: update.matchedPassageCount,
+            ),
+          );
+        }
+      },
     );
 
     result.fold(
