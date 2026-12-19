@@ -63,11 +63,12 @@ final class AnswerNarrativeUseCase {
       if (freshThemes.isEmpty) ...query.anchorThemeCodes,
     }.toList(growable: false);
 
-    // Stage 3: Hybrid local retrieval from signed read-only corpus.
+    // Stage 3: Hybrid local retrieval from signed read-only corpus (strictly Turkish canonical edition).
     final searchResult = await _hybridSearch.searchPassages(
       query: query.userText,
       themeCodes: mergedThemes,
       limit: 5,
+      langCode: 'tr',
     );
     if (searchResult case FailureResult<List<VerifiedCitation>, DomainFailure>(:final failure)) {
       return FailureResult<GroundedAnswer, DomainFailure>(failure);

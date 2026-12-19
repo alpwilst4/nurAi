@@ -4,9 +4,17 @@ import 'entities.dart';
 
 /// ISP Port 1: Read-only access to canonical works, passages, and surrounding context.
 abstract interface class CorpusReadPort {
-  Future<Result<List<WorkSummary>, DomainFailure>> listWorks();
+  Future<Result<List<WorkSummary>, DomainFailure>> listWorks({
+    String? langCode,
+  });
 
   Future<Result<List<Passage>, DomainFailure>> listPassagesForWork(
+    String workId, {
+    String? langCode,
+  });
+
+  /// Lists distinct licensed canonical language codes available for [workId] (e.g. `['tr', 'ar', 'en']`).
+  Future<Result<List<String>, DomainFailure>> listAvailableLanguagesForWork(
     String workId,
   );
 
@@ -29,6 +37,7 @@ abstract interface class HybridSearchPort {
     required String query,
     required List<String> themeCodes,
     int limit = 5,
+    String? langCode,
   });
 }
 
@@ -44,6 +53,12 @@ abstract interface class SituationGraphPort {
 /// ISP Port 4: Lexicon lookup independent of chatbot/AI.
 abstract interface class LexiconLookupPort {
   Future<Result<List<LexiconEntry>, DomainFailure>> lookupTerm(String rawTerm);
+
+  /// Scans [text] offline for known Ottoman/Risale lexicon headwords using word boundaries.
+  Future<Result<List<LexiconEntry>, DomainFailure>> findTermsInText(
+    String text, {
+    int limit = 10,
+  });
 }
 
 /// ISP Port 5: On-device quantized INT8 query embedder (e.g., EmbeddingGemma / multilingual-e5-small).

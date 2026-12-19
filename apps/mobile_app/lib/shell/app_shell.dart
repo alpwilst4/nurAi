@@ -15,10 +15,12 @@ import '../features/library/library_page.dart';
 import '../features/packages/pack_and_model_manager_page.dart';
 import '../features/reader/reader_page.dart';
 import '../features/saved/saved_page.dart';
+import '../features/settings/settings_page.dart';
 import '../services/edge_worker_http_clients.dart';
 import '../services/native_device_runtime_bridge.dart';
 import '../services/on_device_speech_service.dart';
 import '../services/pack_and_model_manager.dart';
+import '../services/passage_plain_turkish_explainer.dart';
 import '../theme/app_theme.dart';
 
 class AppShell extends StatefulWidget {
@@ -39,6 +41,8 @@ class _AppShellState extends State<AppShell> {
   int _selectedIndex = 0;
   late final GuidanceBloc _guidanceBloc;
   final ValueNotifier<int> _vaultRevision = ValueNotifier<int>(0);
+  final ValueNotifier<String?> _pendingGuidancePrompt =
+      ValueNotifier<String?>(null);
 
   @override
   void initState() {
@@ -49,6 +53,7 @@ class _AppShellState extends State<AppShell> {
   @override
   void dispose() {
     _vaultRevision.dispose();
+    _pendingGuidancePrompt.dispose();
     _guidanceBloc.close();
     super.dispose();
   }
@@ -67,12 +72,37 @@ class _AppShellState extends State<AppShell> {
     );
   }
 
-  void _openReader({required String workId, PassageId? initialPassageId}) {
+  void _openSettings() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => SettingsPage(
+          settingsController: widget.settingsController,
+          onOpenPackManager: _openPackManager,
+        ),
+      ),
+    );
+  }
+
+  void _openGuidanceTab({String? initialPrompt}) {
+    setState(() => _selectedIndex = 2);
+    if (initialPrompt != null && initialPrompt.trim().isNotEmpty) {
+      _pendingGuidancePrompt.value = initialPrompt.trim();
+    }
+  }
+
+  void _openReader({
+    required String workId,
+    PassageId? initialPassageId,
+    String? langCode,
+  }) {
+    final effectiveLang =
+        langCode ?? widget.settingsController.value.selectedLangCode;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => ReaderPage(
           workId: workId,
           initialPassageId: initialPassageId,
+          initialLangCode: effectiveLang,
           corpusReadPort: widget.locator<CorpusReadPort>(),
           lexiconPort: widget.locator<LexiconLookupPort>(),
           alignmentPort: widget.locator<PassageAlignmentPort>(),
@@ -80,6 +110,9 @@ class _AppShellState extends State<AppShell> {
           audioPort: widget.locator<AudioPlaybackPort>(),
           integrityVerifier: widget.locator<CitationIntegrityVerifier>(),
           settingsController: widget.settingsController,
+          explainer: widget.locator<PassagePlainTurkishExplainer>(),
+          isLocalAiReady:
+              widget.locator<PackAndModelManager>().isLocalModelReady,
           feedbackClient: widget.locator<ZeroPiiFeedbackClientPort>(),
           onVaultChanged: _notifyVaultChanged,
         ),
@@ -96,6 +129,9 @@ class _AppShellState extends State<AppShell> {
 
   @override
   Widget build(BuildContext context) {
+    final manager = widget.locator<PackAndModelManager>();
+    final explainer = widget.locator<PassagePlainTurkishExplainer>();
+
     final pages = <Widget>[
       HomePage(
         corpusReadPort: widget.locator<CorpusReadPort>(),
@@ -103,28 +139,37 @@ class _AppShellState extends State<AppShell> {
         audioPort: widget.locator<AudioPlaybackPort>(),
         settingsController: widget.settingsController,
         onOpenReader: _openReader,
-        onOpenGuidanceTab: () => _switchTab(2),
-        onOpenPackManager: _openPackManager,
+        onOpenGuidanceTab: _openGuidanceTab,
+        onOpenLibraryTab: () => _switchTab(1),
+        onOpenSettings: _openSettings,
       ),
       LibraryPage(
         corpusReadPort: widget.locator<CorpusReadPort>(),
+        settingsController: widget.settingsController,
         onOpenReader: _openReader,
+        onOpenSettings: _openSettings,
       ),
       GuidancePage(
         onOpenReader: _openReader,
         speechInputPort: widget.locator<OnDeviceSpeechInputPort>(),
         telemetryPort: widget.locator<DeviceTelemetryPort>(),
         feedbackClient: widget.locator<ZeroPiiFeedbackClientPort>(),
-        onOpenPackManager: _openPackManager,
-        initialLocalModelInstalled:
-            widget.locator<PackAndModelManager>().isLocalModelReady,
+        explainer: explainer,
+        lexiconPort: widget.locator<LexiconLookupPort>(),
+        onOpenSettings: _openSettings,
+        initialLocalModelInstalled: manager.isLocalModelReady,
+        pendingPromptListenable: _pendingGuidancePrompt,
       ),
       SavedPage(
         vaultPort: widget.locator<PersonalVaultPort>(),
         vaultCryptoPort: widget.locator<VaultCryptoPort>(),
         corpusReadPort: widget.locator<CorpusReadPort>(),
         vaultRevision: _vaultRevision,
-        onOpenReader: _openReader,
+        onOpenReader: ({required String workId, PassageId? initialPassageId}) =>
+            _openReader(
+          workId: workId,
+          initialPassageId: initialPassageId,
+        ),
         e2eeSyncClient: widget.locator<E2eeSyncClientPort>(),
       ),
     ];
@@ -153,22 +198,22 @@ class _AppShellState extends State<AppShell> {
           destinations: const <NavigationDestination>[
             NavigationDestination(
               icon: Icon(Icons.home_outlined),
-              selectedIcon: Icon(Icons.home),
+              selectedIcon: Icon(Icons.home_rounded),
               label: 'Ana Sayfa',
             ),
             NavigationDestination(
               icon: Icon(Icons.menu_book_outlined),
-              selectedIcon: Icon(Icons.menu_book),
+              selectedIcon: Icon(Icons.menu_book_rounded),
               label: 'Kitaplar',
             ),
             NavigationDestination(
-              icon: Icon(Icons.psychology_alt_outlined),
-              selectedIcon: Icon(Icons.psychology_alt),
+              icon: Icon(Icons.auto_awesome_outlined),
+              selectedIcon: Icon(Icons.auto_awesome_rounded),
               label: 'Sor',
             ),
             NavigationDestination(
-              icon: Icon(Icons.bookmark_border),
-              selectedIcon: Icon(Icons.bookmark),
+              icon: Icon(Icons.bookmark_border_rounded),
+              selectedIcon: Icon(Icons.bookmark_rounded),
               label: 'Kaydedilenler',
             ),
           ],

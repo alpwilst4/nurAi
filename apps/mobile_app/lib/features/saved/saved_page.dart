@@ -209,84 +209,164 @@ class _SavedPageState extends State<SavedPage> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return RefreshIndicator(
-      onRefresh: _refresh,
-      child: ListView(
-        padding: const EdgeInsets.all(16),
-        children: <Widget>[
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 8,
-            runSpacing: 8,
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 860),
+        child: RefreshIndicator(
+          onRefresh: _refresh,
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(20, 18, 20, 28),
             children: <Widget>[
-              Text(
-                'Kaydedilenler',
-                style: theme.textTheme.titleLarge?.copyWith(
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
+              Row(
                 children: <Widget>[
-                  OutlinedButton.icon(
-                    key: const Key('saved_e2ee_backup_button'),
-                    onPressed: _createEncryptedBackup,
-                    icon: const Icon(Icons.enhanced_encryption, size: 18),
-                    label: const Text('Şifreli Yedek'),
-                  ),
-                  OutlinedButton.icon(
-                    key: const Key('saved_e2ee_restore_button'),
-                    onPressed: _openRestoreDialog,
-                    icon: const Icon(Icons.restore, size: 18),
-                    label: const Text('Geri Yükle'),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          'Kaydedilenler',
+                          style: theme.textTheme.titleLarge?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Yer imleriniz ve notlarınız yalnızca cihazınızda saklanır.',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.outline,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                   IconButton(
                     tooltip: 'Yenile',
                     onPressed: _refresh,
-                    icon: const Icon(Icons.refresh),
+                    icon: const Icon(Icons.refresh_rounded),
                   ),
                 ],
               ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            'Yer imleri ve kişisel notlar yayın paketinden tamamen ayrı yerel user_vault.db kasasında saklanır.',
-            style: theme.textTheme.bodySmall,
-          ),
-          const SizedBox(height: 16),
-          if (_loading)
-            const Center(child: CircularProgressIndicator())
-          else if (_bookmarks.isEmpty)
-            const Card(
-              child: Padding(
-                padding: EdgeInsets.all(16),
-                child: Text(
-                  'Henüz kaydedilmiş pasaj yok. Okuyucuda "Kaydet" düğmesine dokunarak yer imi ekleyebilirsiniz.',
-                ),
-              ),
-            )
-          else
-            ..._bookmarks.map(
-              (bm) => Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: Card(
-                  child: ListTile(
-                    title: Text(bm.label ?? bm.passageId.value),
-                    subtitle: Text('Konum: ${bm.passageId.value}'),
-                    onTap: () => _openBookmark(bm),
-                    trailing: IconButton(
-                      tooltip: 'Sil',
-                      icon: const Icon(Icons.delete_outline),
-                      onPressed: () => _deleteBookmark(bm.bookmarkId),
+              const SizedBox(height: 18),
+              if (_loading)
+                const Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(24),
+                    child: CircularProgressIndicator(),
+                  ),
+                )
+              else if (_bookmarks.isEmpty)
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      children: <Widget>[
+                        Icon(
+                          Icons.bookmark_border_rounded,
+                          size: 36,
+                          color: theme.colorScheme.outline,
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          'Henüz kaydedilmiş bir pasaj yok',
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Okuma sırasında Kaydet düğmesine dokunarak önemli yerleri burada toplayabilirsiniz.',
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.outline,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              else
+                ..._bookmarks.map(
+                  (bm) => Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Card(
+                      child: ListTile(
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 8,
+                        ),
+                        leading: Icon(
+                          Icons.bookmark_rounded,
+                          color: theme.colorScheme.primary,
+                        ),
+                        title: Text(
+                          bm.label ?? bm.passageId.value,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        onTap: () => _openBookmark(bm),
+                        trailing: IconButton(
+                          tooltip: 'Kaldır',
+                          icon: const Icon(Icons.delete_outline_rounded),
+                          onPressed: () => _deleteBookmark(bm.bookmarkId),
+                        ),
+                      ),
                     ),
                   ),
                 ),
+              const SizedBox(height: 18),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          Icon(
+                            Icons.lock_outline_rounded,
+                            size: 18,
+                            color: theme.colorScheme.primary,
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            'Şifreli Yedekleme',
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Yer imlerinizi yalnızca sizin kurtarma kodunuzla açılan şifreli yedek olarak dışa aktarabilir veya geri yükleyebilirsiniz.',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 8,
+                        children: <Widget>[
+                          OutlinedButton.icon(
+                            key: const Key('saved_e2ee_backup_button'),
+                            onPressed: _createEncryptedBackup,
+                            icon: const Icon(Icons.enhanced_encryption_outlined, size: 18),
+                            label: const Text('Şifreli Yedek Oluştur'),
+                          ),
+                          OutlinedButton.icon(
+                            key: const Key('saved_e2ee_restore_button'),
+                            onPressed: _openRestoreDialog,
+                            icon: const Icon(Icons.restore_rounded, size: 18),
+                            label: const Text('Yedekten Geri Yükle'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
               ),
-            ),
-        ],
+            ],
+          ),
+        ),
       ),
     );
   }
