@@ -1,6 +1,5 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:guidance_domain/guidance_domain.dart';
 
 import '../../services/ai_provider_config.dart';
 import '../../services/chatgpt_oauth_service.dart';
@@ -633,54 +632,6 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ),
             ],
-            const Divider(height: 24),
-            Text(
-              'Yanıt Derinliği ve Düşünme Seviyesi',
-              style: theme.textTheme.titleSmall?.copyWith(
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              AiProviderSettings.reasoningEffortDescriptionTr(
-                aiCfg.reasoningEffort,
-              ),
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.outline,
-              ),
-            ),
-            const SizedBox(height: 10),
-            SizedBox(
-              width: double.infinity,
-              child: SegmentedButton<ReasoningEffort>(
-                key: const Key('settings_reasoning_effort_selector'),
-                showSelectedIcon: false,
-                segments: const <ButtonSegment<ReasoningEffort>>[
-                  ButtonSegment<ReasoningEffort>(
-                    value: ReasoningEffort.instant,
-                    label: Text('Instant'),
-                  ),
-                  ButtonSegment<ReasoningEffort>(
-                    value: ReasoningEffort.medium,
-                    label: Text('Medium'),
-                  ),
-                  ButtonSegment<ReasoningEffort>(
-                    value: ReasoningEffort.high,
-                    label: Text('High'),
-                  ),
-                  ButtonSegment<ReasoningEffort>(
-                    value: ReasoningEffort.extraHigh,
-                    label: Text('Extra High'),
-                  ),
-                ],
-                selected: <ReasoningEffort>{aiCfg.reasoningEffort},
-                onSelectionChanged: (sel) {
-                  if (sel.isNotEmpty) {
-                    provider.setReasoningEffort(sel.first);
-                  }
-                },
-              ),
-            ),
             if (_providerStatusMessage != null) ...<Widget>[
               const SizedBox(height: 10),
               Text(

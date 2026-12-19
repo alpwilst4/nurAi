@@ -45,11 +45,7 @@ final class AnswerNarrativeUseCase {
   Future<Result<GroundedAnswer, DomainFailure>> execute({
     required NarrativeQuery query,
     required DeviceRuntimeStatus deviceStatus,
-    void Function(GuidanceProgressUpdate update)? onProgress,
   }) async {
-    onProgress?.call(
-      const GuidanceProgressUpdate(stage: GuidanceProgressStage.searching),
-    );
     // Stage 1: Deterministic Safety Firewall BEFORE any search or LLM execution.
     final triage = _safetyTriage.evaluate(query.userText);
     if (triage.blocksGeneration) {
@@ -160,24 +156,12 @@ final class AnswerNarrativeUseCase {
       boundaryNotice: boundaryNotice,
       responseIntent: intent,
       anchorUserText: effectiveAnchorUserText,
-      reasoningEffort: query.reasoningEffort,
     );
 
     // Stage 5: LSP Device Routing with automatic safe fallback to EditorCardOnlyResponder.
     if (!deviceStatus.canRunLocalLlm) {
       return _editorCardResponder.composeAnswer(request);
     }
-
-    final distinctWorks = <String>{
-      for (final c in verifiedCitations) c.passage.workTitle,
-    }.toList(growable: false);
-    onProgress?.call(
-      GuidanceProgressUpdate(
-        stage: GuidanceProgressStage.composing,
-        matchedWorkTitles: distinctWorks,
-        matchedPassageCount: verifiedCitations.length,
-      ),
-    );
 
     final llmResult = await _localLlmResponder.composeAnswer(request);
     return llmResult.fold(

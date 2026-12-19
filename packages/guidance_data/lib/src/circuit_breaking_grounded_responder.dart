@@ -25,22 +25,16 @@ final class CircuitBreakingGroundedResponder implements GroundedResponderPort {
     required GroundedResponderPort safeFallbackResponder,
     this.maxConsecutiveFailures = 2,
     this.maxAcceptableLatencyMs = 8000,
-    this.cooldownDuration = const Duration(seconds: 45),
-    DateTime Function()? clock,
   })  : _primary = primaryLlmResponder,
-        _fallback = safeFallbackResponder,
-        _clock = clock ?? DateTime.now;
+        _fallback = safeFallbackResponder;
 
   final GroundedResponderPort _primary;
   final GroundedResponderPort _fallback;
   final int maxConsecutiveFailures;
   final int maxAcceptableLatencyMs;
-  final Duration cooldownDuration;
-  final DateTime Function() _clock;
 
   int _consecutiveFailures = 0;
   bool _circuitOpen = false;
-  DateTime? _openedAt;
   int? _lastLatencyMs;
   String? _tripReason;
 
@@ -54,7 +48,6 @@ final class CircuitBreakingGroundedResponder implements GroundedResponderPort {
   void resetCircuit() {
     _consecutiveFailures = 0;
     _circuitOpen = false;
-    _openedAt = null;
     _tripReason = null;
   }
 
@@ -63,16 +56,7 @@ final class CircuitBreakingGroundedResponder implements GroundedResponderPort {
     GroundedResponseRequest request,
   ) async {
     if (_circuitOpen) {
-      final openedAt = _openedAt;
-      final canHalfOpen = openedAt != null &&
-          cooldownDuration > Duration.zero &&
-          _clock().difference(openedAt) >= cooldownDuration;
-      if (!canHalfOpen) {
-        return _fallback.composeAnswer(request);
-      }
-      // Half-open probe after cooldown: let one request try recovery.
-      _circuitOpen = false;
-      _openedAt = null;
+      return _fallback.composeAnswer(request);
     }
 
     final sw = Stopwatch()..start();
@@ -85,18 +69,10 @@ final class CircuitBreakingGroundedResponder implements GroundedResponderPort {
       return _fallback.composeAnswer(request);
     }
 
-    final effectiveLimitMs = switch (request.reasoningEffort) {
-      ReasoningEffort.instant => maxAcceptableLatencyMs,
-      ReasoningEffort.medium => maxAcceptableLatencyMs,
-      ReasoningEffort.high => (maxAcceptableLatencyMs * 1.5).round(),
-      ReasoningEffort.extraHigh => maxAcceptableLatencyMs * 2,
-    };
-
-    if (_lastLatencyMs! > effectiveLimitMs) {
+    if (_lastLatencyMs! > maxAcceptableLatencyMs) {
       _recordFailure('latency_threshold_exceeded_${_lastLatencyMs}ms');
     } else {
       _consecutiveFailures = 0;
-      _tripReason = null;
     }
 
     return res;
@@ -106,7 +82,6 @@ final class CircuitBreakingGroundedResponder implements GroundedResponderPort {
     _consecutiveFailures++;
     if (_consecutiveFailures >= maxConsecutiveFailures) {
       _circuitOpen = true;
-      _openedAt = _clock();
       _tripReason = reason;
     }
   }

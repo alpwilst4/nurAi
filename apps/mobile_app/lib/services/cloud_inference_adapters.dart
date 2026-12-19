@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:core_domain/core_domain.dart';
 import 'package:guidance_data/guidance_data.dart';
-import 'package:guidance_domain/guidance_domain.dart';
 import 'package:http/http.dart' as http;
 
 /// Official OpenAI Responses API adapter for "Sign in with ChatGPT" OAuth tokens
@@ -48,8 +47,7 @@ final class OpenAiResponsesInferenceAdapter
     required String systemInstruction,
     required String promptPayload,
     required int maxOutputTokens,
-    double temperature = 0.5,
-    ReasoningEffort reasoningEffort = ReasoningEffort.medium,
+    double temperature = 0.45,
   }) async {
     final token = (await _tokenProvider())?.trim() ?? '';
     if (token.isEmpty) {
@@ -61,71 +59,49 @@ final class OpenAiResponsesInferenceAdapter
     try {
       final resolvedModel = (await _modelResolver(token)).trim();
       final modelSlug = resolvedModel.isNotEmpty ? resolvedModel : 'gpt-5-mini';
-      final effectiveTimeout = _timeoutForEffort(reasoningEffort, timeout);
-      final effortCandidates = _openAiEffortFallbackChain(reasoningEffort);
 
-      http.Response? lastResp;
-      for (final effortValue in effortCandidates) {
-        final payload = <String, Object?>{
-          'model': modelSlug,
-          'instructions': systemInstruction,
-          'input': <Map<String, Object?>>[
-            <String, Object?>{
-              'type': 'message',
-              'role': 'user',
-              'content': <Map<String, String>>[
-                <String, String>{
-                  'type': 'input_text',
-                  'text': promptPayload,
+      final resp = await _client
+          .post(
+            _endpoint,
+            headers: <String, String>{
+              'authorization': 'Bearer $token',
+              'content-type': 'application/json',
+              'accept': 'text/event-stream, application/json',
+            },
+            body: jsonEncode(<String, Object?>{
+              'model': modelSlug,
+              'instructions': systemInstruction,
+              'input': <Map<String, Object?>>[
+                <String, Object?>{
+                  'type': 'message',
+                  'role': 'user',
+                  'content': <Map<String, String>>[
+                    <String, String>{
+                      'type': 'input_text',
+                      'text': promptPayload,
+                    },
+                  ],
                 },
               ],
-            },
-          ],
-          'store': false,
-          'stream': true,
-          if (effortValue != null)
-            'reasoning': <String, String>{'effort': effortValue},
-        };
+              'store': false,
+              'stream': true,
+            }),
+          )
+          .timeout(timeout);
 
-        final resp = await _client
-            .post(
-              _endpoint,
-              headers: <String, String>{
-                'authorization': 'Bearer $token',
-                'content-type': 'application/json',
-                'accept': 'text/event-stream, application/json',
-              },
-              body: jsonEncode(payload),
-            )
-            .timeout(effectiveTimeout);
-        lastResp = resp;
-
-        if (resp.statusCode == 200) {
-          final bodyText = utf8.decode(resp.bodyBytes, allowMalformed: true);
-          return _parseResponsesPayload(bodyText);
-        }
-
-        // Only retry with a lower/omitted reasoning effort if HTTP 400 complains about reasoning/effort.
-        final detail = _extractApiErrorDetail(resp.bodyBytes).toLowerCase();
-        final isReasoningUnsupported = resp.statusCode == 400 &&
-            (detail.contains('reasoning') ||
-                detail.contains('effort') ||
-                detail.contains('xhigh') ||
-                detail.contains('none'));
-        if (!isReasoningUnsupported) {
-          break;
-        }
+      if (resp.statusCode != 200) {
+        final detail = _extractApiErrorDetail(resp.bodyBytes);
+        return FailureResult<String, DomainFailure>(
+          InferenceUnavailableFailure(
+            detail.isNotEmpty
+                ? 'ChatGPT API HTTP ${resp.statusCode} döndürdü: $detail'
+                : 'ChatGPT API HTTP ${resp.statusCode} döndürdü.',
+          ),
+        );
       }
 
-      final failedResp = lastResp!;
-      final detail = _extractApiErrorDetail(failedResp.bodyBytes);
-      return FailureResult<String, DomainFailure>(
-        InferenceUnavailableFailure(
-          detail.isNotEmpty
-              ? 'ChatGPT API HTTP ${failedResp.statusCode} döndürdü: $detail'
-              : 'ChatGPT API HTTP ${failedResp.statusCode} döndürdü.',
-        ),
-      );
+      final bodyText = utf8.decode(resp.bodyBytes, allowMalformed: true);
+      return _parseResponsesPayload(bodyText);
     } catch (e) {
       return FailureResult<String, DomainFailure>(
         InferenceUnavailableFailure('ChatGPT bağlantı hatası: $e'),
@@ -284,8 +260,7 @@ final class OpenAiCompatibleInferenceAdapter
     required String systemInstruction,
     required String promptPayload,
     required int maxOutputTokens,
-    double temperature = 0.5,
-    ReasoningEffort reasoningEffort = ReasoningEffort.medium,
+    double temperature = 0.45,
   }) async {
     final token = (await _tokenProvider())?.trim() ?? '';
     if (token.isEmpty) {
@@ -295,53 +270,27 @@ final class OpenAiCompatibleInferenceAdapter
     }
 
     try {
-      final supportsReasoning = _isOpenAiReasoningModel(model);
-      final effortCandidates = supportsReasoning
-          ? _openAiEffortFallbackChain(reasoningEffort)
-          : const <String?>[null];
-      final effectiveTimeout = _timeoutForEffort(reasoningEffort, timeout);
+      final resp = await _client
+          .post(
+            _endpoint,
+            headers: <String, String>{
+              'authorization': 'Bearer $token',
+              'content-type': 'application/json',
+              'accept': 'application/json',
+            },
+            body: jsonEncode(<String, Object?>{
+              'model': model,
+              'temperature': temperature,
+              'max_tokens': maxOutputTokens,
+              'response_format': const <String, String>{'type': 'json_object'},
+              'messages': <Map<String, String>>[
+                <String, String>{'role': 'system', 'content': systemInstruction},
+                <String, String>{'role': 'user', 'content': promptPayload},
+              ],
+            }),
+          )
+          .timeout(timeout);
 
-      http.Response? lastResp;
-      for (final effortValue in effortCandidates) {
-        final bodyMap = <String, Object?>{
-          'model': model,
-          if (!supportsReasoning) 'temperature': temperature,
-          if (supportsReasoning)
-            'max_completion_tokens': maxOutputTokens
-          else
-            'max_tokens': maxOutputTokens,
-          'response_format': const <String, String>{'type': 'json_object'},
-          if (effortValue != null) 'reasoning_effort': effortValue,
-          'messages': <Map<String, String>>[
-            <String, String>{'role': 'system', 'content': systemInstruction},
-            <String, String>{'role': 'user', 'content': promptPayload},
-          ],
-        };
-
-        final resp = await _client
-            .post(
-              _endpoint,
-              headers: <String, String>{
-                'authorization': 'Bearer $token',
-                'content-type': 'application/json',
-                'accept': 'application/json',
-              },
-              body: jsonEncode(bodyMap),
-            )
-            .timeout(effectiveTimeout);
-        lastResp = resp;
-        if (resp.statusCode == 200) break;
-        final detail = _extractApiErrorDetail(resp.bodyBytes).toLowerCase();
-        if (resp.statusCode != 400 ||
-            (!detail.contains('reasoning') &&
-                !detail.contains('effort') &&
-                !detail.contains('xhigh') &&
-                !detail.contains('none'))) {
-          break;
-        }
-      }
-
-      final resp = lastResp!;
       if (resp.statusCode != 200) {
         final detail = _extractApiErrorDetail(resp.bodyBytes);
         return FailureResult<String, DomainFailure>(
@@ -416,8 +365,7 @@ final class GeminiApiInferenceAdapter
     required String systemInstruction,
     required String promptPayload,
     required int maxOutputTokens,
-    double temperature = 0.5,
-    ReasoningEffort reasoningEffort = ReasoningEffort.medium,
+    double temperature = 0.45,
   }) async {
     final cleanKey = apiKey.trim();
     if (cleanKey.isEmpty) {
@@ -430,55 +378,36 @@ final class GeminiApiInferenceAdapter
       'https://generativelanguage.googleapis.com/v1beta/models/${Uri.encodeComponent(model)}:generateContent',
     );
     try {
-      final supportsThinking = _isGeminiThinkingModel(model);
-      final thinkingBudget = _geminiThinkingBudget(reasoningEffort);
-      final effectiveTimeout = _timeoutForEffort(reasoningEffort, timeout);
-
-      Future<http.Response> sendRequest({required bool includeThinking}) {
-        final genConfig = <String, Object?>{
-          'temperature': temperature,
-          'maxOutputTokens': includeThinking && thinkingBudget > 0
-              ? maxOutputTokens + thinkingBudget
-              : maxOutputTokens,
-          'responseMimeType': 'application/json',
-          if (includeThinking)
-            'thinkingConfig': <String, int>{'thinkingBudget': thinkingBudget},
-        };
-        return _client
-            .post(
-              uri,
-              headers: <String, String>{
-                'x-goog-api-key': cleanKey,
-                'content-type': 'application/json',
-                'accept': 'application/json',
+      final resp = await _client
+          .post(
+            uri,
+            headers: <String, String>{
+              'x-goog-api-key': cleanKey,
+              'content-type': 'application/json',
+              'accept': 'application/json',
+            },
+            body: jsonEncode(<String, Object?>{
+              'system_instruction': <String, Object?>{
+                'parts': <Map<String, String>>[
+                  <String, String>{'text': systemInstruction},
+                ],
               },
-              body: jsonEncode(<String, Object?>{
-                'system_instruction': <String, Object?>{
+              'contents': <Map<String, Object?>>[
+                <String, Object?>{
+                  'role': 'user',
                   'parts': <Map<String, String>>[
-                    <String, String>{'text': systemInstruction},
+                    <String, String>{'text': promptPayload},
                   ],
                 },
-                'contents': <Map<String, Object?>>[
-                  <String, Object?>{
-                    'role': 'user',
-                    'parts': <Map<String, String>>[
-                      <String, String>{'text': promptPayload},
-                    ],
-                  },
-                ],
-                'generationConfig': genConfig,
-              }),
-            )
-            .timeout(effectiveTimeout);
-      }
-
-      var resp = await sendRequest(includeThinking: supportsThinking);
-      if (resp.statusCode == 400 && supportsThinking) {
-        final detail = _extractApiErrorDetail(resp.bodyBytes).toLowerCase();
-        if (detail.contains('thinking')) {
-          resp = await sendRequest(includeThinking: false);
-        }
-      }
+              ],
+              'generationConfig': <String, Object?>{
+                'temperature': temperature,
+                'maxOutputTokens': maxOutputTokens,
+                'responseMimeType': 'application/json',
+              },
+            }),
+          )
+          .timeout(timeout);
 
       if (resp.statusCode != 200) {
         final detail = _extractApiErrorDetail(resp.bodyBytes);
@@ -511,20 +440,13 @@ final class GeminiApiInferenceAdapter
           InferenceUnavailableFailure('Gemini metin parçası boş.'),
         );
       }
-      final buf = StringBuffer();
-      for (final part in parts) {
-        if (part is! Map<String, Object?>) continue;
-        if (part['thought'] == true) continue;
-        final partText = part['text'];
-        if (partText is String) buf.write(partText);
-      }
-      final text = buf.toString().trim();
-      if (text.isEmpty) {
+      final text = (parts.first as Map<String, Object?>?)?['text'];
+      if (text is! String || text.trim().isEmpty) {
         return const FailureResult<String, DomainFailure>(
           InferenceUnavailableFailure('Gemini metin içeriği boş.'),
         );
       }
-      return Success<String, DomainFailure>(text);
+      return Success<String, DomainFailure>(text.trim());
     } catch (e) {
       return FailureResult<String, DomainFailure>(
         InferenceUnavailableFailure('Gemini bağlantı hatası: $e'),
@@ -568,8 +490,7 @@ final class ClaudeApiInferenceAdapter
     required String systemInstruction,
     required String promptPayload,
     required int maxOutputTokens,
-    double temperature = 0.5,
-    ReasoningEffort reasoningEffort = ReasoningEffort.medium,
+    double temperature = 0.45,
   }) async {
     final cleanKey = apiKey.trim();
     if (cleanKey.isEmpty) {
@@ -579,47 +500,26 @@ final class ClaudeApiInferenceAdapter
     }
 
     try {
-      final thinkingBudget = _claudeThinkingBudget(reasoningEffort);
-      final effectiveTimeout = _timeoutForEffort(reasoningEffort, timeout);
-
-      Future<http.Response> sendRequest({required bool includeThinking}) {
-        final useThinking = includeThinking && thinkingBudget > 0;
-        return _client
-            .post(
-              Uri.parse('https://api.anthropic.com/v1/messages'),
-              headers: <String, String>{
-                'x-api-key': cleanKey,
-                'anthropic-version': '2023-06-01',
-                'content-type': 'application/json',
-                'accept': 'application/json',
-              },
-              body: jsonEncode(<String, Object?>{
-                'model': model,
-                'max_tokens': useThinking
-                    ? maxOutputTokens + thinkingBudget
-                    : maxOutputTokens,
-                if (!useThinking) 'temperature': temperature,
-                if (useThinking)
-                  'thinking': <String, Object?>{
-                    'type': 'enabled',
-                    'budget_tokens': thinkingBudget,
-                  },
-                'system': systemInstruction,
-                'messages': <Map<String, String>>[
-                  <String, String>{'role': 'user', 'content': promptPayload},
-                ],
-              }),
-            )
-            .timeout(effectiveTimeout);
-      }
-
-      var resp = await sendRequest(includeThinking: thinkingBudget > 0);
-      if (resp.statusCode == 400 && thinkingBudget > 0) {
-        final detail = _extractApiErrorDetail(resp.bodyBytes).toLowerCase();
-        if (detail.contains('thinking')) {
-          resp = await sendRequest(includeThinking: false);
-        }
-      }
+      final resp = await _client
+          .post(
+            Uri.parse('https://api.anthropic.com/v1/messages'),
+            headers: <String, String>{
+              'x-api-key': cleanKey,
+              'anthropic-version': '2023-06-01',
+              'content-type': 'application/json',
+              'accept': 'application/json',
+            },
+            body: jsonEncode(<String, Object?>{
+              'model': model,
+              'max_tokens': maxOutputTokens,
+              'temperature': temperature,
+              'system': systemInstruction,
+              'messages': <Map<String, String>>[
+                <String, String>{'role': 'user', 'content': promptPayload},
+              ],
+            }),
+          )
+          .timeout(timeout);
 
       if (resp.statusCode != 200) {
         final detail = _extractApiErrorDetail(resp.bodyBytes);
@@ -688,54 +588,4 @@ String _extractApiErrorDetail(List<int> bodyBytes) {
     }
   } catch (_) {}
   return '';
-}
-
-List<String?> _openAiEffortFallbackChain(ReasoningEffort effort) {
-  return switch (effort) {
-    ReasoningEffort.instant => const <String?>['none', 'low', null],
-    ReasoningEffort.medium => const <String?>['medium', null],
-    ReasoningEffort.high => const <String?>['high', null],
-    ReasoningEffort.extraHigh => const <String?>['xhigh', 'high', null],
-  };
-}
-
-bool _isOpenAiReasoningModel(String model) {
-  final lower = model.trim().toLowerCase();
-  return lower.startsWith('gpt-5') ||
-      lower.startsWith('o1') ||
-      lower.startsWith('o3') ||
-      lower.startsWith('o4');
-}
-
-bool _isGeminiThinkingModel(String model) {
-  final lower = model.trim().toLowerCase();
-  return lower.startsWith('gemini-2.5') || lower.startsWith('gemini-3');
-}
-
-int _geminiThinkingBudget(ReasoningEffort effort) {
-  return switch (effort) {
-    ReasoningEffort.instant => 0,
-    ReasoningEffort.medium => 2048,
-    ReasoningEffort.high => 6144,
-    ReasoningEffort.extraHigh => 12288,
-  };
-}
-
-int _claudeThinkingBudget(ReasoningEffort effort) {
-  return switch (effort) {
-    ReasoningEffort.instant => 0,
-    ReasoningEffort.medium => 0,
-    ReasoningEffort.high => 4096,
-    ReasoningEffort.extraHigh => 8192,
-  };
-}
-
-Duration _timeoutForEffort(ReasoningEffort effort, Duration base) {
-  final target = switch (effort) {
-    ReasoningEffort.instant => const Duration(seconds: 35),
-    ReasoningEffort.medium => const Duration(seconds: 60),
-    ReasoningEffort.high => const Duration(seconds: 95),
-    ReasoningEffort.extraHigh => const Duration(seconds: 140),
-  };
-  return target > base ? target : base;
 }

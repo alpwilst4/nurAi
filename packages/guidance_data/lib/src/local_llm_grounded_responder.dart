@@ -21,7 +21,7 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
     required LocalInferenceEnginePort engine,
     ClosedWorldEntailmentGate? entailmentGate,
     this.maxOutputTokens = 384,
-    this.conversationalMaxOutputTokens = 1000,
+    this.conversationalMaxOutputTokens = 760,
   })  : _engine = engine,
         _entailmentGate = entailmentGate ?? const ClosedWorldEntailmentGate();
 
@@ -43,19 +43,18 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
       '{"detected_theme_codes":[],"claims":[],"abstain":true}.';
 
   static const String warmCompanionSystemPrompt =
-      'Sen karşısındaki insanı gerçekten dinleyen, duygusunu kalpten anlayan, şefkatli, samimi ve sıcak '
+      'Sen karşısındaki insanı gerçekten dinleyen, duygusunu samimiyetle anlayan, şefkatli ve sıcak '
       'bir Risale-i Nur sohbet arkadaşısın. Asla "Pasaj şöyle vurgular", "Metin şunu ifade eder" gibi '
-      'robotik veya arama motoru dili kullanma; doğrudan karşındaki insanla doğal, akıcı, duygulu ve içten bir '
+      'robotik veya arama motoru dili kullanma; doğrudan karşındaki insanla doğal, akıcı ve içten bir '
       'günlük Türkçe ile ("sen" diliyle) konuş.\n'
-      'Yanıtını seçilen derinlik seviyesine uygun akıcı paragraflar halinde kur:\n'
-      '1) Önce karşındaki kişinin yaşadığı duyguyu, yükü, yorgunluğu veya merakı samimiyetle anladığını kalpten hissettir.\n'
+      'Yanıtını 2 ila 3 akıcı paragraf halinde kur:\n'
+      '1) Önce karşındaki kişinin yaşadığı duyguyu, yorgunluğu veya merakı samimiyetle anladığını hissettir.\n'
       '2) Yalnızca IZINLI_PASAJLAR metinlerine dayanarak "Bediüzzaman Said Nursî Hazretleri [eser adı]\'nde bu konuda şöyle söylüyor..." '
-      'gibi sıcak ve canlı bir anlatımla o pasajlardaki hikmeti, temsilleri ve teselliyi duru günümüz Türkçesiyle açıkla (Osmanlıca kavramları sadeleştir).\n'
-      '3) Yalnızca verilen pasajların ruhundan doğan, kalbe ferahlık ve umut verecek nazik, somut, uygulanabilir yönlendirmeler paylaş '
+      'gibi sıcak bir anlatımla o pasajlardaki teselli ve hakikati duru günümüz Türkçesiyle açıkla (Osmanlıca kavramları sadeleştir).\n'
+      '3) Yalnızca verilen pasajların ruhundan çıkan, kalbe ferahlık verecek 1 veya 2 nazik, uygulanabilir yönlendirme paylaş '
       '("Bu dönemde şöyle bakabilirsin...", "İçin daraldığında şöyle yapabilirsin...").\n'
       'KESİN SINIRLAR:\n'
       '- Yalnızca IZINLI_PASAJLAR içindeki pasaj ID\'lerine atıf yap; uydurma ID veya uydurma alıntı yazma.\n'
-      '- Pasaj ID\'lerini ([TR-...] gibi teknik kodları) ASLA reply metninin içine yazma; yalnızca JSON\'daki cited_passage_ids listesine koy.\n'
       '- Risale-i Nur dışından modern psikoloji/terapi tekniği (nefes egzersizi, meditasyon, BDT, terapist), dış filozof/kitap, '
       'tıbbî/ilaç tavsiyesi veya bağlayıcı kişisel fetva ("boşanmalısın", "nikâhın düştü", "kesinlikle günah", "bence şöyle yapmalısın") ekleme.\n'
       '- Yalnızca şu geçerli JSON nesnesini döndür (başka metin veya markdown kodu ekleme):\n'
@@ -83,16 +82,11 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
     ConversationalInferenceEnginePort engine,
     GroundedResponseRequest request,
   ) async {
-    final profile = _profileForEffort(request.reasoningEffort);
-    final topCitations = request.verifiedCitations
-        .take(profile.passageCount)
-        .toList(growable: false);
+    final topCitations =
+        request.verifiedCitations.take(4).toList(growable: false);
     final evidenceBuffer = StringBuffer();
     for (final c in topCitations) {
-      final excerpt = _truncatePassageExcerpt(
-        c.passage.originalText,
-        maxChars: profile.maxPassageChars,
-      );
+      final excerpt = _truncatePassageExcerpt(c.passage.originalText);
       evidenceBuffer.writeln(
         '[${c.passage.id.value}] (${c.passage.workTitle} · ${c.passage.chapterPath}):\n$excerpt\n',
       );
@@ -111,30 +105,20 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
         'SOHBET DURUMU: Kullanıcı bu konuyu daha sade, ağır kelime olmadan, günlük konuşma diliyle duymak istedi. '
             'Aşağıdaki pasajın özünü son derece duru, şefkatli ve herkesin bir çırpıda anlayacağı bir Türkçeyle açıkla.',
       FollowUpIntent.standard =>
-        'SOHBET DURUMU: Kullanıcı içini döküyor veya soru soruyor. Önce duygusunu kalpten anla, sonra Bediüzzaman Said Nursî Hazretleri\'nin '
+        'SOHBET DURUMU: Kullanıcı içini döküyor veya soru soruyor. Önce duygusunu anla, sonra Bediüzzaman Said Nursî Hazretleri\'nin '
             'aşağıdaki pasajlarda sunduğu bakış açısını ve bu pasajlardan doğan nazik tavsiyeleri sıcak bir sohbet diliyle paylaş.',
     };
 
     final payload =
         '$modeDirective\n\n'
-        '${profile.depthDirective}\n\n'
         'KULLANICI MESAJI:\n${request.userText}\n\n'
         'IZINLI_PASAJLAR:\n$evidenceBuffer';
-
-    final effectiveMaxTokens = request.reasoningEffort == ReasoningEffort.medium
-        ? conversationalMaxOutputTokens
-        : profile.maxOutputTokens;
-    final effectiveTemperature =
-        request.responseIntent == FollowUpIntent.simplify
-            ? 0.35
-            : profile.temperature;
 
     final rawOutput = await engine.generateConversationalJson(
       systemInstruction: warmCompanionSystemPrompt,
       promptPayload: payload,
-      maxOutputTokens: effectiveMaxTokens,
-      temperature: effectiveTemperature,
-      reasoningEffort: request.reasoningEffort,
+      maxOutputTokens: conversationalMaxOutputTokens,
+      temperature: request.responseIntent == FollowUpIntent.simplify ? 0.3 : 0.45,
     );
 
     if (rawOutput case FailureResult<String, DomainFailure>(:final failure)) {
@@ -224,57 +208,8 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
         boundaryNotice: request.boundaryNotice,
         droppedClaimCount: gateResult.droppedClaimCount,
         responseIntent: request.responseIntent,
-        reasoningEffort: request.reasoningEffort,
       ),
     );
-  }
-
-  static _EffortProfile _profileForEffort(ReasoningEffort effort) {
-    return switch (effort) {
-      ReasoningEffort.instant => const _EffortProfile(
-          passageCount: 2,
-          maxPassageChars: 650,
-          maxOutputTokens: 380,
-          temperature: 0.40,
-          depthDirective:
-              'DERİNLİK SEÇİMİ (INSTANT / HIZLI): Sıcak, içten ve doğrudan kalbe dokunan '
-              '1–2 kısa ve öz paragraf (yaklaşık 80–110 kelime) halinde net bir teselli ve yönlendirme ver.',
-        ),
-      ReasoningEffort.medium => const _EffortProfile(
-          passageCount: 4,
-          maxPassageChars: 1100,
-          maxOutputTokens: 1000,
-          temperature: 0.50,
-          depthDirective:
-              'DERİNLİK SEÇİMİ (MEDIUM / DENGELİ): Karşındaki insanın duygusunu içtenlikle '
-              'hissedip 2–3 akıcı, zengin ve samimi paragrafla Bediüzzaman Said Nursî Hazretleri\'nin '
-              'bu pasajlardaki hikmet ve tesellisini paylaş; kalbe ferahlık veren 1–2 uygulanabilir tavsiye ekle.',
-        ),
-      ReasoningEffort.high => const _EffortProfile(
-          passageCount: 5,
-          maxPassageChars: 1200,
-          maxOutputTokens: 1400,
-          temperature: 0.55,
-          depthDirective:
-              'DERİNLİK SEÇİMİ (HIGH / DERİN): Derin bir empati ve şefkatle yaklaş; verilen '
-              'farklı pasajlardaki mana ve temsilleri bir araya getirerek 3–4 zengin, duygusal '
-              've düşündürücü paragrafta Bediüzzaman Said Nursî Hazretleri\'nin bakışını genişçe aç; '
-              'günlük hayatta kalbe nefes aldıracak 2–3 samimi yönlendirme sun.',
-        ),
-      ReasoningEffort.extraHigh => const _EffortProfile(
-          passageCount: 5,
-          maxPassageChars: 1450,
-          maxOutputTokens: 1850,
-          temperature: 0.58,
-          depthDirective:
-              'DERİNLİK SEÇİMİ (EXTRA HIGH / ÇOK DERİN): Acele etmeden, karşındaki insanın iç '
-              'dünyasını derinlemesine anlayarak ve her pasajdaki ince hikmetleri, teşbihleri ve '
-              'teselli pencerelerini özenle birbirine bağlayarak 4–5 akıcı, derin, kalbe işleyen '
-              've kuşatıcı paragraf yaz; Bediüzzaman Said Nursî Hazretleri\'nin bu pasajlarda sunduğu '
-              'tefekkür ufkunu duru Türkçeyle bütün incelikleriyle açıkla ve hayata dokunan şefkatli, '
-              'somut tavsiyelerle tamamla.',
-        ),
-    };
   }
 
   Future<Result<GroundedAnswer, DomainFailure>> _composePerPassageDecomposed(
@@ -465,7 +400,6 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
         boundaryNotice: request.boundaryNotice,
         droppedClaimCount: gateResult.droppedClaimCount,
         responseIntent: request.responseIntent,
-        reasoningEffort: request.reasoningEffort,
       ),
     );
   }
@@ -482,15 +416,12 @@ ws ::= [ \\t\\n]*
 ''';
   }
 
-  static String _truncatePassageExcerpt(
-    String text, {
-    int maxChars = maxPassageContextChars,
-  }) {
+  static String _truncatePassageExcerpt(String text) {
     final cleaned = text.trim().replaceAll(RegExp(r'\s+'), ' ');
-    if (cleaned.length <= maxChars) {
+    if (cleaned.length <= maxPassageContextChars) {
       return cleaned;
     }
-    var cutoff = cleaned.substring(0, maxChars - 3).trimRight();
+    var cutoff = cleaned.substring(0, maxPassageContextChars - 3).trimRight();
     final lastSpace = cutoff.lastIndexOf(' ');
     if (lastSpace > 0) {
       cutoff = cutoff.substring(0, lastSpace);
@@ -588,22 +519,6 @@ ws ::= [ \\t\\n]*
       _ => ClaimType.situationBridge,
     };
   }
-}
-
-final class _EffortProfile {
-  const _EffortProfile({
-    required this.passageCount,
-    required this.maxPassageChars,
-    required this.maxOutputTokens,
-    required this.temperature,
-    required this.depthDirective,
-  });
-
-  final int passageCount;
-  final int maxPassageChars;
-  final int maxOutputTokens;
-  final double temperature;
-  final String depthDirective;
 }
 
 final class _ParsedModelOutput {

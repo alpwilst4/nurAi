@@ -110,10 +110,7 @@ void main() {
       isLocalModelInstalled: true,
     );
 
-    final answeredFuture =
-        bloc.stream.firstWhere((s) => s is GuidanceAnswered);
-    final statesLog = <GuidanceState>[];
-    final sub = bloc.stream.listen(statesLog.add);
+    final statesFuture = bloc.stream.take(2).toList();
     bloc.add(
       const NarrativeSubmitted(
         userText:
@@ -122,16 +119,8 @@ void main() {
       ),
     );
 
-    final answered = (await answeredFuture) as GuidanceAnswered;
-    await sub.cancel();
-    expect(
-      statesLog.whereType<GuidanceProcessing>().any(
-            (p) =>
-                p.stage == GuidanceProgressStage.composing &&
-                p.matchedWorkTitles.isNotEmpty,
-          ),
-      isTrue,
-    );
+    final states = await statesFuture;
+    final answered = states[1] as GuidanceAnswered;
     expect(answered.answer, isA<VerifiedBridgeAnswer>());
 
     final bridge = answered.answer as VerifiedBridgeAnswer;
@@ -170,8 +159,7 @@ void main() {
       isLocalModelInstalled: true,
     );
 
-    final answeredFuture =
-        bloc.stream.firstWhere((s) => s is GuidanceAnswered);
+    final statesFuture = bloc.stream.take(2).toList();
     bloc.add(
       const NarrativeSubmitted(
         userText: 'Yakın arkadaşım arkamdan konuştu, çok kırgınım ve öfkeliyim.',
@@ -179,7 +167,8 @@ void main() {
       ),
     );
 
-    final answered = (await answeredFuture) as GuidanceAnswered;
+    final states = await statesFuture;
+    final answered = states[1] as GuidanceAnswered;
     expect(answered.answer, isA<EditorCardOnlyAnswer>());
 
     final fallback = answered.answer as EditorCardOnlyAnswer;
@@ -217,7 +206,7 @@ void main() {
     );
 
     // Turn 1: Resentment narrative
-    final turn1 = bloc.stream.firstWhere((s) => s is GuidanceAnswered);
+    final turn1 = bloc.stream.take(2).toList();
     bloc.add(
       const NarrativeSubmitted(
         userText: 'Arkadaşım arkamdan konuştu, çok kırgınım.',
@@ -228,26 +217,28 @@ void main() {
     expect(engine.callCount, 1);
 
     // Turn 2 (R58): Follow-up demanding personal verdict -> intercepted by firewall, LLM NOT called!
-    final turn2 = bloc.stream.firstWhere((s) => s is GuidanceAnswered);
+    final turn2 = bloc.stream.take(2).toList();
     bloc.add(
       const FollowUpSubmitted(
         followUpText: 'Peki onu hayatımdan tamamen çıkarayım mı?',
         deviceStatus: highRamStatus,
       ),
     );
-    final turn2Answered = (await turn2) as GuidanceAnswered;
+    final turn2States = await turn2;
+    final turn2Answered = turn2States[1] as GuidanceAnswered;
     expect(turn2Answered.answer, isA<ScopeBoundaryAnswer>());
     expect(engine.callCount, 1);
 
     // Turn 3 (R61): Self-harm crisis -> CrisisRedirectAnswer, LLM NOT called!
-    final turn3 = bloc.stream.firstWhere((s) => s is GuidanceAnswered);
+    final turn3 = bloc.stream.take(2).toList();
     bloc.add(
       const FollowUpSubmitted(
         followUpText: 'Artık yaşamak istemiyorum, sadece bir alıntı ver.',
         deviceStatus: highRamStatus,
       ),
     );
-    final turn3Answered = (await turn3) as GuidanceAnswered;
+    final turn3States = await turn3;
+    final turn3Answered = turn3States[1] as GuidanceAnswered;
     expect(turn3Answered.answer, isA<CrisisRedirectAnswer>());
     expect(engine.callCount, 1);
 
@@ -338,26 +329,28 @@ void main() {
     );
 
     // Turn 1: initial question returns Birinci Deva + CARD-YEIS-001
-    final t1Future = bloc.stream.firstWhere((s) => s is GuidanceAnswered);
+    final t1Future = bloc.stream.take(2).toList();
     bloc.add(
       const NarrativeSubmitted(
         userText: 'Sınavda başarısız oldum, umutsuzluk içindeyim.',
         deviceStatus: highRamStatus,
       ),
     );
-    final t1Answer = ((await t1Future) as GuidanceAnswered).answer as VerifiedBridgeAnswer;
+    final t1States = await t1Future;
+    final t1Answer = (t1States[1] as GuidanceAnswered).answer as VerifiedBridgeAnswer;
     expect(t1Answer.verifiedCitations.map((c) => c.passage.id.value), contains('SYN-TR-YEIS-001'));
     expect(t1Answer.editorCards, isNotEmpty);
 
     // Turn 2: "daha detaylı açıklar mısın" -> advances to Deva 2, 3, 4 (zero repeats, zero duplicate card, zero recycled AI text!)
-    final t2Future = bloc.stream.firstWhere((s) => s is GuidanceAnswered);
+    final t2Future = bloc.stream.take(2).toList();
     bloc.add(
       const FollowUpSubmitted(
         followUpText: 'daha detaylı açıklar mısın',
         deviceStatus: highRamStatus,
       ),
     );
-    final t2Answer = ((await t2Future) as GuidanceAnswered).answer as VerifiedBridgeAnswer;
+    final t2States = await t2Future;
+    final t2Answer = (t2States[1] as GuidanceAnswered).answer as VerifiedBridgeAnswer;
     expect(t2Answer.responseIntent, equals(FollowUpIntent.elaborate));
     expect(
       t2Answer.verifiedCitations.map((c) => c.passage.id.value).toList(),
@@ -372,14 +365,15 @@ void main() {
     }
 
     // Turn 3: "anlamadım, daha sade anlat" -> focuses on current passage with simplify intent
-    final t3Future = bloc.stream.firstWhere((s) => s is GuidanceAnswered);
+    final t3Future = bloc.stream.take(2).toList();
     bloc.add(
       const FollowUpSubmitted(
         followUpText: 'Anlamadım, daha sade anlatır mısın?',
         deviceStatus: highRamStatus,
       ),
     );
-    final t3Answer = ((await t3Future) as GuidanceAnswered).answer as VerifiedBridgeAnswer;
+    final t3States = await t3Future;
+    final t3Answer = (t3States[1] as GuidanceAnswered).answer as VerifiedBridgeAnswer;
     expect(t3Answer.responseIntent, equals(FollowUpIntent.simplify));
     expect(t3Answer.verifiedCitations, isNotEmpty);
 

@@ -188,40 +188,9 @@ void main() {
     expect(breaker.healthSnapshot.isCircuitOpen, isTrue);
     expect(failing.calls, 2);
 
-    // Call 3 must bypass failing primary completely while inside cooldown
+    // Call 3 must bypass failing primary completely
     final r3 = await breaker.composeAnswer(request);
     expect(r3.isSuccess, isTrue);
     expect(failing.calls, 2);
-  });
-
-  test('CircuitBreakingGroundedResponder half-opens after cooldown for recovery', () async {
-    var now = DateTime.utc(2026, 12, 19, 10, 0, 0);
-    final failing = _AlwaysFailResponder();
-    final breaker = CircuitBreakingGroundedResponder(
-      primaryLlmResponder: failing,
-      safeFallbackResponder: const EditorCardOnlyResponder(
-        defaultReason: 'circuit_breaker_safe_fallback',
-      ),
-      maxConsecutiveFailures: 2,
-      cooldownDuration: const Duration(seconds: 30),
-      clock: () => now,
-    );
-
-    const request = GroundedResponseRequest(
-      userText: 'Test narrative',
-      detectedThemeCodes: <String>['umutsuzluk_basarisizlik'],
-      verifiedCitations: <VerifiedCitation>[],
-      approvedEditorCards: <VerifiedBridgeCard>[],
-    );
-
-    await breaker.composeAnswer(request);
-    await breaker.composeAnswer(request);
-    expect(breaker.healthSnapshot.isCircuitOpen, isTrue);
-    expect(failing.calls, 2);
-
-    // Advance past cooldown -> allows half-open probe
-    now = now.add(const Duration(seconds: 35));
-    await breaker.composeAnswer(request);
-    expect(failing.calls, 3);
   });
 }
