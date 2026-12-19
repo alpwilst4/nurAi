@@ -84,6 +84,15 @@ test('returns 304 Not Modified when client ETag matches', async () => {
   });
   assert.equal(res.status, 304);
   assert.equal(res.body, null);
+
+  // Cloudflare edge gzip/br compression sends weak ETag W/"..."
+  const weakRes = await useCase.execute({
+    channel: 'stable',
+    langCode: 'tr',
+    ifNoneMatch: 'W/"other", W/"v1-etag"',
+  });
+  assert.equal(weakRes.status, 304);
+  assert.equal(weakRes.body, null);
 });
 
 test('refuses to serve expired manifest with 503', async () => {
