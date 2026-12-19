@@ -8,6 +8,8 @@ import 'package:corpus_domain/corpus_domain.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
+import 'ai_provider_config.dart';
+
 final class PkceChallengeBundle {
   const PkceChallengeBundle({
     required this.codeVerifier,
@@ -145,6 +147,54 @@ final class ChatGptOAuthService {
     }
     await _activeCallbackServer?.close(force: true);
     _activeCallbackServer = null;
+    await _closeAuthBrowser();
+  }
+
+  /// End-to-end 1-tap sign-in helper shared by Chat (`GuidancePage`) and `SettingsPage`.
+  Future<Result<ChatGptOAuthSession, DomainFailure>> connectWithController({
+    required AiProviderController controller,
+    String customClientId = '',
+    Duration timeout = const Duration(minutes: 3),
+    Future<void> Function(Uri authUri)? browserLauncher,
+  }) async {
+    final trimmedCustom = customClientId.trim();
+    if (trimmedCustom.isNotEmpty) {
+      await controller.setOpenAiOAuthClientId(trimmedCustom);
+    }
+    final hostId = await controller.ensureExtAgentHostId();
+    final savedClientId = trimmedCustom.isNotEmpty
+        ? trimmedCustom
+        : controller.value.effectiveChatGptClientId;
+
+    final res = await signInInteractive(
+      extAgentHostId: hostId,
+      savedClientId: savedClientId,
+      timeout: timeout,
+      browserLauncher: browserLauncher,
+    );
+
+    return res.fold(
+      onSuccess: (session) async {
+        await controller.saveChatGptSession(
+          accessToken: session.accessToken,
+          refreshToken: session.refreshToken,
+          issuedClientId: session.issuedClientId,
+          expiresAtUtc: session.expiresAtUtc,
+          accountLabel: session.accountLabel,
+          model: session.defaultModelSlug.isNotEmpty
+              ? session.defaultModelSlug
+              : null,
+          switchToChatGpt: true,
+        );
+        return Success<ChatGptOAuthSession, DomainFailure>(session);
+      },
+      onFailure: (failure) async {
+        if (failure.message.contains('invalid_client')) {
+          await controller.clearIssuedChatGptClientId();
+        }
+        return FailureResult<ChatGptOAuthSession, DomainFailure>(failure);
+      },
+    );
   }
 
   /// Automatically opens the user's system browser straight to the official ChatGPT
@@ -181,6 +231,23 @@ final class ChatGptOAuthService {
       final completer = Completer<Result<_CallbackPayload, DomainFailure>>();
       _activeCompleter = completer;
 
+      var attachedNativeDismissHandler = false;
+      try {
+        _platformChannel.setMethodCallHandler((MethodCall call) async {
+          if (call.method == 'authBrowserDismissed' && !completer.isCompleted) {
+            completer.complete(
+              const FailureResult<_CallbackPayload, DomainFailure>(
+                InferenceUnavailableFailure('ChatGPT giriş penceresi kapatıldı.'),
+              ),
+            );
+          }
+          return null;
+        });
+        attachedNativeDismissHandler = true;
+      } catch (_) {
+        // Pure Dart VM tests without Flutter ServicesBinding.
+      }
+
       final sub = server.listen((HttpRequest req) async {
         if (req.uri.path != '/auth/callback' &&
             req.uri.path != '/oauth/callback') {
@@ -200,10 +267,10 @@ final class ChatGptOAuthService {
         req.response.headers.contentType = ContentType.html;
         if (error != null) {
           req.response.write(
-            '<html><head><meta charset="utf-8"></head>'
-            '<body style="font-family:-apple-system,sans-serif;padding:40px;max-width:520px;margin:auto">'
-            '<h2>Bağlantı iptal edildi</h2>'
-            '<p>Bu sekmeyi kapatıp NurAI uygulamasına dönebilirsin.</p></body></html>',
+            _buildCallbackHtml(
+              title: 'Bağlantı iptal edildi',
+              body: 'Bu pencereyi kapatıp NurAI uygulamasına dönebilirsin.',
+            ),
           );
           await req.response.close();
           if (!completer.isCompleted) {
@@ -222,10 +289,10 @@ final class ChatGptOAuthService {
 
         if (state != pkce.state || code == null || code.isEmpty) {
           req.response.write(
-            '<html><head><meta charset="utf-8"></head>'
-            '<body style="font-family:-apple-system,sans-serif;padding:40px;max-width:520px;margin:auto">'
-            '<h2>Güvenlik doğrulaması eşleşmedi</h2>'
-            '<p>Lütfen NurAI içinden tekrar dene.</p></body></html>',
+            _buildCallbackHtml(
+              title: 'Güvenlik doğrulaması eşleşmedi',
+              body: 'Lütfen NurAI içinden tekrar dene.',
+            ),
           );
           await req.response.close();
           if (!completer.isCompleted) {
@@ -239,10 +306,10 @@ final class ChatGptOAuthService {
         }
 
         req.response.write(
-          '<html><head><meta charset="utf-8"></head>'
-          '<body style="font-family:-apple-system,sans-serif;padding:40px;max-width:520px;margin:auto">'
-          '<h2>ChatGPT bağlantısı hazır!</h2>'
-          '<p>Bu pencereyi kapatıp NurAI uygulamasına dönebilirsin.</p></body></html>',
+          _buildCallbackHtml(
+            title: 'ChatGPT bağlantısı hazır!',
+            body: 'NurAI uygulamasına dönülüyor...',
+          ),
         );
         await req.response.close();
         if (!completer.isCompleted) {
@@ -258,7 +325,7 @@ final class ChatGptOAuthService {
       });
 
       try {
-        await (browserLauncher ?? _openSystemBrowser)(authUri);
+        await (browserLauncher ?? _openAuthBrowser)(authUri);
         final callbackRes = await completer.future.timeout(
           timeout,
           onTimeout: () => const FailureResult<_CallbackPayload, DomainFailure>(
@@ -267,6 +334,9 @@ final class ChatGptOAuthService {
             ),
           ),
         );
+        if (browserLauncher == null) {
+          await _closeAuthBrowser();
+        }
         if (callbackRes
             case FailureResult<_CallbackPayload, DomainFailure>(
               :final failure
@@ -311,7 +381,15 @@ final class ChatGptOAuthService {
         }
         return tokenResult;
       } finally {
+        if (attachedNativeDismissHandler) {
+          try {
+            _platformChannel.setMethodCallHandler(null);
+          } catch (_) {}
+        }
         await sub.cancel();
+        if (browserLauncher == null) {
+          await _closeAuthBrowser();
+        }
       }
     } catch (e) {
       return FailureResult<ChatGptOAuthSession, DomainFailure>(
@@ -530,18 +608,38 @@ final class ChatGptOAuthService {
     return '';
   }
 
-  Future<void> _openSystemBrowser(Uri uri) async {
-    // 1. Prefer native sandbox-safe MethodChannel (NSWorkspace.shared.open on macOS).
-    try {
-      final opened = await _platformChannel.invokeMethod<bool>(
-        'openExternalUrl',
-        <String, Object?>{'url': uri.toString()},
-      );
-      if (opened == true) return;
-    } on MissingPluginException {
-      // Fall through to OS process launcher for headless/Linux/Windows runs.
-    } on PlatformException {
-      // Fall through to OS process launcher.
+  static String _buildCallbackHtml({
+    required String title,
+    required String body,
+  }) {
+    return '<!doctype html><html><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<style>'
+        'body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;margin:0;padding:32px 20px;'
+        'background:#faf7f2;color:#1a262b;display:flex;justify-content:center}'
+        '.card{max-width:440px;width:100%;background:#fff;border-radius:16px;padding:24px;'
+        'border:1px solid #ddd5c7}'
+        'h2{margin:0 0 8px;color:#0f5c52;font-size:20px}p{margin:0;line-height:1.5}'
+        '@media(prefers-color-scheme:dark){body{background:#0f171d;color:#f0ece3}'
+        '.card{background:#16242d;border-color:#283a46}h2{color:#6dd5c9}}'
+        '</style></head><body><div class="card"><h2>$title</h2><p>$body</p></div></body></html>';
+  }
+
+  Future<void> _openAuthBrowser(Uri uri) async {
+    // 1. Prefer native in-app mobile auth sheet (iOS SFSafariViewController / Android Custom Tab)
+    // so the app stays active in foreground and the local loopback callback never freezes.
+    for (final method in const <String>['openAuthBrowser', 'openExternalUrl']) {
+      try {
+        final opened = await _platformChannel.invokeMethod<bool>(
+          method,
+          <String, Object?>{'url': uri.toString()},
+        );
+        if (opened == true) return;
+      } on MissingPluginException {
+        // Try next channel method or OS process launcher.
+      } on PlatformException {
+        // Try next channel method or OS process launcher.
+      }
     }
 
     if (Platform.isMacOS) {
@@ -552,8 +650,16 @@ final class ChatGptOAuthService {
       await Process.start('cmd', <String>['/c', 'start', '', uri.toString()]);
     } else {
       throw UnsupportedError(
-        'Bu platformda harici OAuth tarayıcı açma desteklenmiyor.',
+        'Bu platformda uygulama içi OAuth tarayıcı penceresi desteklenmiyor.',
       );
+    }
+  }
+
+  Future<void> _closeAuthBrowser() async {
+    try {
+      await _platformChannel.invokeMethod<bool>('closeAuthBrowser');
+    } catch (_) {
+      // Best-effort dismiss on platforms that present an in-app auth sheet.
     }
   }
 }
