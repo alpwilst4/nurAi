@@ -5,6 +5,7 @@ import 'package:corpus_domain/corpus_domain.dart';
 import 'package:flutter/material.dart';
 
 import '../../theme/app_theme.dart';
+import '../../theme/responsive_layout.dart';
 
 enum _LibraryCategory { all, core, smallTreatises, lettersAndHistory }
 
@@ -146,6 +147,7 @@ class _LibraryPageState extends State<LibraryPage> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final layout = AppResponsive.of(context);
     final selectedLang = widget.settingsController.value.selectedLangCode;
     final activeLang = _availableLanguages.contains(selectedLang)
         ? selectedLang
@@ -153,10 +155,10 @@ class _LibraryPageState extends State<LibraryPage> {
     final works = _filteredWorks(activeLang);
 
     return CalmContentFrame(
-      maxWidth: 960,
+      maxWidth: 1120,
       child: ListView(
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-        padding: const EdgeInsets.fromLTRB(20, 18, 20, 28),
+        padding: layout.pagePadding,
         children: <Widget>[
           Row(
             children: <Widget>[
@@ -196,17 +198,23 @@ class _LibraryPageState extends State<LibraryPage> {
               width: double.infinity,
               child: SegmentedButton<String>(
                 key: const Key('library_lang_selector'),
+                showSelectedIcon: !layout.isExtraCompact,
                 segments: _availableLanguages
                     .map(
                       (code) => ButtonSegment<String>(
                         value: code,
-                        label: Text(_langLabel(code)),
+                        label: Text(
+                          _langLabel(code),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
                     )
                     .toList(growable: false),
                 selected: <String>{activeLang},
                 onSelectionChanged: (sel) {
                   if (sel.isNotEmpty) {
+                    AppResponsive.dismissKeyboard();
                     widget.settingsController.setSelectedLangCode(sel.first);
                   }
                 },
@@ -221,8 +229,8 @@ class _LibraryPageState extends State<LibraryPage> {
             controller: _searchController,
             autofocus: false,
             textInputAction: TextInputAction.search,
-            onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
-            onSubmitted: (_) => FocusManager.instance.primaryFocus?.unfocus(),
+            onTapOutside: (_) => AppResponsive.dismissKeyboard(),
+            onSubmitted: (_) => AppResponsive.dismissKeyboard(),
             onChanged: (v) => setState(() => _searchQuery = v),
             decoration: InputDecoration(
               hintText: 'Kitap adı ara (ör. Sözler, Hastalar, Mektubat)',
@@ -284,7 +292,7 @@ class _LibraryPageState extends State<LibraryPage> {
           else
             LayoutBuilder(
               builder: (context, constraints) {
-                final columns = constraints.maxWidth >= 620 ? 2 : 1;
+                final columns = layout.gridColumnsFor(constraints.maxWidth);
                 if (columns == 1) {
                   return Column(
                     children: works
@@ -307,15 +315,17 @@ class _LibraryPageState extends State<LibraryPage> {
                   );
                 }
 
+                final tileExtent =
+                    (110.0 * layout.textScale).clamp(110.0, 176.0);
                 return GridView.builder(
                   shrinkWrap: true,
                   physics: const NeverScrollableScrollPhysics(),
                   itemCount: works.length,
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 2,
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: columns,
                     mainAxisSpacing: 12,
                     crossAxisSpacing: 12,
-                    mainAxisExtent: 106,
+                    mainAxisExtent: tileExtent,
                   ),
                   itemBuilder: (context, index) {
                     final work = works[index];

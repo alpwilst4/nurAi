@@ -25,6 +25,7 @@ import '../services/pack_and_model_manager.dart';
 import '../services/passage_plain_turkish_explainer.dart';
 import '../services/switchable_inference_engine.dart';
 import '../theme/app_theme.dart';
+import '../theme/responsive_layout.dart';
 
 class AppShell extends StatefulWidget {
   const AppShell({
@@ -66,7 +67,7 @@ class _AppShellState extends State<AppShell> {
   }
 
   void _unfocusActiveInput() {
-    FocusManager.instance.primaryFocus?.unfocus();
+    AppResponsive.dismissKeyboard();
   }
 
   void _openPackManager() {
@@ -150,6 +151,10 @@ class _AppShellState extends State<AppShell> {
   Widget build(BuildContext context) {
     final manager = widget.locator<PackAndModelManager>();
     final explainer = widget.locator<PassagePlainTurkishExplainer>();
+    final layout = AppResponsive.of(context);
+    final navHeight = widget.settingsController.value.easyView
+        ? (layout.isShortViewport ? 62.0 : 76.0)
+        : layout.navBarHeight;
 
     final pages = <Widget>[
       HomePage(
@@ -199,6 +204,7 @@ class _AppShellState extends State<AppShell> {
       value: _guidanceBloc,
       child: Scaffold(
         body: SafeArea(
+          bottom: false,
           child: Column(
             children: <Widget>[
               Expanded(
@@ -220,6 +226,7 @@ class _AppShellState extends State<AppShell> {
           ),
         ),
         bottomNavigationBar: NavigationBar(
+          height: navHeight,
           selectedIndex: _selectedIndex,
           onDestinationSelected: _switchTab,
           destinations: const <NavigationDestination>[

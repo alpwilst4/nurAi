@@ -13,6 +13,7 @@ import '../../services/native_device_runtime_bridge.dart';
 import '../../services/on_device_speech_service.dart';
 import '../../services/passage_plain_turkish_explainer.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/responsive_layout.dart';
 import '../common/plain_turkish_explanation_box.dart';
 import '../feedback/zero_pii_feedback_dialog.dart';
 
@@ -134,10 +135,7 @@ class _GuidancePageState extends State<GuidancePage> {
   }
 
   void _dismissKeyboard() {
-    if (_inputFocusNode.hasFocus) {
-      _inputFocusNode.unfocus();
-    }
-    FocusManager.instance.primaryFocus?.unfocus();
+    AppResponsive.dismissKeyboard(_inputFocusNode);
   }
 
   @override
@@ -568,18 +566,20 @@ class _GuidancePageState extends State<GuidancePage> {
   }
 
   Widget _buildHeader(BuildContext context, ThemeData theme) {
+    final layout = AppResponsive.of(context);
     final subtitle = widget.aiProviderController?.value.statusSubtitleTr ??
         '%100 cihaz içi · Yalnızca doğrulanmış Risale-i Nur kaynakları';
-    final isCompactWidth = MediaQuery.sizeOf(context).width < 460;
+    final isCompactWidth = layout.isCompact;
+    final showSubtitle = !(layout.isKeyboardVisible && layout.isShortViewport);
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
       onTap: _dismissKeyboard,
       child: Padding(
         padding: EdgeInsets.fromLTRB(
-          16,
-          isCompactWidth ? 8 : 12,
-          12,
-          isCompactWidth ? 6 : 8,
+          layout.horizontalPadding,
+          layout.isShortViewport ? 4 : (isCompactWidth ? 8 : 12),
+          layout.isExtraCompact ? 6 : 12,
+          layout.isShortViewport ? 4 : (isCompactWidth ? 6 : 8),
         ),
         child: Row(
           children: <Widget>[
@@ -591,21 +591,25 @@ class _GuidancePageState extends State<GuidancePage> {
                     'Risale-i Nur Sohbeti',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: (isCompactWidth
-                            ? theme.textTheme.titleLarge
-                            : theme.textTheme.headlineSmall)
+                    style: (layout.isExtraCompact
+                            ? theme.textTheme.titleMedium
+                            : isCompactWidth
+                                ? theme.textTheme.titleLarge
+                                : theme.textTheme.headlineSmall)
                         ?.copyWith(fontWeight: FontWeight.w700),
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    subtitle,
-                    key: const Key('guidance_provider_status_subtitle'),
-                    maxLines: isCompactWidth ? 1 : 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.outline,
+                  if (showSubtitle) ...<Widget>[
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      key: const Key('guidance_provider_status_subtitle'),
+                      maxLines: isCompactWidth ? 1 : 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.outline,
+                      ),
                     ),
-                  ),
+                  ],
                 ],
               ),
             ),
@@ -616,7 +620,9 @@ class _GuidancePageState extends State<GuidancePage> {
                 style: isCompactWidth
                     ? TextButton.styleFrom(
                         visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        padding: EdgeInsets.symmetric(
+                          horizontal: layout.isExtraCompact ? 6 : 8,
+                        ),
                       )
                     : null,
                 icon: const Icon(Icons.refresh_rounded, size: 18),
@@ -625,6 +631,9 @@ class _GuidancePageState extends State<GuidancePage> {
             if (widget.onOpenSettings != null)
               IconButton(
                 tooltip: 'Sohbet Motoru ve Ayarlar',
+                visualDensity: layout.isExtraCompact
+                    ? VisualDensity.compact
+                    : VisualDensity.standard,
                 onPressed: widget.onOpenSettings,
                 icon: const Icon(Icons.tune_rounded),
               ),
@@ -635,13 +644,19 @@ class _GuidancePageState extends State<GuidancePage> {
   }
 
   Widget _buildEmptyState(BuildContext context, ThemeData theme) {
+    final layout = AppResponsive.of(context);
     return ListView(
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+      padding: EdgeInsets.fromLTRB(
+        layout.horizontalPadding,
+        8,
+        layout.horizontalPadding,
+        16,
+      ),
       children: <Widget>[
         Card(
           child: Padding(
-            padding: const EdgeInsets.all(20),
+            padding: EdgeInsets.all(layout.cardPadding),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
@@ -748,12 +763,18 @@ class _GuidancePageState extends State<GuidancePage> {
     ThemeData theme, {
     required bool isProcessing,
   }) {
+    final layout = AppResponsive.of(context);
     return ListView.separated(
       controller: _scrollController,
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+      padding: EdgeInsets.fromLTRB(
+        layout.horizontalPadding,
+        8,
+        layout.horizontalPadding,
+        20,
+      ),
       itemCount: _turns.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 20),
+      separatorBuilder: (_, __) => SizedBox(height: layout.sectionGap + 2),
       itemBuilder: (context, index) {
         final turn = _turns[index];
         final isLatestTurn = index == _turns.length - 1;
@@ -761,33 +782,39 @@ class _GuidancePageState extends State<GuidancePage> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             if (turn.question.isNotEmpty) ...<Widget>[
-              Align(
-                alignment: Alignment.centerRight,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 620),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 15,
-                      vertical: 12,
-                    ),
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.primaryContainer,
-                      borderRadius: const BorderRadius.only(
-                        topLeft: Radius.circular(18),
-                        topRight: Radius.circular(18),
-                        bottomLeft: Radius.circular(18),
-                        bottomRight: Radius.circular(4),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final maxBubbleWidth =
+                      (constraints.maxWidth * 0.84).clamp(200.0, 620.0);
+                  return Align(
+                    alignment: Alignment.centerRight,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: maxBubbleWidth),
+                      child: Container(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: layout.isExtraCompact ? 12 : 15,
+                          vertical: layout.isExtraCompact ? 10 : 12,
+                        ),
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.primaryContainer,
+                          borderRadius: const BorderRadius.only(
+                            topLeft: Radius.circular(18),
+                            topRight: Radius.circular(18),
+                            bottomLeft: Radius.circular(18),
+                            bottomRight: Radius.circular(4),
+                          ),
+                        ),
+                        child: Text(
+                          turn.question,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: theme.colorScheme.onPrimaryContainer,
+                            height: 1.5,
+                          ),
+                        ),
                       ),
                     ),
-                    child: Text(
-                      turn.question,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.colorScheme.onPrimaryContainer,
-                        height: 1.5,
-                      ),
-                    ),
-                  ),
-                ),
+                  );
+                },
               ),
               const SizedBox(height: 12),
             ],
@@ -1225,62 +1252,67 @@ class _GuidancePageState extends State<GuidancePage> {
                         .withValues(alpha: 0.55),
                   ),
                   const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: <Widget>[
-                      ...citations.take(2).map(
-                            (cit) => ActionChip(
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      final chipMaxWidth =
+                          (constraints.maxWidth - 44).clamp(120.0, 420.0);
+                      return Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: <Widget>[
+                          ...citations.take(2).map(
+                                (cit) => ActionChip(
+                                  visualDensity: VisualDensity.compact,
+                                  avatar: Icon(
+                                    Icons.menu_book_outlined,
+                                    size: 14,
+                                    color: theme.colorScheme.primary,
+                                  ),
+                                  label: ConstrainedBox(
+                                    constraints:
+                                        BoxConstraints(maxWidth: chipMaxWidth),
+                                    child: Text(
+                                      '${cit.passage.workTitle} · ${_shorten(cit.passage.chapterPath, 26)}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.labelSmall,
+                                    ),
+                                  ),
+                                  onPressed: () => widget.onOpenReader(
+                                    workId: cit.passage.workId,
+                                    initialPassageId: cit.passage.id,
+                                    langCode:
+                                        _inferLangCode(cit.passage.editionId),
+                                  ),
+                                ),
+                              ),
+                          TextButton.icon(
+                            key: Key('toggle_sources_$turnIndex'),
+                            style: TextButton.styleFrom(
                               visualDensity: VisualDensity.compact,
-                              avatar: Icon(
-                                Icons.menu_book_outlined,
-                                size: 14,
-                                color: theme.colorScheme.primary,
-                              ),
-                              label: ConstrainedBox(
-                                constraints: BoxConstraints(
-                                  maxWidth:
-                                      (MediaQuery.sizeOf(context).width - 136)
-                                          .clamp(160.0, 360.0),
-                                ),
-                                child: Text(
-                                  '${cit.passage.workTitle} · ${_shorten(cit.passage.chapterPath, 26)}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.labelSmall,
-                                ),
-                              ),
-                              onPressed: () => widget.onOpenReader(
-                                workId: cit.passage.workId,
-                                initialPassageId: cit.passage.id,
-                                langCode: _inferLangCode(cit.passage.editionId),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
                               ),
                             ),
+                            onPressed: () =>
+                                _toggleSourcesDrawer(turnIndex, answer),
+                            icon: Icon(
+                              isSourcesExpanded
+                                  ? Icons.expand_less_rounded
+                                  : Icons.library_books_outlined,
+                              size: 16,
+                            ),
+                            label: Text(
+                              isSourcesExpanded
+                                  ? 'Kaynakları Gizle'
+                                  : 'Dayanak Kaynakları Gör (${citations.length})',
+                            ),
                           ),
-                      TextButton.icon(
-                        key: Key('toggle_sources_$turnIndex'),
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 4,
-                          ),
-                        ),
-                        onPressed: () => _toggleSourcesDrawer(turnIndex, answer),
-                        icon: Icon(
-                          isSourcesExpanded
-                              ? Icons.expand_less_rounded
-                              : Icons.library_books_outlined,
-                          size: 16,
-                        ),
-                        label: Text(
-                          isSourcesExpanded
-                              ? 'Kaynakları Gizle'
-                              : 'Dayanak Kaynakları Gör (${citations.length})',
-                        ),
-                      ),
-                    ],
+                        ],
+                      );
+                    },
                   ),
                 ],
               ],
@@ -1367,42 +1399,43 @@ class _GuidancePageState extends State<GuidancePage> {
         ? '${fullText.substring(0, 540).trimRight()}…'
         : fullText;
 
+    final layout = AppResponsive.of(context);
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Card(
         child: Padding(
-          padding: const EdgeInsets.all(15),
+          padding: EdgeInsets.all(layout.isExtraCompact ? 12 : 15),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text(
-                          passage.workTitle,
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w700,
-                            color: theme.colorScheme.primary,
-                          ),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final titleBlock = Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        passage.workTitle,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          color: theme.colorScheme.primary,
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          passage.pageRef.isNotEmpty
-                              ? '${passage.chapterPath} · ${passage.pageRef}'
-                              : passage.chapterPath,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.outline,
-                          ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        passage.pageRef.isNotEmpty
+                            ? '${passage.chapterPath} · ${passage.pageRef}'
+                            : passage.chapterPath,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.outline,
                         ),
-                      ],
-                    ),
-                  ),
-                  TextButton.icon(
+                      ),
+                    ],
+                  );
+                  final openBtn = TextButton.icon(
                     key: Key('open_in_book_$idKey'),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
                     onPressed: () => widget.onOpenReader(
                       workId: passage.workId,
                       initialPassageId: passage.id,
@@ -1410,8 +1443,27 @@ class _GuidancePageState extends State<GuidancePage> {
                     ),
                     icon: const Icon(Icons.menu_book_outlined, size: 16),
                     label: const Text('Kitapta Aç'),
-                  ),
-                ],
+                  );
+
+                  if (constraints.maxWidth < 320) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        titleBlock,
+                        const SizedBox(height: 4),
+                        openBtn,
+                      ],
+                    );
+                  }
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Expanded(child: titleBlock),
+                      const SizedBox(width: 6),
+                      openBtn,
+                    ],
+                  );
+                },
               ),
               const SizedBox(height: 8),
               Container(
@@ -1559,8 +1611,15 @@ class _GuidancePageState extends State<GuidancePage> {
     ThemeData theme, {
     required bool isProcessing,
   }) {
+    final layout = AppResponsive.of(context);
+    final compactComposer = layout.isShortViewport || layout.isExtraCompact;
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+      padding: EdgeInsets.fromLTRB(
+        layout.isExtraCompact ? 8 : 12,
+        compactComposer ? 6 : 8,
+        layout.isExtraCompact ? 8 : 12,
+        compactComposer ? 8 : 12,
+      ),
       decoration: BoxDecoration(
         color: theme.scaffoldBackgroundColor,
         border: Border(
@@ -1574,7 +1633,7 @@ class _GuidancePageState extends State<GuidancePage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           _buildModelTierSelector(theme, isProcessing: isProcessing),
-          const SizedBox(height: 8),
+          SizedBox(height: compactComposer ? 6 : 8),
           if (_voiceStatusMessage != null) ...<Widget>[
             Padding(
               padding: const EdgeInsets.only(left: 4, bottom: 6),
@@ -1595,9 +1654,15 @@ class _GuidancePageState extends State<GuidancePage> {
               children: <Widget>[
                 if (widget.speechInputPort != null)
                   Padding(
-                    padding: const EdgeInsets.only(right: 6, bottom: 2),
+                    padding: EdgeInsets.only(
+                      right: layout.isExtraCompact ? 2 : 6,
+                      bottom: 2,
+                    ),
                     child: IconButton(
                       key: const Key('guidance_voice_input_button'),
+                      visualDensity: layout.isExtraCompact
+                          ? VisualDensity.compact
+                          : VisualDensity.standard,
                       tooltip: _isListeningVoice
                           ? 'Dinlemeyi Durdur'
                           : 'Sesle Anlat (Yerel)',
@@ -1622,7 +1687,7 @@ class _GuidancePageState extends State<GuidancePage> {
                     keyboardType: TextInputType.text,
                     textCapitalization: TextCapitalization.sentences,
                     minLines: 1,
-                    maxLines: 3,
+                    maxLines: layout.isShortViewport ? 2 : 4,
                     textInputAction: TextInputAction.send,
                     onTapOutside: (_) => _dismissKeyboard(),
                     onSubmitted: isProcessing ? null : (_) => _submitMessage(),
@@ -1630,14 +1695,14 @@ class _GuidancePageState extends State<GuidancePage> {
                       hintText: _turns.isEmpty
                           ? 'İçini dök veya bir şey sor...'
                           : 'Sohbete devam et...',
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 12,
+                      contentPadding: EdgeInsets.symmetric(
+                        horizontal: layout.isExtraCompact ? 12 : 14,
+                        vertical: compactComposer ? 10 : 12,
                       ),
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
+                SizedBox(width: layout.isExtraCompact ? 6 : 8),
                 Padding(
                   padding: const EdgeInsets.only(bottom: 2),
                   child: IconButton.filled(

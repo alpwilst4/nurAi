@@ -5,6 +5,7 @@ import 'package:get_it/get_it.dart';
 import 'bootstrap.dart';
 import 'shell/app_shell.dart';
 import 'theme/app_theme.dart';
+import 'theme/responsive_layout.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -49,7 +50,9 @@ class _RisaleNurAiAppState extends State<RisaleNurAiApp> {
               data: mq.copyWith(
                 textScaler: TextScaler.linear(settings.effectiveFontScale),
               ),
-              child: child ?? const SizedBox.shrink(),
+              child: KeyboardDismissScope(
+                child: child ?? const SizedBox.shrink(),
+              ),
             );
           },
           home: AppShell(

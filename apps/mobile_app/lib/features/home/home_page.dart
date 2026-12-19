@@ -5,6 +5,7 @@ import 'package:corpus_domain/corpus_domain.dart';
 import 'package:flutter/material.dart';
 
 import '../../theme/app_theme.dart';
+import '../../theme/responsive_layout.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({
@@ -131,7 +132,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _runQuickSearch() async {
-    FocusManager.instance.primaryFocus?.unfocus();
+    AppResponsive.dismissKeyboard();
     final q = _searchController.text.trim();
     if (q.isEmpty) {
       setState(() {
@@ -169,6 +170,7 @@ class _HomePageState extends State<HomePage> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final layout = AppResponsive.of(context);
     final settings = widget.settingsController.value;
     final featuredWork = _resolveFeaturedWork();
     final lastRead = settings.lastRead;
@@ -179,7 +181,7 @@ class _HomePageState extends State<HomePage> {
     return CalmContentFrame(
       child: ListView(
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-        padding: const EdgeInsets.fromLTRB(20, 18, 20, 28),
+        padding: layout.pagePadding,
         children: <Widget>[
           // Clean, minimal header
           Row(
@@ -231,7 +233,7 @@ class _HomePageState extends State<HomePage> {
           // 1. Primary Reading Card (Continue Reading / Featured Work)
           Card(
             child: Padding(
-              padding: const EdgeInsets.all(20),
+              padding: EdgeInsets.all(layout.cardPadding),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
@@ -243,12 +245,16 @@ class _HomePageState extends State<HomePage> {
                         color: theme.colorScheme.primary,
                       ),
                       const SizedBox(width: 6),
-                      Text(
-                        isContinuing ? 'KALDIĞIN YERDEN DEVAM ET' : 'OKUMAYA BAŞLA',
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          color: theme.colorScheme.primary,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.9,
+                      Expanded(
+                        child: Text(
+                          isContinuing ? 'KALDIĞIN YERDEN DEVAM ET' : 'OKUMAYA BAŞLA',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: theme.colorScheme.primary,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.9,
+                          ),
                         ),
                       ),
                     ],
@@ -335,7 +341,7 @@ class _HomePageState extends State<HomePage> {
           // 2. Quick Search Card
           Card(
             child: Padding(
-              padding: const EdgeInsets.all(18),
+              padding: EdgeInsets.all(layout.cardPadding),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
@@ -357,11 +363,12 @@ class _HomePageState extends State<HomePage> {
                             groupId: _searchTapRegionGroupId,
                             autofocus: false,
                             textInputAction: TextInputAction.search,
-                            onTapOutside: (_) =>
-                                FocusManager.instance.primaryFocus?.unfocus(),
+                            onTapOutside: (_) => AppResponsive.dismissKeyboard(),
                             onSubmitted: (_) => _runQuickSearch(),
                             decoration: InputDecoration(
-                              hintText: 'Kavram veya kelime ara (ör. tevekkül, sabır, yeis)',
+                              hintText: layout.isExtraCompact
+                                  ? 'Kavram veya kelime ara...'
+                                  : 'Kavram veya kelime ara (ör. tevekkül, sabır, yeis)',
                               prefixIcon: const Icon(Icons.search_rounded),
                               suffixIcon: _searchController.text.isNotEmpty
                                   ? IconButton(
@@ -378,6 +385,13 @@ class _HomePageState extends State<HomePage> {
                         const SizedBox(width: 8),
                         FilledButton(
                           key: const Key('home_quick_search_btn'),
+                          style: layout.isExtraCompact
+                              ? FilledButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                  ),
+                                )
+                              : null,
                           onPressed: _searching ? null : _runQuickSearch,
                           child: const Text('Ara'),
                         ),
@@ -444,7 +458,7 @@ class _HomePageState extends State<HomePage> {
           Card(
             color: theme.colorScheme.primaryContainer.withValues(alpha: 0.45),
             child: Padding(
-              padding: const EdgeInsets.all(20),
+              padding: EdgeInsets.all(layout.cardPadding),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[

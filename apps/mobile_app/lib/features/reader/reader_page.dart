@@ -8,6 +8,7 @@ import 'package:vault_domain/vault_domain.dart';
 import '../../services/edge_worker_http_clients.dart';
 import '../../services/passage_plain_turkish_explainer.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/responsive_layout.dart';
 import '../common/plain_turkish_explanation_box.dart';
 import '../feedback/zero_pii_feedback_dialog.dart';
 
@@ -278,43 +279,54 @@ class _ReaderPageState extends State<ReaderPage> {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (ctx) => ListView(
-        shrinkWrap: true,
-        padding: const EdgeInsets.all(20),
-        children: <Widget>[
-          Text(
-            'Önce ve Sonra Bağlamı',
-            style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.bold,
+      builder: (ctx) {
+        final sheetLayout = AppResponsive.of(ctx);
+        return SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: sheetLayout.modalMaxHeight(),
+            ),
+            child: ListView(
+              shrinkWrap: true,
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              padding: EdgeInsets.all(sheetLayout.cardPadding),
+              children: <Widget>[
+                Text(
+                  'Önce ve Sonra Bağlamı',
+                  style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
                 ),
-          ),
-          const SizedBox(height: 12),
-          ...neighbors.map(
-            (n) => Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        '${n.id == passage.id ? "Seçili Bölüm · " : ""}${n.chapterPath}',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          color: Theme.of(ctx).colorScheme.primary,
+                const SizedBox(height: 12),
+                ...neighbors.map(
+                  (n) => Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Card(
+                      child: Padding(
+                        padding: EdgeInsets.all(sheetLayout.isExtraCompact ? 12 : 14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              '${n.id == passage.id ? "Seçili Bölüm · " : ""}${n.chapterPath}',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                                color: Theme.of(ctx).colorScheme.primary,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(n.originalText, style: const TextStyle(height: 1.6)),
+                          ],
                         ),
                       ),
-                      const SizedBox(height: 6),
-                      Text(n.originalText, style: const TextStyle(height: 1.6)),
-                    ],
+                    ),
                   ),
                 ),
-              ),
+              ],
             ),
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -331,127 +343,143 @@ class _ReaderPageState extends State<ReaderPage> {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(20),
-        child: LayoutBuilder(
-          builder: (ctx, constraints) {
-            final isWide = constraints.maxWidth >= 640;
-            final sourceCard = Card(
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      'Özgün Türkçe · ${passage.chapterPath}',
-                      style: Theme.of(ctx).textTheme.labelMedium?.copyWith(
-                            fontWeight: FontWeight.bold,
-                            color: Theme.of(ctx).colorScheme.primary,
+      builder: (ctx) {
+        final sheetLayout = AppResponsive.of(ctx);
+        return SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: sheetLayout.modalMaxHeight(),
+            ),
+            child: Padding(
+              padding: EdgeInsets.all(sheetLayout.cardPadding),
+              child: LayoutBuilder(
+                builder: (ctx, constraints) {
+                  final isWide = constraints.maxWidth >= 600;
+                  final sourceCard = Card(
+                    child: Padding(
+                      padding: EdgeInsets.all(sheetLayout.isExtraCompact ? 12 : 14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            'Özgün Türkçe · ${passage.chapterPath}',
+                            style: Theme.of(ctx).textTheme.labelMedium?.copyWith(
+                                  fontWeight: FontWeight.bold,
+                                  color: Theme.of(ctx).colorScheme.primary,
+                                ),
                           ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      passage.originalText,
-                      style: const TextStyle(height: 1.6),
-                    ),
-                  ],
-                ),
-              ),
-            );
-
-            final translationWidgets = alignments.isEmpty
-                ? <Widget>[
-                    const Card(
-                      child: Padding(
-                        padding: EdgeInsets.all(14),
-                        child: Text(
-                          'Bu bölüm için eşleştirilmiş paralel çeviri bulunmuyor.',
-                        ),
+                          const SizedBox(height: 8),
+                          Text(
+                            passage.originalText,
+                            style: const TextStyle(height: 1.6),
+                          ),
+                        ],
                       ),
                     ),
-                  ]
-                : alignments
-                    .map(
-                      (aln) => Padding(
-                        padding: const EdgeInsets.only(bottom: 10),
-                        child: Card(
-                          child: Padding(
-                            padding: const EdgeInsets.all(14),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: <Widget>[
-                                Text(
-                                  '${_langFullName(aln.targetLangCode)} Çevirisi',
-                                  style: Theme.of(ctx)
-                                      .textTheme
-                                      .labelMedium
-                                      ?.copyWith(
-                                        fontWeight: FontWeight.bold,
-                                        color: Theme.of(ctx)
-                                            .colorScheme
-                                            .secondary,
-                                      ),
-                                ),
-                                const SizedBox(height: 8),
-                                Directionality(
-                                  textDirection: aln.isRtl
-                                      ? TextDirection.rtl
-                                      : TextDirection.ltr,
-                                  child: Text(
-                                    aln.targetText,
-                                    textAlign: aln.isRtl
-                                        ? TextAlign.right
-                                        : TextAlign.left,
-                                    style: TextStyle(
-                                      height: aln.isRtl ? 1.85 : 1.6,
-                                    ),
-                                  ),
-                                ),
-                              ],
+                  );
+
+                  final translationWidgets = alignments.isEmpty
+                      ? <Widget>[
+                          const Card(
+                            child: Padding(
+                              padding: EdgeInsets.all(14),
+                              child: Text(
+                                'Bu bölüm için eşleştirilmiş paralel çeviri bulunmuyor.',
+                              ),
                             ),
                           ),
-                        ),
-                      ),
-                    )
-                    .toList(growable: false);
+                        ]
+                      : alignments
+                          .map(
+                            (aln) => Padding(
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: Card(
+                                child: Padding(
+                                  padding: EdgeInsets.all(
+                                    sheetLayout.isExtraCompact ? 12 : 14,
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: <Widget>[
+                                      Text(
+                                        '${_langFullName(aln.targetLangCode)} Çevirisi',
+                                        style: Theme.of(ctx)
+                                            .textTheme
+                                            .labelMedium
+                                            ?.copyWith(
+                                              fontWeight: FontWeight.bold,
+                                              color: Theme.of(ctx)
+                                                  .colorScheme
+                                                  .secondary,
+                                            ),
+                                      ),
+                                      const SizedBox(height: 8),
+                                      Directionality(
+                                        textDirection: aln.isRtl
+                                            ? TextDirection.rtl
+                                            : TextDirection.ltr,
+                                        child: Text(
+                                          aln.targetText,
+                                          textAlign: aln.isRtl
+                                              ? TextAlign.right
+                                              : TextAlign.left,
+                                          style: TextStyle(
+                                            height: aln.isRtl ? 1.85 : 1.6,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          )
+                          .toList(growable: false);
 
-            return SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    'Karşılaştırmalı Çok Dilli Okuma',
-                    style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.bold,
-                        ),
-                  ),
-                  const SizedBox(height: 12),
-                  if (isWide)
-                    Row(
+                  return SingleChildScrollView(
+                    keyboardDismissBehavior:
+                        ScrollViewKeyboardDismissBehavior.onDrag,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        Expanded(child: sourceCard),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: translationWidgets,
-                          ),
+                        Text(
+                          'Karşılaştırmalı Çok Dilli Okuma',
+                          style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                                fontWeight: FontWeight.bold,
+                              ),
                         ),
+                        const SizedBox(height: 12),
+                        if (isWide)
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Expanded(child: sourceCard),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: translationWidgets,
+                                ),
+                              ),
+                            ],
+                          )
+                        else ...<Widget>[
+                          sourceCard,
+                          const SizedBox(height: 10),
+                          ...translationWidgets,
+                        ],
                       ],
-                    )
-                  else ...<Widget>[
-                    sourceCard,
-                    const SizedBox(height: 10),
-                    ...translationWidgets,
-                  ],
-                ],
+                    ),
+                  );
+                },
               ),
-            );
-          },
-        ),
-      ),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -489,12 +517,17 @@ class _ReaderPageState extends State<ReaderPage> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final layout = AppResponsive.of(context);
     final title = _passages.isNotEmpty ? _passages.first.workTitle : 'Okuyucu';
     final isRtl = _activeLang == 'ar';
     final visibleCount = _passages.length - _startIndex;
+    final showInlineFontButtons = layout.size.width >= 430;
+    final compactActionDensity =
+        layout.isCompact ? VisualDensity.compact : VisualDensity.standard;
 
     return Scaffold(
       appBar: AppBar(
+        titleSpacing: layout.isExtraCompact ? 4 : null,
         title: Text(
           title,
           overflow: TextOverflow.ellipsis,
@@ -531,9 +564,13 @@ class _ReaderPageState extends State<ReaderPage> {
                   )
                   .toList(growable: false),
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                padding: EdgeInsets.symmetric(
+                  horizontal: layout.isExtraCompact ? 4 : 6,
+                  vertical: 6,
+                ),
                 child: Chip(
                   visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   label: Text(
                     _activeLang.toUpperCase(),
                     style: const TextStyle(fontWeight: FontWeight.w700),
@@ -544,25 +581,53 @@ class _ReaderPageState extends State<ReaderPage> {
           IconButton(
             key: const Key('reader_toc_button'),
             tooltip: 'İçindekiler',
+            visualDensity: compactActionDensity,
             onPressed: _passages.isEmpty ? null : _openTableOfContents,
             icon: const Icon(Icons.format_list_bulleted_rounded),
           ),
-          IconButton(
-            tooltip: 'Yazıyı küçült',
-            onPressed: () => widget.settingsController.adjustFontScale(-0.1),
-            icon: const Icon(Icons.text_decrease_rounded),
-          ),
-          IconButton(
-            tooltip: 'Yazıyı büyüt',
-            onPressed: () => widget.settingsController.adjustFontScale(0.1),
-            icon: const Icon(Icons.text_increase_rounded),
-          ),
+          if (showInlineFontButtons) ...<Widget>[
+            IconButton(
+              tooltip: 'Yazıyı küçült',
+              visualDensity: compactActionDensity,
+              onPressed: () => widget.settingsController.adjustFontScale(-0.1),
+              icon: const Icon(Icons.text_decrease_rounded),
+            ),
+            IconButton(
+              tooltip: 'Yazıyı büyüt',
+              visualDensity: compactActionDensity,
+              onPressed: () => widget.settingsController.adjustFontScale(0.1),
+              icon: const Icon(Icons.text_increase_rounded),
+            ),
+          ],
           IconButton(
             key: const Key('reader_lexicon_button'),
             tooltip: 'Lügat',
+            visualDensity: compactActionDensity,
             onPressed: () => _openLexiconSheet("ye's"),
             icon: const Icon(Icons.menu_book_outlined),
           ),
+          if (!showInlineFontButtons)
+            PopupMenuButton<String>(
+              tooltip: 'Yazı Boyutu',
+              icon: const Icon(Icons.text_fields_rounded),
+              onSelected: (action) {
+                if (action == 'decrease') {
+                  widget.settingsController.adjustFontScale(-0.1);
+                } else if (action == 'increase') {
+                  widget.settingsController.adjustFontScale(0.1);
+                }
+              },
+              itemBuilder: (ctx) => const <PopupMenuEntry<String>>[
+                PopupMenuItem<String>(
+                  value: 'decrease',
+                  child: Text('Yazıyı Küçült (A-)'),
+                ),
+                PopupMenuItem<String>(
+                  value: 'increase',
+                  child: Text('Yazıyı Büyüt (A+)'),
+                ),
+              ],
+            ),
         ],
       ),
       body: _loading
@@ -582,7 +647,14 @@ class _ReaderPageState extends State<ReaderPage> {
                       maxWidth: 780,
                       child: ListView.builder(
                         controller: _scrollController,
-                        padding: const EdgeInsets.fromLTRB(20, 12, 20, 40),
+                        keyboardDismissBehavior:
+                            ScrollViewKeyboardDismissBehavior.onDrag,
+                        padding: EdgeInsets.fromLTRB(
+                          layout.horizontalPadding,
+                          12,
+                          layout.horizontalPadding,
+                          36,
+                        ),
                         itemCount: visibleCount + (_startIndex > 0 ? 1 : 0),
                         itemBuilder: (context, rawIdx) {
                           if (_startIndex > 0 && rawIdx == 0) {
@@ -626,7 +698,12 @@ class _ReaderPageState extends State<ReaderPage> {
                                     )
                                   : null,
                               child: Padding(
-                                padding: const EdgeInsets.fromLTRB(20, 18, 20, 12),
+                                padding: EdgeInsets.fromLTRB(
+                                  layout.cardPadding,
+                                  layout.cardPadding,
+                                  layout.cardPadding,
+                                  10,
+                                ),
                                 child: Column(
                                   crossAxisAlignment: isRtl
                                       ? CrossAxisAlignment.end
@@ -708,115 +785,164 @@ class _ReaderPageState extends State<ReaderPage> {
                                           .withValues(alpha: 0.6),
                                     ),
                                     const SizedBox(height: 4),
-                                    // Compact calm action row
-                                    Row(
-                                      children: <Widget>[
-                                        if (_activeLang == 'tr')
-                                          TextButton.icon(
-                                            key: Key(
-                                              'explain_${passage.id.value}',
-                                            ),
-                                            onPressed: () =>
-                                                _togglePlainTurkish(passage),
-                                            icon: Icon(
-                                              isExplainOpen
-                                                  ? Icons.expand_less_rounded
-                                                  : Icons.translate_rounded,
-                                              size: 18,
-                                            ),
-                                            label: Text(
-                                              isExplainOpen
-                                                  ? 'Açıklamayı Gizle'
-                                                  : 'Anlaşılır Türkçe',
-                                            ),
-                                          ),
-                                        const Spacer(),
-                                        IconButton(
-                                          key: Key('listen_${passage.id.value}'),
-                                          tooltip: 'Dinle',
-                                          onPressed: () => widget.audioPort
-                                              .playFromPassage(passage.id),
-                                          icon: const Icon(
-                                            Icons.headphones_outlined,
-                                            size: 20,
-                                          ),
-                                        ),
-                                        IconButton(
-                                          key: Key(
-                                            'bookmark_${passage.id.value}',
-                                          ),
-                                          tooltip: 'Kaydet',
-                                          onPressed: () =>
-                                              _saveBookmark(passage),
-                                          icon: const Icon(
-                                            Icons.bookmark_add_outlined,
-                                            size: 20,
-                                          ),
-                                        ),
-                                        IconButton(
-                                          key: Key('note_${passage.id.value}'),
-                                          tooltip: 'Notlar',
-                                          onPressed: () =>
-                                              _openNotesSheet(passage),
-                                          icon: const Icon(
-                                            Icons.edit_note_rounded,
-                                            size: 20,
-                                          ),
-                                        ),
-                                        IconButton(
-                                          key: Key(
-                                            'compare_${passage.id.value}',
-                                          ),
-                                          tooltip: 'Dilleri Karşılaştır',
-                                          onPressed: () =>
-                                              _openParallelComparison(passage),
-                                          icon: const Icon(
-                                            Icons.compare_arrows_rounded,
-                                            size: 20,
-                                          ),
-                                        ),
-                                        PopupMenuButton<String>(
-                                          key: Key('more_${passage.id.value}'),
-                                          tooltip: 'Diğer',
-                                          icon: const Icon(
-                                            Icons.more_horiz_rounded,
-                                            size: 20,
-                                          ),
-                                          onSelected: (action) {
-                                            switch (action) {
-                                              case 'neighbors':
-                                                _showNeighbors(passage);
-                                              case 'lexicon':
-                                                _openLexiconSheet('tevekkül');
-                                              case 'report':
-                                                showZeroPiiFeedbackDialog(
-                                                  context: context,
-                                                  passage: passage,
-                                                  feedbackClient:
-                                                      widget.feedbackClient,
-                                                );
-                                            }
-                                          },
-                                          itemBuilder: (ctx) =>
-                                              <PopupMenuEntry<String>>[
-                                            const PopupMenuItem<String>(
-                                              value: 'neighbors',
-                                              child: Text('Önce / Sonra Bağlamı'),
-                                            ),
-                                            const PopupMenuItem<String>(
-                                              value: 'lexicon',
-                                              child: Text('Lügatte Ara'),
-                                            ),
-                                            PopupMenuItem<String>(
+                                    // Responsive calm action bar (never overflows on compact phones)
+                                    SizedBox(
+                                      width: double.infinity,
+                                      child: Wrap(
+                                        alignment: WrapAlignment.spaceBetween,
+                                        crossAxisAlignment:
+                                            WrapCrossAlignment.center,
+                                        spacing: 4,
+                                        runSpacing: 2,
+                                        children: <Widget>[
+                                          if (_activeLang == 'tr')
+                                            TextButton.icon(
                                               key: Key(
-                                                'report_${passage.id.value}',
+                                                'explain_${passage.id.value}',
                                               ),
-                                              value: 'report',
-                                              child: const Text('Hata Bildir'),
+                                              style: TextButton.styleFrom(
+                                                visualDensity:
+                                                    VisualDensity.compact,
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 8,
+                                                  vertical: 4,
+                                                ),
+                                              ),
+                                              onPressed: () =>
+                                                  _togglePlainTurkish(passage),
+                                              icon: Icon(
+                                                isExplainOpen
+                                                    ? Icons.expand_less_rounded
+                                                    : Icons.translate_rounded,
+                                                size: 18,
+                                              ),
+                                              label: Text(
+                                                isExplainOpen
+                                                    ? 'Açıklamayı Gizle'
+                                                    : 'Anlaşılır Türkçe',
+                                              ),
                                             ),
-                                          ],
-                                        ),
-                                      ],
+                                          Wrap(
+                                            spacing: 0,
+                                            runSpacing: 0,
+                                            crossAxisAlignment:
+                                                WrapCrossAlignment.center,
+                                            children: <Widget>[
+                                              IconButton(
+                                                key: Key(
+                                                  'listen_${passage.id.value}',
+                                                ),
+                                                visualDensity:
+                                                    compactActionDensity,
+                                                tooltip: 'Dinle',
+                                                onPressed: () => widget
+                                                    .audioPort
+                                                    .playFromPassage(
+                                                  passage.id,
+                                                ),
+                                                icon: const Icon(
+                                                  Icons.headphones_outlined,
+                                                  size: 20,
+                                                ),
+                                              ),
+                                              IconButton(
+                                                key: Key(
+                                                  'bookmark_${passage.id.value}',
+                                                ),
+                                                visualDensity:
+                                                    compactActionDensity,
+                                                tooltip: 'Kaydet',
+                                                onPressed: () =>
+                                                    _saveBookmark(passage),
+                                                icon: const Icon(
+                                                  Icons.bookmark_add_outlined,
+                                                  size: 20,
+                                                ),
+                                              ),
+                                              IconButton(
+                                                key: Key(
+                                                  'note_${passage.id.value}',
+                                                ),
+                                                visualDensity:
+                                                    compactActionDensity,
+                                                tooltip: 'Notlar',
+                                                onPressed: () =>
+                                                    _openNotesSheet(passage),
+                                                icon: const Icon(
+                                                  Icons.edit_note_rounded,
+                                                  size: 20,
+                                                ),
+                                              ),
+                                              IconButton(
+                                                key: Key(
+                                                  'compare_${passage.id.value}',
+                                                ),
+                                                visualDensity:
+                                                    compactActionDensity,
+                                                tooltip: 'Dilleri Karşılaştır',
+                                                onPressed: () =>
+                                                    _openParallelComparison(
+                                                  passage,
+                                                ),
+                                                icon: const Icon(
+                                                  Icons.compare_arrows_rounded,
+                                                  size: 20,
+                                                ),
+                                              ),
+                                              PopupMenuButton<String>(
+                                                key: Key(
+                                                  'more_${passage.id.value}',
+                                                ),
+                                                tooltip: 'Diğer',
+                                                icon: const Icon(
+                                                  Icons.more_horiz_rounded,
+                                                  size: 20,
+                                                ),
+                                                onSelected: (action) {
+                                                  switch (action) {
+                                                    case 'neighbors':
+                                                      _showNeighbors(passage);
+                                                    case 'lexicon':
+                                                      _openLexiconSheet(
+                                                        'tevekkül',
+                                                      );
+                                                    case 'report':
+                                                      showZeroPiiFeedbackDialog(
+                                                        context: context,
+                                                        passage: passage,
+                                                        feedbackClient: widget
+                                                            .feedbackClient,
+                                                      );
+                                                  }
+                                                },
+                                                itemBuilder: (ctx) =>
+                                                    <PopupMenuEntry<String>>[
+                                                  const PopupMenuItem<String>(
+                                                    value: 'neighbors',
+                                                    child: Text(
+                                                      'Önce / Sonra Bağlamı',
+                                                    ),
+                                                  ),
+                                                  const PopupMenuItem<String>(
+                                                    value: 'lexicon',
+                                                    child: Text('Lügatte Ara'),
+                                                  ),
+                                                  PopupMenuItem<String>(
+                                                    key: Key(
+                                                      'report_${passage.id.value}',
+                                                    ),
+                                                    value: 'report',
+                                                    child: const Text(
+                                                      'Hata Bildir',
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ],
+                                          ),
+                                        ],
+                                      ),
                                     ),
                                   ],
                                 ),
@@ -855,13 +981,14 @@ class _LexiconSheetContent extends StatefulWidget {
 
 class _LexiconSheetContentState extends State<_LexiconSheetContent> {
   late final TextEditingController _controller;
+  final Object _lexiconTapRegionGroupId = Object();
   List<LexiconEntry> _entries = const <LexiconEntry>[];
 
   @override
   void initState() {
     super.initState();
     _controller = TextEditingController(text: widget.initialTerm);
-    _lookup(widget.initialTerm);
+    _lookup(widget.initialTerm, dismissKeyboard: false);
   }
 
   @override
@@ -870,7 +997,10 @@ class _LexiconSheetContentState extends State<_LexiconSheetContent> {
     super.dispose();
   }
 
-  Future<void> _lookup(String term) async {
+  Future<void> _lookup(String term, {bool dismissKeyboard = true}) async {
+    if (dismissKeyboard) {
+      AppResponsive.dismissKeyboard();
+    }
     final res = await widget.lexiconPort.lookupTerm(term);
     if (!mounted) return;
     res.fold(
@@ -881,45 +1011,63 @@ class _LexiconSheetContentState extends State<_LexiconSheetContent> {
 
   @override
   Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(
-        20,
-        20,
-        20,
-        20 + MediaQuery.of(context).viewInsets.bottom,
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(
-            'Risale-i Nur Lügatı',
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.bold,
+    final layout = AppResponsive.of(context);
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: layout.modalMaxHeight()),
+        child: KeyboardDismissScope(
+          child: SingleChildScrollView(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: EdgeInsets.fromLTRB(
+              layout.cardPadding,
+              layout.cardPadding,
+              layout.cardPadding,
+              layout.cardPadding + layout.viewInsets.bottom,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  'Risale-i Nur Lügatı',
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
                 ),
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: TextField(
-                  key: const Key('lexicon_search_input'),
-                  controller: _controller,
-                  textInputAction: TextInputAction.search,
-                  onSubmitted: _lookup,
-                  decoration: const InputDecoration(
-                    hintText: 'Ör. yeis, tevekkül, uhuvvet',
+                const SizedBox(height: 12),
+                TapRegion(
+                  groupId: _lexiconTapRegionGroupId,
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: TextField(
+                          key: const Key('lexicon_search_input'),
+                          controller: _controller,
+                          groupId: _lexiconTapRegionGroupId,
+                          autofocus: false,
+                          textInputAction: TextInputAction.search,
+                          onTapOutside: (_) => AppResponsive.dismissKeyboard(),
+                          onSubmitted: _lookup,
+                          decoration: const InputDecoration(
+                            hintText: 'Ör. yeis, tevekkül, uhuvvet',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton(
+                        key: const Key('lexicon_search_submit'),
+                        style: layout.isExtraCompact
+                            ? FilledButton.styleFrom(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 14),
+                              )
+                            : null,
+                        onPressed: () => _lookup(_controller.text),
+                        child: const Text('Bak'),
+                      ),
+                    ],
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              FilledButton(
-                key: const Key('lexicon_search_submit'),
-                onPressed: () => _lookup(_controller.text),
-                child: const Text('Bak'),
-              ),
-            ],
-          ),
           const SizedBox(height: 14),
           if (_entries.isEmpty)
             const Text('Bu kelime için lügat kaydı bulunamadı.')
@@ -959,6 +1107,9 @@ class _LexiconSheetContentState extends State<_LexiconSheetContent> {
             ),
         ],
       ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -980,6 +1131,7 @@ class _NotesSheetContent extends StatefulWidget {
 
 class _NotesSheetContentState extends State<_NotesSheetContent> {
   final TextEditingController _controller = TextEditingController();
+  final Object _noteTapRegionGroupId = Object();
   List<UserNote> _notes = const <UserNote>[];
 
   @override
@@ -1004,6 +1156,7 @@ class _NotesSheetContentState extends State<_NotesSheetContent> {
   }
 
   Future<void> _saveNote() async {
+    AppResponsive.dismissKeyboard();
     final body = _controller.text.trim();
     if (body.isEmpty) return;
     final now = DateTime.now().toUtc();
@@ -1023,55 +1176,75 @@ class _NotesSheetContentState extends State<_NotesSheetContent> {
 
   @override
   Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(
-        20,
-        20,
-        20,
-        20 + MediaQuery.of(context).viewInsets.bottom,
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(
-            'Kişisel Notlar',
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.bold,
-                ),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            key: const Key('reader_note_input'),
-            controller: _controller,
-            minLines: 2,
-            maxLines: 4,
-            decoration: const InputDecoration(
-              hintText: 'Bu bölümle ilgili kişisel notunuzu yazın...',
+    final layout = AppResponsive.of(context);
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: layout.modalMaxHeight()),
+        child: KeyboardDismissScope(
+          child: SingleChildScrollView(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: EdgeInsets.fromLTRB(
+              layout.cardPadding,
+              layout.cardPadding,
+              layout.cardPadding,
+              layout.cardPadding + layout.viewInsets.bottom,
             ),
-          ),
-          const SizedBox(height: 10),
-          FilledButton(
-            key: const Key('reader_note_save_button'),
-            onPressed: _saveNote,
-            child: const Text('Notu Kaydet'),
-          ),
-          const SizedBox(height: 14),
-          if (_notes.isEmpty)
-            const Text('Bu bölüm için henüz not eklenmedi.')
-          else
-            ..._notes.map(
-              (n) => Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Text(n.body),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  'Kişisel Notlar',
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
+                ),
+                const SizedBox(height: 10),
+                TapRegion(
+                  groupId: _noteTapRegionGroupId,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      TextField(
+                        key: const Key('reader_note_input'),
+                        controller: _controller,
+                        groupId: _noteTapRegionGroupId,
+                        autofocus: false,
+                        minLines: 2,
+                        maxLines: 4,
+                        onTapOutside: (_) => AppResponsive.dismissKeyboard(),
+                        decoration: const InputDecoration(
+                          hintText: 'Bu bölümle ilgili kişisel notunuzu yazın...',
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      FilledButton(
+                        key: const Key('reader_note_save_button'),
+                        onPressed: _saveNote,
+                        child: const Text('Notu Kaydet'),
+                      ),
+                    ],
                   ),
                 ),
-              ),
+                const SizedBox(height: 14),
+                if (_notes.isEmpty)
+                  const Text('Bu bölüm için henüz not eklenmedi.')
+                else
+                  ..._notes.map(
+                    (n) => Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Text(n.body),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
             ),
-        ],
+          ),
+        ),
       ),
     );
   }
