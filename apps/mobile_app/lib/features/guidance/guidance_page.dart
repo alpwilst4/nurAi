@@ -19,6 +19,7 @@ class GuidancePage extends StatefulWidget {
     this.telemetryPort,
     this.feedbackClient,
     this.onOpenPackManager,
+    this.initialLocalModelInstalled = false,
   });
 
   final void Function({required String workId, PassageId? initialPassageId})
@@ -27,6 +28,7 @@ class GuidancePage extends StatefulWidget {
   final DeviceTelemetryPort? telemetryPort;
   final ZeroPiiFeedbackClientPort? feedbackClient;
   final VoidCallback? onOpenPackManager;
+  final bool initialLocalModelInstalled;
 
   @override
   State<GuidancePage> createState() => _GuidancePageState();
@@ -46,6 +48,10 @@ class _GuidancePageState extends State<GuidancePage> {
   @override
   void initState() {
     super.initState();
+    _deviceStatus = DeviceRuntimeStatus(
+      tier: _deviceStatus.tier,
+      isLocalModelInstalled: widget.initialLocalModelInstalled,
+    );
     _loadHardwareTelemetry();
   }
 

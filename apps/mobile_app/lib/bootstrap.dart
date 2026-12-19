@@ -17,6 +17,7 @@ import 'package:vault_domain/vault_domain.dart';
 import 'services/app_endpoints_config.dart';
 import 'services/edge_worker_http_clients.dart';
 import 'services/just_audio_platform_driver.dart';
+import 'services/loopback_llama_server_engine_adapter.dart';
 import 'services/native_device_runtime_bridge.dart';
 import 'services/on_device_speech_service.dart';
 import 'services/pack_and_model_manager.dart';
@@ -191,7 +192,16 @@ final class MobileBootstrap {
         Directory('${rootDir.path}${Platform.pathSeparator}audio_cache');
 
     final autoEngine = inferenceEngine ??
-        AutoSelectingLocalInferenceEngine(modelsDirectory: resolvedModelsDir);
+        (endpoints.localLlamaBaseUri != null &&
+                LoopbackLlamaServerEngineAdapter.isLoopbackUri(
+                  endpoints.localLlamaBaseUri!,
+                )
+            ? LoopbackLlamaServerEngineAdapter(
+                baseUri: endpoints.localLlamaBaseUri!,
+              )
+            : AutoSelectingLocalInferenceEngine(
+                modelsDirectory: resolvedModelsDir,
+              ));
 
     final packFile = File(corpusSqlitePath);
     final packSummary = InstalledPackSummary(
@@ -276,9 +286,16 @@ final class MobileBootstrap {
     await packsDir.create(recursive: true);
     await vaultDir.create(recursive: true);
 
-    final corpusFile = File(
-      '${packsDir.path}${Platform.pathSeparator}corpus_pack.db',
-    );
+    const localCorpusOverride =
+        String.fromEnvironment('NURAI_LOCAL_CORPUS_PATH');
+    final overrideFile = localCorpusOverride.trim().isEmpty
+        ? null
+        : File(localCorpusOverride.trim());
+    final corpusFile = (overrideFile != null && overrideFile.existsSync())
+        ? overrideFile
+        : File(
+            '${packsDir.path}${Platform.pathSeparator}corpus_pack.db',
+          );
     if (!corpusFile.existsSync()) {
       final assetBytes = await rootBundle.load(starterPackAssetPath);
       final tempFile = File('${corpusFile.path}.seed');

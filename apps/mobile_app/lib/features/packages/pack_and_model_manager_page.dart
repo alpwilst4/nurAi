@@ -24,7 +24,9 @@ class _PackAndModelManagerPageState extends State<PackAndModelManagerPage> {
   List<InstalledModelSummary> _models = const <InstalledModelSummary>[];
   bool _wifiOnly = true;
   bool _checkingUpdate = false;
+  bool _checkingModel = false;
   String? _statusMessage;
+  String? _modelStatusMessage;
 
   @override
   void initState() {
@@ -69,6 +71,32 @@ class _PackAndModelManagerPageState extends State<PackAndModelManagerPage> {
       _statusMessage = res.fold(
         onSuccess: (msg) => msg,
         onFailure: (f) => 'Güncelleme hatası: ${f.message}',
+      );
+    });
+  }
+
+  Future<void> _checkModelUpdate() async {
+    setState(() {
+      _checkingModel = true;
+      _modelStatusMessage = 'İmzalı AI model manifestosu doğrulanıyor...';
+    });
+
+    final res = await widget.manager.checkAndDownloadModelUpdate(
+      onProgress: (done, total) {
+        if (!mounted) return;
+        setState(() {
+          _modelStatusMessage = 'Model parçası indiriliyor: $done / $total';
+        });
+      },
+    );
+
+    await _loadState();
+    if (!mounted) return;
+    setState(() {
+      _checkingModel = false;
+      _modelStatusMessage = res.fold(
+        onSuccess: (msg) => msg,
+        onFailure: (f) => 'Model indirme hatası: ${f.message}',
       );
     });
   }
@@ -227,6 +255,27 @@ class _PackAndModelManagerPageState extends State<PackAndModelManagerPage> {
                         ),
                       ),
                     ),
+                  const SizedBox(height: 12),
+                  FilledButton.tonalIcon(
+                    key: const Key('check_model_update_button'),
+                    onPressed: _checkingModel ? null : _checkModelUpdate,
+                    icon: const Icon(Icons.download_for_offline_outlined),
+                    label: Text(
+                      _checkingModel
+                          ? 'Model Denetleniyor...'
+                          : 'İmzalı AI Modelini Denetle / İndir (GGUF)',
+                    ),
+                  ),
+                  if (_modelStatusMessage != null) ...<Widget>[
+                    const SizedBox(height: 8),
+                    Text(
+                      _modelStatusMessage!,
+                      key: const Key('model_manager_status_text'),
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),

@@ -10,6 +10,29 @@ class MainFlutterWindow: NSWindow {
 
     RegisterGeneratedPlugins(registry: flutterViewController)
 
+    let runtimeChannel = FlutterMethodChannel(
+      name: "com.nurai/device_runtime",
+      binaryMessenger: flutterViewController.engine.binaryMessenger
+    )
+    runtimeChannel.setMethodCallHandler { call, result in
+      if call.method == "getDeviceTelemetry" {
+        let totalRamMb = Int(ProcessInfo.processInfo.physicalMemory / (1024 * 1024))
+        let thermalState = ProcessInfo.processInfo.thermalState
+        let throttled = (thermalState == .serious || thermalState == .critical)
+        result([
+          "totalRamMb": totalRamMb,
+          "availableRamMb": max(1024, totalRamMb / 2),
+          "isMemoryUnderPressure": false,
+          "isThermallyThrottled": throttled,
+          "batteryPercent": 100,
+          "isLowBattery": false,
+          "platform": "macos",
+        ])
+      } else {
+        result(FlutterMethodNotImplemented)
+      }
+    }
+
     super.awakeFromNib()
   }
 }
