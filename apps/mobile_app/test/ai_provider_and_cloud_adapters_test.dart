@@ -79,18 +79,33 @@ void main() {
     );
 
     final mockHttp = MockClient((req) async {
-      expect(req.url.toString(), equals('https://auth.openai.com/api/accounts/oauth/token'));
-      expect(req.body, contains('grant_type=authorization_code'));
-      expect(req.body, contains('client_id=oaiapp_issued_999'));
-      expect(req.body, isNot(contains('dynamic_agent_client')));
-      return http.Response(
-        jsonEncode(<String, Object?>{
-          'access_token': 'oauth_access_xyz',
-          'refresh_token': 'oauth_refresh_abc',
-          'expires_in': 3600,
-        }),
-        200,
-      );
+      if (req.url.toString() == 'https://auth.openai.com/api/accounts/oauth/token') {
+        expect(req.body, contains('grant_type=authorization_code'));
+        expect(req.body, contains('client_id=oaiapp_issued_999'));
+        expect(req.body, contains('resource=https%3A%2F%2Fapi.openai.com%2Fv1'));
+        expect(req.body, isNot(contains('dynamic_agent_client')));
+        return http.Response(
+          jsonEncode(<String, Object?>{
+            'access_token': 'oauth_access_xyz',
+            'refresh_token': 'oauth_refresh_abc',
+            'expires_in': 3600,
+          }),
+          200,
+        );
+      }
+      if (req.url.toString() == 'https://api.openai.com/v1/models') {
+        expect(req.headers['authorization'], equals('Bearer oauth_access_xyz'));
+        return http.Response(
+          jsonEncode(<String, Object?>{
+            'models': <Map<String, Object?>>[
+              <String, Object?>{'slug': 'internal-hidden', 'visibility': 'hide'},
+              <String, Object?>{'slug': 'gpt-5.4-mini', 'visibility': 'list'},
+            ],
+          }),
+          200,
+        );
+      }
+      return http.Response('unexpected ${req.url}', 404);
     });
 
     final oauth = ChatGptOAuthService(client: mockHttp);
@@ -105,7 +120,7 @@ void main() {
     expect(authUri.queryParameters['ext_agent_host_id'], startsWith('urn:uuid:'));
     expect(authUri.queryParameters['scope'], contains('resource.invoke'));
     expect(authUri.queryParameters['scope'], contains('chatgpt.tokens.use.direct'));
-    expect(authUri.queryParameters.containsKey('resource'), isFalse);
+    expect(authUri.queryParameters['resource'], equals('https://api.openai.com/v1'));
     expect(authUri.queryParameters['code_challenge_method'], equals('S256'));
 
     // End-to-end loopback interactive flow capturing dynamically issued client_id
@@ -133,6 +148,30 @@ void main() {
     expect(session.accessToken, equals('oauth_access_xyz'));
     expect(session.refreshToken, equals('oauth_refresh_abc'));
     expect(session.issuedClientId, equals('oaiapp_issued_999'));
+    expect(session.defaultModelSlug, equals('gpt-5.4-mini'));
+  });
+
+  test('ChatGptOAuthService surfaces OpenAI JSON error detail on HTTP 400 and includes resource on refresh', () async {
+    final mock400 = MockClient((req) async {
+      expect(req.body, contains('resource=https%3A%2F%2Fapi.openai.com%2Fv1'));
+      return http.Response(
+        jsonEncode(<String, Object?>{
+          'error': 'invalid_grant',
+          'error_description': 'code expired',
+        }),
+        400,
+      );
+    });
+    final oauth = ChatGptOAuthService(client: mock400);
+    final res = await oauth.refreshAccessToken(
+      clientId: 'oaiapp_123',
+      refreshToken: 'ref_expired',
+    );
+    expect(res.isFailure, isTrue);
+    final msg = (res as FailureResult<ChatGptOAuthSession, DomainFailure>).failure.message;
+    expect(msg, contains('HTTP 400'));
+    expect(msg, contains('invalid_grant'));
+    expect(msg, contains('code expired'));
   });
 
   test('SwitchableInferenceEngine routes cleanly across Local, ChatGPT OAuth, Gemini, OpenAI, and Claude', () async {
@@ -141,14 +180,43 @@ void main() {
     final seenHosts = <String>[];
 
     final mockHttp = MockClient((req) async {
-      seenHosts.add(req.url.host);
-      if (req.url.host == 'api.openai.com') {
+      seenHosts.add('${req.url.host}${req.url.path}');
+      if (req.url.host == 'api.openai.com' && req.url.path == '/v1/models') {
+        expect(req.headers['authorization'], equals('Bearer oauth_tok_1'));
+        return http.Response(
+          jsonEncode(<String, Object?>{
+            'models': <Map<String, Object?>>[
+              <String, Object?>{'slug': 'gpt-5-mini', 'visibility': 'list'},
+            ],
+          }),
+          200,
+        );
+      }
+      if (req.url.host == 'api.openai.com' && req.url.path == '/v1/responses') {
+        expect(req.headers['authorization'], equals('Bearer oauth_tok_1'));
+        final payload = jsonDecode(req.body) as Map<String, Object?>;
+        expect(payload['model'], equals('gpt-5-mini'));
+        expect(payload['store'], isFalse);
+        expect(payload['stream'], isTrue);
+        expect(payload['instructions'], equals('sys'));
+        return http.Response(
+          'event: response.output_text.delta\n'
+          'data: {"type":"response.output_text.delta","delta":"{\\"reply\\":\\""}\n\n'
+          'event: response.output_text.delta\n'
+          'data: {"type":"response.output_text.delta","delta":"chatgpt_responses_ok\\"}"}\n\n'
+          'event: response.completed\n'
+          'data: {"type":"response.completed","response":{"output":[]}}\n\n',
+          200,
+          headers: const <String, String>{'content-type': 'text/event-stream'},
+        );
+      }
+      if (req.url.host == 'api.openai.com' && req.url.path == '/v1/chat/completions') {
         expect(req.headers['authorization'], startsWith('Bearer '));
         return http.Response(
           jsonEncode(<String, Object?>{
             'choices': <Map<String, Object?>>[
               <String, Object?>{
-                'message': <String, Object?>{'content': '{"reply":"openai_ok"}'},
+                'message': <String, Object?>{'content': '{"reply":"openai_byok_ok"}'},
               },
             ],
           }),
@@ -201,16 +269,25 @@ void main() {
     expect((r1 as Success<String, DomainFailure>).value, contains('local'));
     expect(local.calls, equals(1));
 
-    // 2. ChatGPT OAuth
+    // 2. ChatGPT OAuth -> /v1/models + /v1/responses SSE
     await controller.saveChatGptSession(accessToken: 'oauth_tok_1');
     final r2 = await router.generateConversationalJson(
       systemInstruction: 'sys',
       promptPayload: 'hi',
       maxOutputTokens: 64,
     );
-    expect((r2 as Success<String, DomainFailure>).value, contains('openai_ok'));
+    expect((r2 as Success<String, DomainFailure>).value, contains('chatgpt_responses_ok'));
 
-    // 3. Gemini BYOK
+    // 3. OpenAI BYOK -> /v1/chat/completions
+    await controller.saveByokConfig(vendor: ByokVendor.openAi, apiKey: 'sk-test-byok');
+    final r2b = await router.generateConversationalJson(
+      systemInstruction: 'sys',
+      promptPayload: 'hi',
+      maxOutputTokens: 64,
+    );
+    expect((r2b as Success<String, DomainFailure>).value, contains('openai_byok_ok'));
+
+    // 4. Gemini BYOK
     await controller.saveByokConfig(vendor: ByokVendor.gemini, apiKey: 'AIza-test');
     final r3 = await router.generateConversationalJson(
       systemInstruction: 'sys',
@@ -219,7 +296,7 @@ void main() {
     );
     expect((r3 as Success<String, DomainFailure>).value, contains('gemini_ok'));
 
-    // 4. Claude BYOK
+    // 5. Claude BYOK
     await controller.saveByokConfig(vendor: ByokVendor.claude, apiKey: 'sk-ant-test');
     final r4 = await router.generateConversationalJson(
       systemInstruction: 'sys',
@@ -231,9 +308,11 @@ void main() {
     expect(
       seenHosts,
       equals(<String>[
-        'api.openai.com',
-        'generativelanguage.googleapis.com',
-        'api.anthropic.com',
+        'api.openai.com/v1/models',
+        'api.openai.com/v1/responses',
+        'api.openai.com/v1/chat/completions',
+        'generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
+        'api.anthropic.com/v1/messages',
       ]),
     );
   });

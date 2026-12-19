@@ -29,6 +29,7 @@ final class ChatGptOAuthSession {
     this.issuedClientId = '',
     this.expiresAtUtc,
     this.accountLabel = '',
+    this.defaultModelSlug = '',
   });
 
   final String accessToken;
@@ -36,6 +37,7 @@ final class ChatGptOAuthSession {
   final String issuedClientId;
   final DateTime? expiresAtUtc;
   final String accountLabel;
+  final String defaultModelSlug;
 }
 
 /// Official OpenAI "Sign in with ChatGPT" OAuth 2.0 + PKCE (S256) client supporting
@@ -47,6 +49,8 @@ final class ChatGptOAuthService {
     this.authorizationEndpoint =
         'https://auth.openai.com/api/accounts/authorize',
     this.tokenEndpoint = 'https://auth.openai.com/api/accounts/oauth/token',
+    this.modelsEndpoint = 'https://api.openai.com/v1/models',
+    this.resource = 'https://api.openai.com/v1',
     this.scope =
         'openid profile email offline_access resource.invoke chatgpt.tokens.use.direct',
     this.agentNameHint = 'NurAI',
@@ -60,6 +64,8 @@ final class ChatGptOAuthService {
   final http.Client _client;
   final String authorizationEndpoint;
   final String tokenEndpoint;
+  final String modelsEndpoint;
+  final String resource;
   final String scope;
   final String agentNameHint;
   final MethodChannel _platformChannel;
@@ -114,6 +120,7 @@ final class ChatGptOAuthService {
       'client_id': useDynamicBootstrap ? dynamicBootstrapClientId : cleanSaved,
       'redirect_uri': redirectUri.toString(),
       'scope': scope,
+      if (resource.trim().isNotEmpty) 'resource': resource.trim(),
       'code_challenge': pkce.codeChallenge,
       'code_challenge_method': 'S256',
       'state': pkce.state,
@@ -281,12 +288,28 @@ final class ChatGptOAuthService {
           );
         }
 
-        return await exchangeCodeForTokens(
+        final tokenResult = await exchangeCodeForTokens(
           clientId: exchangeClientId,
           redirectUri: redirectUri,
           code: payload.code,
           codeVerifier: pkce.codeVerifier,
         );
+        if (tokenResult case Success<ChatGptOAuthSession, DomainFailure>(:final value)) {
+          final models = await fetchEligibleModels(value.accessToken);
+          if (models.isNotEmpty) {
+            return Success<ChatGptOAuthSession, DomainFailure>(
+              ChatGptOAuthSession(
+                accessToken: value.accessToken,
+                refreshToken: value.refreshToken,
+                issuedClientId: value.issuedClientId,
+                expiresAtUtc: value.expiresAtUtc,
+                accountLabel: value.accountLabel,
+                defaultModelSlug: models.first,
+              ),
+            );
+          }
+        }
+        return tokenResult;
       } finally {
         await sub.cancel();
       }
@@ -321,6 +344,7 @@ final class ChatGptOAuthService {
               'code': code,
               'redirect_uri': redirectUri.toString(),
               'code_verifier': codeVerifier,
+              if (resource.trim().isNotEmpty) 'resource': resource.trim(),
             },
           )
           .timeout(const Duration(seconds: 20));
@@ -349,6 +373,7 @@ final class ChatGptOAuthService {
               'grant_type': 'refresh_token',
               'client_id': clientId.trim(),
               'refresh_token': refreshToken.trim(),
+              if (resource.trim().isNotEmpty) 'resource': resource.trim(),
             },
           )
           .timeout(const Duration(seconds: 20));
@@ -365,15 +390,65 @@ final class ChatGptOAuthService {
     }
   }
 
+  /// Queries OpenAI's Sign in with ChatGPT model catalog (`GET /v1/models`) and
+  /// returns server-ordered visible model slugs eligible for the user's plan.
+  Future<List<String>> fetchEligibleModels(String accessToken) async {
+    final cleanToken = accessToken.trim();
+    if (cleanToken.isEmpty) return const <String>[];
+    try {
+      final resp = await _client.get(
+        Uri.parse(modelsEndpoint),
+        headers: <String, String>{
+          'authorization': 'Bearer $cleanToken',
+          'accept': 'application/json',
+        },
+      ).timeout(const Duration(seconds: 8));
+      if (resp.statusCode != 200) return const <String>[];
+      final decoded = jsonDecode(utf8.decode(resp.bodyBytes));
+      if (decoded is! Map<String, Object?>) return const <String>[];
+
+      final modelsList = decoded['models'];
+      if (modelsList is List<Object?>) {
+        final visible = <String>[];
+        final fallback = <String>[];
+        for (final entry in modelsList) {
+          if (entry is! Map<String, Object?>) continue;
+          final slug = (entry['slug'] as String?)?.trim() ?? '';
+          if (slug.isEmpty) continue;
+          fallback.add(slug);
+          if (entry['visibility'] == 'list') {
+            visible.add(slug);
+          }
+        }
+        return visible.isNotEmpty ? visible : fallback;
+      }
+
+      final dataList = decoded['data'];
+      if (dataList is List<Object?>) {
+        return dataList
+            .whereType<Map<String, Object?>>()
+            .map((e) => (e['id'] as String?)?.trim() ?? '')
+            .where((id) => id.isNotEmpty)
+            .toList(growable: false);
+      }
+      return const <String>[];
+    } catch (_) {
+      return const <String>[];
+    }
+  }
+
   Result<ChatGptOAuthSession, DomainFailure> _parseTokenResponse(
     http.Response resp, {
     required String issuedClientId,
     String fallbackRefreshToken = '',
   }) {
     if (resp.statusCode != 200) {
+      final detail = _extractOAuthErrorDetail(resp.bodyBytes);
       return FailureResult<ChatGptOAuthSession, DomainFailure>(
         InferenceUnavailableFailure(
-          'OpenAI OAuth HTTP ${resp.statusCode} döndürdü.',
+          detail.isNotEmpty
+              ? 'OpenAI OAuth HTTP ${resp.statusCode} döndürdü: $detail'
+              : 'OpenAI OAuth HTTP ${resp.statusCode} döndürdü.',
         ),
       );
     }
@@ -411,6 +486,32 @@ final class ChatGptOAuthService {
         InferenceUnavailableFailure('OpenAI OAuth yanıtı ayrıştırılamadı: $e'),
       );
     }
+  }
+
+  static String _extractOAuthErrorDetail(List<int> bodyBytes) {
+    try {
+      final raw = utf8.decode(bodyBytes, allowMalformed: true).trim();
+      if (raw.isEmpty) return '';
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, Object?>) {
+        final err = decoded['error'];
+        final desc = decoded['error_description'];
+        if (err is String && err.trim().isNotEmpty) {
+          if (desc is String && desc.trim().isNotEmpty) {
+            return '${err.trim()} (${desc.trim()})';
+          }
+          return err.trim();
+        }
+        if (err is Map<String, Object?>) {
+          final code = (err['code'] as String?)?.trim() ?? '';
+          final msg = (err['message'] as String?)?.trim() ?? '';
+          return <String>[code, msg]
+              .where((s) => s.isNotEmpty)
+              .join(': ');
+        }
+      }
+    } catch (_) {}
+    return '';
   }
 
   static String _extractJwtLabel(String? idToken) {

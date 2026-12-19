@@ -95,17 +95,25 @@ class _SettingsPageState extends State<SettingsPage> {
           issuedClientId: session.issuedClientId,
           expiresAtUtc: session.expiresAtUtc,
           accountLabel: session.accountLabel,
+          model: session.defaultModelSlug.isNotEmpty
+              ? session.defaultModelSlug
+              : null,
           switchToChatGpt: true,
         );
         if (!mounted) return;
         setState(() {
           _signingInChatGpt = false;
-          _providerStatusMessage =
-              'ChatGPT hesabı başarıyla bağlandı! Sohbet sekmesinde hemen kullanabilirsin.';
+          _providerStatusMessage = session.defaultModelSlug.isNotEmpty
+              ? 'ChatGPT hesabı bağlandı (model: ${session.defaultModelSlug})! Sohbet sekmesinde hemen kullanabilirsin.'
+              : 'ChatGPT hesabı başarıyla bağlandı! Sohbet sekmesinde hemen kullanabilirsin.';
           _providerStatusIsError = false;
         });
       },
       onFailure: (failure) async {
+        if (failure.message.contains('invalid_client')) {
+          await provider.clearIssuedChatGptClientId();
+        }
+        if (!mounted) return;
         setState(() {
           _signingInChatGpt = false;
           _providerStatusMessage = failure.message;

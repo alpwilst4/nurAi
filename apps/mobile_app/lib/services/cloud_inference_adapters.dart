@@ -4,9 +4,223 @@ import 'package:core_domain/core_domain.dart';
 import 'package:guidance_data/guidance_data.dart';
 import 'package:http/http.dart' as http;
 
-/// OpenAI Chat Completions adapter used for BOTH:
-/// 1) Official "Sign in with ChatGPT" OAuth PKCE tokens (`chatgpt.tokens.use.direct`)
-/// 2) User-provided OpenAI API keys (BYOK)
+/// Official OpenAI Responses API adapter for "Sign in with ChatGPT" OAuth tokens
+/// (`chatgpt.tokens.use.direct`). Per OpenAI's specification, sends `store: false`
+/// and `stream: true` to `POST https://api.openai.com/v1/responses` and parses
+/// Server-Sent Events (`response.output_text.delta` / `response.completed`).
+final class OpenAiResponsesInferenceAdapter
+    implements ConversationalInferenceEnginePort {
+  OpenAiResponsesInferenceAdapter({
+    required Future<String?> Function() tokenProvider,
+    required Future<String> Function(String accessToken) modelResolver,
+    Uri? endpoint,
+    this.timeout = const Duration(seconds: 45),
+    http.Client? client,
+  })  : _tokenProvider = tokenProvider,
+        _modelResolver = modelResolver,
+        _endpoint = endpoint ?? Uri.parse('https://api.openai.com/v1/responses'),
+        _client = client ?? http.Client();
+
+  final Future<String?> Function() _tokenProvider;
+  final Future<String> Function(String accessToken) _modelResolver;
+  final Uri _endpoint;
+  final Duration timeout;
+  final http.Client _client;
+
+  @override
+  Future<Result<String, DomainFailure>> generateConstrainedJson({
+    required String systemInstruction,
+    required String promptPayload,
+    required String jsonGrammarSchema,
+    required int maxOutputTokens,
+  }) {
+    return generateConversationalJson(
+      systemInstruction: systemInstruction,
+      promptPayload: promptPayload,
+      maxOutputTokens: maxOutputTokens,
+      temperature: 0.0,
+    );
+  }
+
+  @override
+  Future<Result<String, DomainFailure>> generateConversationalJson({
+    required String systemInstruction,
+    required String promptPayload,
+    required int maxOutputTokens,
+    double temperature = 0.45,
+  }) async {
+    final token = (await _tokenProvider())?.trim() ?? '';
+    if (token.isEmpty) {
+      return const FailureResult<String, DomainFailure>(
+        InferenceUnavailableFailure('ChatGPT erişim belirteci eksik.'),
+      );
+    }
+
+    try {
+      final resolvedModel = (await _modelResolver(token)).trim();
+      final modelSlug = resolvedModel.isNotEmpty ? resolvedModel : 'gpt-5-mini';
+
+      final resp = await _client
+          .post(
+            _endpoint,
+            headers: <String, String>{
+              'authorization': 'Bearer $token',
+              'content-type': 'application/json',
+              'accept': 'text/event-stream, application/json',
+            },
+            body: jsonEncode(<String, Object?>{
+              'model': modelSlug,
+              'instructions': systemInstruction,
+              'input': <Map<String, Object?>>[
+                <String, Object?>{
+                  'type': 'message',
+                  'role': 'user',
+                  'content': <Map<String, String>>[
+                    <String, String>{
+                      'type': 'input_text',
+                      'text': promptPayload,
+                    },
+                  ],
+                },
+              ],
+              'store': false,
+              'stream': true,
+            }),
+          )
+          .timeout(timeout);
+
+      if (resp.statusCode != 200) {
+        final detail = _extractApiErrorDetail(resp.bodyBytes);
+        return FailureResult<String, DomainFailure>(
+          InferenceUnavailableFailure(
+            detail.isNotEmpty
+                ? 'ChatGPT API HTTP ${resp.statusCode} döndürdü: $detail'
+                : 'ChatGPT API HTTP ${resp.statusCode} döndürdü.',
+          ),
+        );
+      }
+
+      final bodyText = utf8.decode(resp.bodyBytes, allowMalformed: true);
+      return _parseResponsesPayload(bodyText);
+    } catch (e) {
+      return FailureResult<String, DomainFailure>(
+        InferenceUnavailableFailure('ChatGPT bağlantı hatası: $e'),
+      );
+    }
+  }
+
+  static Result<String, DomainFailure> _parseResponsesPayload(String bodyText) {
+    final trimmed = bodyText.trim();
+    if (trimmed.isEmpty) {
+      return const FailureResult<String, DomainFailure>(
+        InferenceUnavailableFailure('ChatGPT boş yanıt döndürdü.'),
+      );
+    }
+
+    // Handle Server-Sent Events (SSE) stream from `stream: true`.
+    if (trimmed.contains('data:')) {
+      final deltaBuffer = StringBuffer();
+      String? completedText;
+      String? streamError;
+
+      for (final rawLine in const LineSplitter().convert(trimmed)) {
+        final line = rawLine.trim();
+        if (!line.startsWith('data:')) continue;
+        final payload = line.substring(5).trim();
+        if (payload.isEmpty || payload == '[DONE]') continue;
+        try {
+          final event = jsonDecode(payload);
+          if (event is! Map<String, Object?>) continue;
+          final type = event['type'] as String?;
+          if (type == 'response.output_text.delta') {
+            final delta = event['delta'];
+            if (delta is String) deltaBuffer.write(delta);
+          } else if (type == 'response.output_text.done' &&
+              deltaBuffer.isEmpty) {
+            final text = event['text'];
+            if (text is String && text.trim().isNotEmpty) {
+              completedText = text.trim();
+            }
+          } else if (type == 'response.completed') {
+            final responseObj = event['response'];
+            if (responseObj is Map<String, Object?>) {
+              final extracted = _extractTextFromResponseObject(responseObj);
+              if (extracted.isNotEmpty) {
+                completedText = extracted;
+              }
+            }
+          } else if (type == 'response.failed' || type == 'error') {
+            final errObj = event['error'] ??
+                (event['response'] is Map<String, Object?>
+                    ? (event['response'] as Map<String, Object?>)['error']
+                    : null);
+            if (errObj is Map<String, Object?>) {
+              final msg = (errObj['message'] as String?)?.trim() ?? '';
+              if (msg.isNotEmpty) streamError = msg;
+            }
+          }
+        } catch (_) {
+          // Ignore non-JSON keepalive lines inside SSE stream.
+        }
+      }
+
+      final streamed = deltaBuffer.toString().trim();
+      if (streamed.isNotEmpty) {
+        return Success<String, DomainFailure>(streamed);
+      }
+      if (completedText != null && completedText.isNotEmpty) {
+        return Success<String, DomainFailure>(completedText);
+      }
+      if (streamError != null) {
+        return FailureResult<String, DomainFailure>(
+          InferenceUnavailableFailure('ChatGPT yanıt hatası: $streamError'),
+        );
+      }
+      return const FailureResult<String, DomainFailure>(
+        InferenceUnavailableFailure('ChatGPT akışından metin alınamadı.'),
+      );
+    }
+
+    // Fallback for non-streaming JSON response bodies.
+    try {
+      final decoded = jsonDecode(trimmed);
+      if (decoded is Map<String, Object?>) {
+        final extracted = _extractTextFromResponseObject(decoded);
+        if (extracted.isNotEmpty) {
+          return Success<String, DomainFailure>(extracted);
+        }
+      }
+    } catch (_) {}
+    return const FailureResult<String, DomainFailure>(
+      InferenceUnavailableFailure('ChatGPT yanıtı ayrıştırılamadı.'),
+    );
+  }
+
+  static String _extractTextFromResponseObject(Map<String, Object?> obj) {
+    final direct = obj['output_text'];
+    if (direct is String && direct.trim().isNotEmpty) {
+      return direct.trim();
+    }
+    final output = obj['output'];
+    if (output is List<Object?>) {
+      final buf = StringBuffer();
+      for (final item in output) {
+        if (item is! Map<String, Object?>) continue;
+        final content = item['content'];
+        if (content is! List<Object?>) continue;
+        for (final part in content) {
+          if (part is! Map<String, Object?>) continue;
+          final text = part['text'];
+          if (text is String) buf.write(text);
+        }
+      }
+      if (buf.isNotEmpty) return buf.toString().trim();
+    }
+    return '';
+  }
+}
+
+/// OpenAI Chat Completions adapter used for user-provided OpenAI API keys (BYOK).
 final class OpenAiCompatibleInferenceAdapter
     implements ConversationalInferenceEnginePort {
   OpenAiCompatibleInferenceAdapter({
@@ -78,9 +292,12 @@ final class OpenAiCompatibleInferenceAdapter
           .timeout(timeout);
 
       if (resp.statusCode != 200) {
+        final detail = _extractApiErrorDetail(resp.bodyBytes);
         return FailureResult<String, DomainFailure>(
           InferenceUnavailableFailure(
-            'OpenAI API HTTP ${resp.statusCode} döndürdü.',
+            detail.isNotEmpty
+                ? 'OpenAI API HTTP ${resp.statusCode} döndürdü: $detail'
+                : 'OpenAI API HTTP ${resp.statusCode} döndürdü.',
           ),
         );
       }
@@ -193,9 +410,12 @@ final class GeminiApiInferenceAdapter
           .timeout(timeout);
 
       if (resp.statusCode != 200) {
+        final detail = _extractApiErrorDetail(resp.bodyBytes);
         return FailureResult<String, DomainFailure>(
           InferenceUnavailableFailure(
-            'Gemini API HTTP ${resp.statusCode} döndürdü.',
+            detail.isNotEmpty
+                ? 'Gemini API HTTP ${resp.statusCode} döndürdü: $detail'
+                : 'Gemini API HTTP ${resp.statusCode} döndürdü.',
           ),
         );
       }
@@ -302,9 +522,12 @@ final class ClaudeApiInferenceAdapter
           .timeout(timeout);
 
       if (resp.statusCode != 200) {
+        final detail = _extractApiErrorDetail(resp.bodyBytes);
         return FailureResult<String, DomainFailure>(
           InferenceUnavailableFailure(
-            'Claude API HTTP ${resp.statusCode} döndürdü.',
+            detail.isNotEmpty
+                ? 'Claude API HTTP ${resp.statusCode} döndürdü: $detail'
+                : 'Claude API HTTP ${resp.statusCode} döndürdü.',
           ),
         );
       }
@@ -341,4 +564,28 @@ final class ClaudeApiInferenceAdapter
       );
     }
   }
+}
+
+String _extractApiErrorDetail(List<int> bodyBytes) {
+  try {
+    final raw = utf8.decode(bodyBytes, allowMalformed: true).trim();
+    if (raw.isEmpty) return '';
+    final decoded = jsonDecode(raw);
+    if (decoded is Map<String, Object?>) {
+      final err = decoded['error'];
+      if (err is Map<String, Object?>) {
+        final code = (err['code'] as String?)?.trim() ?? '';
+        final msg = (err['message'] as String?)?.trim() ?? '';
+        return <String>[code, msg].where((s) => s.isNotEmpty).join(': ');
+      }
+      if (err is String && err.trim().isNotEmpty) {
+        return err.trim();
+      }
+      final detail = decoded['detail'];
+      if (detail is String && detail.trim().isNotEmpty) {
+        return detail.trim();
+      }
+    }
+  } catch (_) {}
+  return '';
 }
