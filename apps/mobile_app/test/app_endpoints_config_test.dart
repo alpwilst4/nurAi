@@ -34,6 +34,10 @@ void main() {
 
   test('localLlamaBaseUri accepts loopback only and rejects remote hosts', () {
     final ok = AppEndpointsConfig(
+      manifestBaseUri: Uri.parse('https://manifest.nurai-release.workers.dev'),
+      cdnBaseUri: Uri.parse('https://manifest.nurai-release.workers.dev/'),
+      embeddedManifestPublicKeyPem:
+          'MCowBQYDK2VwAyEAOHqOoCkThNTsT5BEP2p+Wu33rBY+5nTjE7FhrJeEqC8=',
       localLlamaBaseUri: Uri.parse('http://127.0.0.1:8089/v1'),
     );
     expect(ok.validateProductionConfig(), isEmpty);

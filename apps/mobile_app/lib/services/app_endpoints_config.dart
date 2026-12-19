@@ -84,9 +84,9 @@ final class AppEndpointsConfig {
           'NURAI_CDN_BASE_URL is required when NURAI_MANIFEST_BASE_URL is set.',
         );
       }
-      if (!embeddedManifestPublicKeyPem.contains('-----BEGIN PUBLIC KEY-----')) {
+      if (!_isValidPublicKeyConfig(embeddedManifestPublicKeyPem)) {
         errors.add(
-          'NURAI_MANIFEST_PUBKEY_PEM must contain a valid SPKI PEM public key.',
+          'NURAI_MANIFEST_PUBKEY_PEM must contain a valid SPKI PEM or base64 Ed25519 public key.',
         );
       }
     }
@@ -99,5 +99,13 @@ final class AppEndpointsConfig {
     }
 
     return errors;
+  }
+
+  static bool _isValidPublicKeyConfig(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return false;
+    if (trimmed.contains('-----BEGIN PUBLIC KEY-----')) return true;
+    // Xcode/Gradle safe single-line SPKI DER (44 bytes -> 60 b64 chars) or raw Ed25519 (32 bytes -> 44 b64 chars)
+    return RegExp(r'^[A-Za-z0-9+/]{43,64}={0,2}$').hasMatch(trimmed);
   }
 }
