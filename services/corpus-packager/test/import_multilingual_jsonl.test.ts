@@ -306,3 +306,55 @@ test('ontology linker prioritizes canonical high-density doctrinal passages and 
     rmSync(workDir, { recursive: true, force: true });
   }
 });
+
+test('ontology linker enforces word boundaries for short terms like kin/ene', () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'nurai-ont-boundary-'));
+  try {
+    writeJsonl(join(workDir, 'tr', 'sections.jsonl'), [
+      {
+        id: 'b1',
+        book_slug: 'sozler',
+        book_title: 'Sözler',
+        unit: 'Genel',
+        section_index: 1,
+        section_title: 'Lakin ve Mümkin',
+        align_key: 'sozler::b1',
+        lang: 'tr',
+        is_fallback: false,
+        text: 'Lakin her sene mümkin olan pek çok sıkıntı ve sakin haller geceleri geçer.',
+      },
+      {
+        id: 'b2',
+        book_slug: 'uhuvvet_risalesi',
+        book_title: 'Uhuvvet Risalesi',
+        unit: 'Yirmi İkinci Mektup',
+        section_index: 1,
+        section_title: 'Birinci Vecih',
+        align_key: 'uhuvvet::b2',
+        lang: 'tr',
+        is_fallback: false,
+        text: 'Ey ehl-i iman, mümin kardeşine kin ve adavet ve husumet beslemek caiz değildir, affetmek esastır.',
+      },
+    ]);
+
+    const ontologyPath = resolve(here, '../ontology/situation_themes_tr.json');
+    const bundle = importMultilingualJsonlToBundle({
+      inputDir: workDir,
+      packId: 'test-ont-boundary-v1',
+      manifestVersion: 1,
+      langs: ['tr'],
+      publisherName: 'Test Yayınevi',
+      publicationYear: 2026,
+      licenseDocRef: 'LIC-TEST',
+      validUntilUtc: '2035-01-01T00:00:00.000Z',
+      ontologyJsonPath: ontologyPath,
+    });
+
+    const affetme = bundle.situation_themes.find((t) => t.theme_code === 'affetme_husumet');
+    assert.ok(affetme);
+    const linked = affetme.passage_links.map((l) => l.passage_id);
+    assert.deepEqual(linked, ['TR-UHUVVET-RISALESI-00001']);
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});

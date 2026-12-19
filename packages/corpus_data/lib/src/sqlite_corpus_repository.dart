@@ -621,83 +621,9 @@ final class SqliteCorpusRepository
     };
   }
 
-  static const Set<String> _turkishStopwords = <String>{
-    've', 'veya', 'ile', 'icin', 'ama', 'fakat', 'lakin', 'cunku', 'gibi', 'kadar',
-    'daha', 'cok', 'az', 'bu', 'su', 'bir', 'de', 'da', 'ki', 'mi', 'mu', 'ne',
-    'nedir', 'nasil', 'neden', 'nicin', 'ben', 'sen', 'biz', 'siz', 'bana', 'beni',
-    'benim', 'sana', 'seni', 'kendi', 'kendimi', 'kendini', 'her', 'hic', 'tum',
-    'butun', 'olarak', 'olan', 'oldu', 'olur', 'degil', 'var', 'yok', 'yuzunden',
-    'karsisinda', 'icinde', 'uzerinde', 'hakkinda', 'baglaminda', 'konusunda',
-    'pasaj', 'pasajda', 'metin', 'metinde', 'metinlerinde', 'risale', 'risalei',
-    'nur', 'gore', 'son', 'uzun', 'suredir', 'devam', 'eden', 'artik', 'hissediyorum',
-    'istiyorum', 'misin', 'musun', 'midir', 'mudur', 'sozu', 'ifade', 'eder',
-    'anlatilir', 'aciklaniyor', 'izah', 'edilir', 'birlikte', 'onerir', 'karsilastirir',
-    'kimse', 'yildir', 'etti', 'geceleri', 'icim', 'icimdeki',
-  };
-
-  static const List<(String, String)> _irregularStemPrefixes = <(String, String)>[
-    ('sabr', 'sabir'),
-    ('sukr', 'sukur'),
-    ('zikr', 'zikir'),
-    ('fikr', 'fikir'),
-    ('omr', 'omur'),
-    ('kabr', 'kabir'),
-    ('nefs', 'nefis'),
-    ('rizk', 'rizik'),
-    ('vakt', 'vakit'),
-    ('akl', 'akil'),
-    ('kalb', 'kalp'),
-    ('hukm', 'hukum'),
-    ('zulm', 'zulum'),
-    ('ilm', 'ilim'),
-    ('hastalig', 'hastalik'),
-    ('kirginlig', 'kirginlik'),
-    ('haksizlig', 'haksizlik'),
-    ('yalnizlig', 'yalnizlik'),
-    ('umutsuzlug', 'umutsuzluk'),
-  ];
-
-  static const List<String> _turkishSuffixes = <String>[
-    'larindan', 'lerinden', 'larini', 'lerini', 'larina', 'lerine',
-    'lardan', 'lerden', 'larda', 'lerde', 'larim', 'lerim', 'lari', 'leri',
-    'indan', 'inden', 'undan', 'unden', 'imiz', 'umuz', 'iniz', 'unuz',
-    'lar', 'ler', 'dan', 'den', 'tan', 'ten', 'yim', 'yum', 'im', 'um',
-    'in', 'un', 'da', 'de', 'ta', 'te', 'ya', 'ye', 'yi', 'yu',
-    'i', 'u', 'a', 'e',
-  ];
-
-  static List<String> _expandTurkishStems(String token) {
-    final variants = <String>[token];
-    for (final (prefix, root) in _irregularStemPrefixes) {
-      if (token.startsWith(prefix) && !variants.contains(root)) {
-        variants.add(root);
-      }
-    }
-    for (final suf in _turkishSuffixes) {
-      if (token.endsWith(suf) && token.length - suf.length >= 4) {
-        final stem = token.substring(0, token.length - suf.length);
-        if (!variants.contains(stem)) variants.add(stem);
-        if (stem.endsWith('g') && stem.length >= 4) {
-          final hardened = '${stem.substring(0, stem.length - 1)}k';
-          if (!variants.contains(hardened)) variants.add(hardened);
-        }
-        break;
-      }
-    }
-    return variants;
-  }
-
   List<String> _expandTokensWithLexicon(String rawQuery) {
-    final rawTokens = _normalizer.tokenize(rawQuery);
-    if (rawTokens.isEmpty) return const <String>[];
-    final filtered = rawTokens
-        .where((t) => !_turkishStopwords.contains(t))
-        .toList(growable: false);
-    final chosen = filtered.isNotEmpty ? filtered : rawTokens;
-    final expanded = <String>{};
-    for (final tok in chosen) {
-      expanded.addAll(_expandTurkishStems(tok));
-    }
+    final expanded = _normalizer.tokenizeWithStems(rawQuery).toSet();
+    if (expanded.isEmpty) return const <String>[];
 
     final lookupList = expanded.toList(growable: false);
     final placeholders = List<String>.filled(lookupList.length, '?').join(',');

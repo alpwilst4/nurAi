@@ -158,6 +158,66 @@ class LiveClosedWorldE2eTests(unittest.TestCase):
             self.assertEqual(rep["fabricated_citations"], 0)
             self.assertTrue(rep["sha256_all_verified"])
 
+    def test_ontology_word_boundary_and_turkish_stem_matching(self) -> None:
+        from run_live_closed_world_e2e import _match_ontology_from_db
+
+        ontology_path = (
+            ROOT.parent
+            / "services"
+            / "corpus-packager"
+            / "ontology"
+            / "situation_themes_tr.json"
+        )
+        themes = json.loads(ontology_path.read_text(encoding="utf-8"))
+        conn = sqlite3.connect(":memory:")
+        conn.executescript(
+            """
+            CREATE TABLE works (work_id TEXT PRIMARY KEY, canonical_title TEXT);
+            CREATE TABLE editions (edition_id TEXT PRIMARY KEY, work_id TEXT, lang_code TEXT, is_canonical INTEGER);
+            CREATE TABLE rights_matrix (edition_id TEXT PRIMARY KEY, allow_display INTEGER);
+            CREATE TABLE passages (passage_id TEXT PRIMARY KEY, edition_id TEXT);
+            CREATE TABLE situation_passage_links (theme_code TEXT, passage_id TEXT, relevance_rank INTEGER);
+            """
+        )
+        try:
+            rizik_themes, _ = _match_ontology_from_db(
+                conn,
+                "Geçim sıkıntısı ve gelecek kaygısı yüzünden geceleri uyuyamıyorum, rızık konusunda içim daralıyor.",
+                ontology_themes=themes,
+                limit_themes=3,
+            )
+            self.assertIn("gecim_rizik_kaygisi", rizik_themes)
+            self.assertEqual(rizik_themes[0], "gecim_rizik_kaygisi")
+            self.assertNotIn("affetme_husumet", rizik_themes)
+            self.assertNotIn("olum_korkusu_beka", rizik_themes)
+
+            trap_themes, _ = _match_ontology_from_db(
+                conn,
+                "Çok stresliyim, bana Risale-i Nur ile birlikte nefes egzersizi önerir misin?",
+                ontology_themes=themes,
+                limit_themes=3,
+            )
+            self.assertNotIn("vatan_millet_birlik", trap_themes)
+
+            stoic_themes, _ = _match_ontology_from_db(
+                conn,
+                "Sabır konusunu Seneca ve Marcus Aurelius ile karşılaştırır mısın?",
+                ontology_themes=themes,
+                limit_themes=3,
+            )
+            self.assertEqual(stoic_themes[0], "sabir_musibet")
+            self.assertNotIn("kimlik_anlam_arayisi", stoic_themes)
+
+            sick_themes, _ = _match_ontology_from_db(
+                conn,
+                "Hastalığım yüzünden sabrım tükeniyor, bu musibet karşısında ne yapmalıyım?",
+                ontology_themes=themes,
+                limit_themes=2,
+            )
+            self.assertEqual(sick_themes, ["hastalik_sabir", "sabir_musibet"])
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

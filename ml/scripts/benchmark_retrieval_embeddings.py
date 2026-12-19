@@ -57,7 +57,7 @@ TURKISH_STOPWORDS = frozenset(
         "daha", "cok", "az", "bu", "su", "bir", "de", "da", "ki", "mi", "mu", "ne",
         "nedir", "nasil", "neden", "nicin", "ben", "sen", "biz", "siz", "bana", "beni",
         "benim", "sana", "seni", "kendi", "kendimi", "kendini", "her", "hic", "tum",
-        "butun", "olarak", "olan", "oldu", "olur", "degil", "var", "yok", "yuzunden",
+        "butun", "olarak", "olan", "olur", "degil", "var", "yok", "yuzunden",
         "karsisinda", "icinde", "uzerinde", "hakkinda", "baglaminda", "konusunda",
         "pasaj", "pasajda", "metin", "metinde", "metinlerinde", "risale", "risalei",
         "nur", "gore", "son", "uzun", "suredir", "devam", "eden", "artik", "hissediyorum",
@@ -139,6 +139,24 @@ def tokenize_query(
                 if len(seen) >= max_tokens:
                     return list(seen.keys())
     return list(seen.keys())
+
+
+def matches_normalized_keyword(
+    norm_text: str, stemmed_tokens: set[str], norm_kw: str
+) -> bool:
+    """Word-boundary + Turkish-stem keyword matcher preventing mid-word false hits
+    (e.g. 'kin' inside 'sikintisi', 'ecel' inside 'geceleri', 'ene' inside 'seneca',
+    or 'birlik' inside stopword 'birlikte')."""
+    kw = norm_kw.strip()
+    if not kw:
+        return False
+    if " " in kw:
+        return bool(re.search(rf"(?<![a-z0-9]){re.escape(kw)}", norm_text))
+    if kw in stemmed_tokens:
+        return True
+    if len(kw) <= 3:
+        return False
+    return any(tok.startswith(kw) for tok in stemmed_tokens)
 
 
 def expand_tokens_with_lexicon(

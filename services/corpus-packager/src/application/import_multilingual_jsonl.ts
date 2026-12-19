@@ -406,18 +406,31 @@ export function importMultilingualJsonlToBundle(
         };
       });
 
+    const isWordChar = (ch: string | undefined): boolean =>
+      ch !== undefined && /[a-z0-9\u0600-\u06FF]/.test(ch);
+
     const countCapped = (haystack: string, needle: string, cap = 4): number => {
       if (!needle) return 0;
+      const requireRightBoundary = needle.length <= 3 && !needle.includes(' ');
       let count = 0;
       let pos = 0;
       while (count < cap) {
         const found = haystack.indexOf(needle, pos);
         if (found === -1) break;
-        count++;
-        pos = found + needle.length;
+        const leftOk = found === 0 || !isWordChar(haystack[found - 1]);
+        const end = found + needle.length;
+        const rightOk =
+          !requireRightBoundary || end === haystack.length || !isWordChar(haystack[end]);
+        if (leftOk && rightOk) {
+          count++;
+        }
+        pos = end;
       }
       return count;
     };
+
+    const containsTermAtBoundary = (haystack: string, needle: string): boolean =>
+      countCapped(haystack, needle, 1) > 0;
 
     for (const theme of rawThemes) {
       const coreTerms = Array.from(
@@ -449,11 +462,11 @@ export function importMultilingualJsonlToBundle(
         let rawScore = 0;
         let coreHits = 0;
         for (const term of coreTerms) {
-          if (p.normWork.includes(term)) {
+          if (containsTermAtBoundary(p.normWork, term)) {
             rawScore += 7.0;
             coreHits++;
           }
-          if (p.normChapter.includes(term)) {
+          if (containsTermAtBoundary(p.normChapter, term)) {
             rawScore += 4.5;
             coreHits++;
           }
@@ -464,7 +477,7 @@ export function importMultilingualJsonlToBundle(
           }
         }
         for (const term of triggerTerms) {
-          if (p.normChapter.includes(term)) rawScore += 2.0;
+          if (containsTermAtBoundary(p.normChapter, term)) rawScore += 2.0;
           const tf = countCapped(p.normText, term, 2);
           if (tf > 0) rawScore += 0.6 * tf;
         }
