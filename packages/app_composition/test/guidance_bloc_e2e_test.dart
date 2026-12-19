@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:app_composition/app_composition.dart';
 import 'package:core_domain/core_domain.dart';
+import 'package:corpus_data/corpus_data.dart';
+import 'package:corpus_domain/corpus_domain.dart';
 import 'package:feature_guidance/feature_guidance.dart';
 import 'package:get_it/get_it.dart';
 import 'package:guidance_data/guidance_data.dart';
@@ -239,6 +241,141 @@ void main() {
     final turn3Answered = turn3States[1] as GuidanceAnswered;
     expect(turn3Answered.answer, isA<CrisisRedirectAnswer>());
     expect(engine.callCount, 1);
+
+    await bloc.close();
+  });
+
+  test('Multi-turn elaboration advances to continuation passages, suppresses duplicate cards, and never recycles AI text', () async {
+    const verifier = CitationIntegrityVerifier();
+    Passage makePassage(String id, int seqNo, String chapter, String text) {
+      return Passage(
+        id: PassageId(id),
+        editionId: 'SYN-ED-TR-2026',
+        workId: 'SYN-WORK-DEVA',
+        workTitle: 'Hastalar Test Risalesi',
+        publisherName: 'Test',
+        chapterPath: chapter,
+        seqNo: seqNo,
+        pageRef: 's. $seqNo',
+        originalText: text,
+        sha256Utf8: verifier.computeUtf8Sha256(text),
+        speakerRole: SpeakerRole.author,
+        speakerName: 'Test',
+      );
+    }
+
+    final repo = SyntheticCorpusRepository(
+      customPassages: <Passage>[
+        makePassage(
+          'SYN-TR-YEIS-001',
+          1,
+          'Birinci Deva',
+          '[TEST] Yeis ve umutsuzluk karşısında sabır derman olur.',
+        ),
+        makePassage(
+          'SYN-DEVA-002',
+          2,
+          'İkinci Deva',
+          '[TEST] İkinci devam bölümü sabır ve şükürle ibadet sevabı kazandırır.',
+        ),
+        makePassage(
+          'SYN-DEVA-003',
+          3,
+          'Üçüncü Deva',
+          '[TEST] Üçüncü devam bölümü dünya hayatının geçiciliğini ve hikmeti hatırlatır.',
+        ),
+        makePassage(
+          'SYN-DEVA-004',
+          4,
+          'Dördüncü Deva',
+          '[TEST] Dördüncü devam bölümü vücudun emanet olduğunu ve hakiki mâlikini anlatır.',
+        ),
+      ],
+    );
+
+    const turn1UniqueAiMarker = 'UNIQUE_TURN1_AI_TEXT_NEVER_RECYCLED';
+    final capturedPrompts = <String>[];
+    final engine = _FakeLocalLlmEngine((prompt) {
+      capturedPrompts.add(prompt);
+      final idMatch = RegExp(r'\[(SYN-[A-Z0-9-]+)\]').firstMatch(prompt);
+      final citedId = idMatch?.group(1) ?? 'SYN-TR-YEIS-001';
+      final claimText = capturedPrompts.length == 1
+          ? '$turn1UniqueAiMarker: İlk pasaj sabrın önemini vurgular.'
+          : 'Yeni devam pasajı ($citedId) konuya farklı ve sade bir bakış açısı getirir.';
+      return jsonEncode(<String, Object?>{
+        'detected_theme_codes': <String>['umutsuzluk_basarisizlik'],
+        'abstain': false,
+        'claims': <Map<String, Object?>>[
+          <String, Object?>{
+            'claim_type': 'passage_summary',
+            'text': claimText,
+            'cited_passage_ids': <String>[citedId],
+            'contains_personal_verdict': false,
+          },
+        ],
+      });
+    });
+
+    AppDiContainer.registerGuidanceModule(
+      locator: locator,
+      inferenceEngine: engine,
+      corpusOverride: repo,
+    );
+
+    final bloc = locator<GuidanceBloc>();
+    const highRamStatus = DeviceRuntimeStatus(
+      tier: DeviceCapabilityTier.tier8GbStandardLlm,
+      isLocalModelInstalled: true,
+    );
+
+    // Turn 1: initial question returns Birinci Deva + CARD-YEIS-001
+    final t1Future = bloc.stream.take(2).toList();
+    bloc.add(
+      const NarrativeSubmitted(
+        userText: 'Sınavda başarısız oldum, umutsuzluk içindeyim.',
+        deviceStatus: highRamStatus,
+      ),
+    );
+    final t1States = await t1Future;
+    final t1Answer = (t1States[1] as GuidanceAnswered).answer as VerifiedBridgeAnswer;
+    expect(t1Answer.verifiedCitations.map((c) => c.passage.id.value), contains('SYN-TR-YEIS-001'));
+    expect(t1Answer.editorCards, isNotEmpty);
+
+    // Turn 2: "daha detaylı açıklar mısın" -> advances to Deva 2, 3, 4 (zero repeats, zero duplicate card, zero recycled AI text!)
+    final t2Future = bloc.stream.take(2).toList();
+    bloc.add(
+      const FollowUpSubmitted(
+        followUpText: 'daha detaylı açıklar mısın',
+        deviceStatus: highRamStatus,
+      ),
+    );
+    final t2States = await t2Future;
+    final t2Answer = (t2States[1] as GuidanceAnswered).answer as VerifiedBridgeAnswer;
+    expect(t2Answer.responseIntent, equals(FollowUpIntent.elaborate));
+    expect(
+      t2Answer.verifiedCitations.map((c) => c.passage.id.value).toList(),
+      equals(<String>['SYN-DEVA-002', 'SYN-DEVA-003', 'SYN-DEVA-004']),
+    );
+    expect(t2Answer.verifiedClaims.length, equals(3));
+    expect(t2Answer.editorCards, isEmpty);
+
+    // Strict Stateless Re-Grounding verification: Turn 1 AI output NEVER appears in any Turn 2 prompt!
+    for (final prompt in capturedPrompts.skip(1)) {
+      expect(prompt.contains(turn1UniqueAiMarker), isFalse);
+    }
+
+    // Turn 3: "anlamadım, daha sade anlat" -> focuses on current passage with simplify intent
+    final t3Future = bloc.stream.take(2).toList();
+    bloc.add(
+      const FollowUpSubmitted(
+        followUpText: 'Anlamadım, daha sade anlatır mısın?',
+        deviceStatus: highRamStatus,
+      ),
+    );
+    final t3States = await t3Future;
+    final t3Answer = (t3States[1] as GuidanceAnswered).answer as VerifiedBridgeAnswer;
+    expect(t3Answer.responseIntent, equals(FollowUpIntent.simplify));
+    expect(t3Answer.verifiedCitations, isNotEmpty);
 
     await bloc.close();
   });

@@ -314,11 +314,14 @@ final class SqliteCorpusRepository
     required List<String> themeCodes,
     int limit = 5,
     String? langCode,
+    Set<PassageId> excludePassageIds = const <PassageId>{},
   }) async {
     try {
       final hasLang = langCode != null && langCode.trim().isNotEmpty;
       final langNorm = hasLang ? langCode.trim().toLowerCase() : null;
       final langClause = hasLang ? 'AND e.lang_code = ?' : '';
+      final fetchLimit = 30 + excludePassageIds.length;
+      final excludedIdValues = excludePassageIds.map((e) => e.value).toSet();
 
       // Reciprocal Rank Fusion (k = 60) across Situation-Graph + FTS5/BM25 (with lexicon expansion).
       const rrfK = 60.0;
@@ -346,9 +349,9 @@ final class SqliteCorpusRepository
             AND r.allow_display = 1
             $langClause
           ORDER BY spl.relevance_rank ASC
-          LIMIT 30
+          LIMIT ?
           ''',
-          <Object?>[...themeCodes, if (hasLang) langNorm],
+          <Object?>[...themeCodes, if (hasLang) langNorm, fetchLimit],
         );
         for (var i = 0; i < themeRows.length; i++) {
           final passage = _mapPassage(themeRows[i]);
@@ -381,9 +384,9 @@ final class SqliteCorpusRepository
             AND r.allow_fts_index = 1
             $langClause
           ORDER BY rank_score ASC
-          LIMIT 30
+          LIMIT ?
           ''',
-          <Object?>[ftsExpr, if (hasLang) langNorm],
+          <Object?>[ftsExpr, if (hasLang) langNorm, fetchLimit],
         );
 
         for (var i = 0; i < ftsRows.length; i++) {
@@ -437,7 +440,7 @@ final class SqliteCorpusRepository
         }
         vecScored.sort((a, b) => b.sim.compareTo(a.sim));
 
-        for (var i = 0; i < vecScored.length && i < 30; i++) {
+        for (var i = 0; i < vecScored.length && i < fetchLimit; i++) {
           final passage = vecScored[i].passage;
           passageById[passage.id.value] = passage;
           rrfScores[passage.id.value] =
@@ -448,11 +451,23 @@ final class SqliteCorpusRepository
       final ranked = rrfScores.entries.toList()
         ..sort((a, b) => b.value.compareTo(a.value));
 
-      // Deduplicate anthology reprints sharing duplicateClusterId or normalized text prefix.
+      // Deduplicate anthology reprints sharing duplicateClusterId or normalized text prefix,
+      // and exclude already-shown passages (along with their reprint clusters/prefixes).
       final seenClusters = <String>{};
       final seenFingerprints = <String>{};
+      for (final excludedId in excludedIdValues) {
+        final excluded = passageById[excludedId];
+        if (excluded == null) continue;
+        final c = excluded.duplicateClusterId;
+        if (c != null && c.isNotEmpty) seenClusters.add(c);
+        final fp = _normalizer.normalize(excluded.originalText);
+        if (fp.isNotEmpty) {
+          seenFingerprints.add(fp.length > 160 ? fp.substring(0, 160) : fp);
+        }
+      }
       final results = <VerifiedCitation>[];
       for (final entry in ranked) {
+        if (excludedIdValues.contains(entry.key)) continue;
         final passage = passageById[entry.key]!;
         final cluster = passage.duplicateClusterId;
         final fp = _normalizer.normalize(passage.originalText);

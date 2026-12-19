@@ -21,6 +21,7 @@ final class EditorCardOnlyResponder implements GroundedResponderPort {
         editorCards: request.approvedEditorCards,
         degradationReason: defaultReason,
         boundaryNotice: request.boundaryNotice,
+        responseIntent: request.responseIntent,
       ),
     );
   }

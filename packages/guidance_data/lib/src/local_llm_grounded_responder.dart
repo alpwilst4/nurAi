@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:core_domain/core_domain.dart';
+import 'package:corpus_domain/corpus_domain.dart';
 import 'package:guidance_domain/guidance_domain.dart';
 
 import 'closed_world_grammar_spec.dart';
@@ -9,6 +10,10 @@ import 'local_inference_engine_port.dart';
 /// LSP Implementation #2: On-device 2B/4B responder with strict JSON schema lock
 /// and ClosedWorldEntailmentGate verification. Automatically degrades to
 /// EditorCardOnlyAnswer if zero verified claims survive.
+///
+/// For follow-up deepening intents (`elaborate`, `moreSources`, `simplify`), decomposes
+/// generation per distinct passage so a compact 2B–4B local model never anchors on and
+/// repeats only the first passage.
 final class LocalLlmGroundedResponder implements GroundedResponderPort {
   const LocalLlmGroundedResponder({
     required LocalInferenceEnginePort engine,
@@ -35,6 +40,115 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
 
   @override
   Future<Result<GroundedAnswer, DomainFailure>> composeAnswer(
+    GroundedResponseRequest request,
+  ) async {
+    if (request.responseIntent == FollowUpIntent.elaborate ||
+        request.responseIntent == FollowUpIntent.moreSources ||
+        request.responseIntent == FollowUpIntent.simplify) {
+      return _composePerPassageDecomposed(request);
+    }
+
+    return _composeStandardSingleShot(request);
+  }
+
+  Future<Result<GroundedAnswer, DomainFailure>> _composePerPassageDecomposed(
+    GroundedResponseRequest request,
+  ) async {
+    final maxPassages =
+        request.responseIntent == FollowUpIntent.simplify ? 2 : 3;
+    final targetCitations =
+        request.verifiedCitations.take(maxPassages).toList(growable: false);
+    final topic = (request.anchorUserText ?? request.userText).trim();
+
+    final verifiedClaims = <VerifiedClaim>[];
+    final violationReasons = <String>[];
+    var totalDropped = 0;
+    var anyEngineSuccess = false;
+    DomainFailure? lastFailure;
+
+    for (final citation in targetCitations) {
+      final grammar = _buildSinglePassageSummaryGbnf(citation.passage.id);
+      final excerpt = _truncatePassageExcerpt(citation.passage.originalText);
+
+      final instructionLine = switch (request.responseIntent) {
+        FollowUpIntent.elaborate =>
+          '$topic — bu devam bölümünün getirdiği yeni bakış açısını günümüzün sade Türkçesiyle açıkla.',
+        FollowUpIntent.moreSources =>
+          '$topic — bu farklı kaynaktaki pasajın konuya getirdiği ek yönü günümüzün sade Türkçesiyle açıkla.',
+        FollowUpIntent.simplify =>
+          'Bu pasajı günlük, herkesin kolayca anlayabileceği çok sade ve açık Türkçe cümlelerle anlat.',
+        FollowUpIntent.standard => request.userText,
+      };
+
+      final payload =
+          'KULLANICI_ANLATIMI:\n$instructionLine\n\n'
+          'IZINLI_PASAJLAR:\n[${citation.passage.id}] '
+          '(${citation.passage.workTitle} / ${citation.passage.chapterPath} / ${citation.passage.pageRef}): '
+          '$excerpt';
+
+      final rawOutput = await _engine.generateConstrainedJson(
+        systemInstruction: closedWorldSystemPrompt,
+        promptPayload: payload,
+        jsonGrammarSchema: grammar,
+        maxOutputTokens: 220,
+      );
+
+      if (rawOutput case FailureResult<String, DomainFailure>(:final failure)) {
+        lastFailure = failure;
+        continue;
+      }
+
+      anyEngineSuccess = true;
+      final jsonText = (rawOutput as Success<String, DomainFailure>).value;
+      final parsed = _parseCandidates(jsonText);
+      if (parsed == null || parsed.abstain) {
+        continue;
+      }
+
+      final gate = _entailmentGate.filterClaims(
+        candidates: parsed.claims,
+        retrievedCitations: <VerifiedCitation>[citation],
+      );
+      totalDropped += gate.droppedClaimCount;
+      violationReasons.addAll(gate.violationReasons);
+      if (gate.hasVerifiedClaims) {
+        verifiedClaims.add(gate.verifiedClaims.first);
+      }
+    }
+
+    if (!anyEngineSuccess && lastFailure != null) {
+      return FailureResult<GroundedAnswer, DomainFailure>(lastFailure);
+    }
+
+    if (verifiedClaims.isEmpty) {
+      return Success<GroundedAnswer, DomainFailure>(
+        EditorCardOnlyAnswer(
+          detectedThemeCodes: request.detectedThemeCodes,
+          verifiedCitations: request.verifiedCitations,
+          editorCards: request.approvedEditorCards,
+          degradationReason: violationReasons.isEmpty
+              ? 'elaboration_degraded_to_verified_passages'
+              : 'closed_world_gate_rejected_all_claims:${violationReasons.join(",")}',
+          boundaryNotice: request.boundaryNotice,
+          responseIntent: request.responseIntent,
+        ),
+      );
+    }
+
+    return Success<GroundedAnswer, DomainFailure>(
+      VerifiedBridgeAnswer(
+        detectedThemeCodes: request.detectedThemeCodes,
+        verifiedCitations: request.verifiedCitations,
+        verifiedClaims: List<VerifiedClaim>.unmodifiable(verifiedClaims),
+        editorCards: request.approvedEditorCards,
+        boundaryNotice: request.boundaryNotice,
+        droppedClaimCount: totalDropped,
+        responseIntent: request.responseIntent,
+      ),
+    );
+  }
+
+  Future<Result<GroundedAnswer, DomainFailure>> _composeStandardSingleShot(
     GroundedResponseRequest request,
   ) async {
     final allowedIds = request.verifiedCitations
@@ -78,6 +192,7 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
           editorCards: request.approvedEditorCards,
           degradationReason: 'malformed_model_json_schema',
           boundaryNotice: request.boundaryNotice,
+          responseIntent: request.responseIntent,
         ),
       );
     }
@@ -90,6 +205,7 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
           editorCards: request.approvedEditorCards,
           degradationReason: 'model_abstained_showing_verified_passages',
           boundaryNotice: request.boundaryNotice,
+          responseIntent: request.responseIntent,
         ),
       );
     }
@@ -108,6 +224,7 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
           degradationReason:
               'closed_world_gate_rejected_all_claims:${gateResult.violationReasons.join(",")}',
           boundaryNotice: request.boundaryNotice,
+          responseIntent: request.responseIntent,
         ),
       );
     }
@@ -120,8 +237,21 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
         editorCards: request.approvedEditorCards,
         boundaryNotice: request.boundaryNotice,
         droppedClaimCount: gateResult.droppedClaimCount,
+        responseIntent: request.responseIntent,
       ),
     );
+  }
+
+  static String _buildSinglePassageSummaryGbnf(PassageId passageId) {
+    final escaped = passageId.value
+        .replaceAll('\\', '\\\\')
+        .replaceAll('"', '\\"');
+    return '''
+root ::= "{" ws "\\"detected_theme_codes\\"" ws ":" ws "[]" "," ws "\\"claims\\"" ws ":" ws "[" ws claim ws "]" "," ws "\\"abstain\\"" ws ":" ws "false" ws "}"
+claim ::= "{" ws "\\"claim_type\\"" ws ":" ws "\\"passage_summary\\"" "," ws "\\"text\\"" ws ":" ws safe-string "," ws "\\"cited_passage_ids\\"" ws ":" ws "[" ws "\\"$escaped\\"" ws "]" "," ws "\\"contains_personal_verdict\\"" ws ":" ws "false" ws "}"
+safe-string ::= "\\"" [^"\\\\\\n\\r]{25,380} "\\""
+ws ::= [ \\t\\n]*
+''';
   }
 
   static String _truncatePassageExcerpt(String text) {

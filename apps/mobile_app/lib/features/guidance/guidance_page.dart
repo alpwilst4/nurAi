@@ -251,11 +251,11 @@ class _GuidancePageState extends State<GuidancePage> {
     _scrollToBottom();
   }
 
-  void _submitMessage([String? overrideText]) {
+  void _submitMessage([String? overrideText, FollowUpIntent? explicitIntent]) {
     final text = (overrideText ?? _inputController.text).trim();
     if (text.isEmpty) return;
 
-    final useFollowUp = _hasGroundedHistory;
+    final useFollowUp = explicitIntent != null || _hasGroundedHistory;
     setState(() {
       _turns.add(_GuidanceTurn(question: text, isPending: true));
       _inputController.clear();
@@ -267,6 +267,7 @@ class _GuidancePageState extends State<GuidancePage> {
         FollowUpSubmitted(
           followUpText: text,
           deviceStatus: _deviceStatus,
+          explicitIntent: explicitIntent,
         ),
       );
     } else {
@@ -322,7 +323,7 @@ class _GuidancePageState extends State<GuidancePage> {
         _scrollToBottom();
         final citations = _extractCitations(answer);
         if (citations.isNotEmpty) {
-          _autoExplainCitations(citations);
+          _autoExplainCitations(citations, answer: answer);
         }
       case GuidanceError(:final message):
         setState(() {
@@ -347,20 +348,62 @@ class _GuidancePageState extends State<GuidancePage> {
     };
   }
 
-  Future<void> _autoExplainCitations(List<VerifiedCitation> citations) async {
+  Future<void> _autoExplainCitations(
+    List<VerifiedCitation> citations, {
+    GroundedAnswer? answer,
+  }) async {
     final explainer = widget.explainer;
     if (explainer == null) return;
 
+    // On decomposed elaboration/moreSources/simplify turns, each top passage already
+    // carries a verified per-passage summary claim — reuse it immediately with offline
+    // lexicon glosses to avoid redundant sequential local LLM calls.
+    final prefilledByPassageId = <String, String>{};
+    if (answer case VerifiedBridgeAnswer(
+      :final verifiedClaims,
+      :final responseIntent,
+    ) when responseIntent != FollowUpIntent.standard) {
+      for (final claim in verifiedClaims) {
+        if (claim.citedPassageIds.length == 1) {
+          prefilledByPassageId.putIfAbsent(
+            claim.citedPassageIds.first.value,
+            () => claim.text,
+          );
+        }
+      }
+    }
+
+    for (final citation in citations) {
+      final pid = citation.passage.id.value;
+      final prefilled = prefilledByPassageId[pid];
+      if (prefilled != null) {
+        if (!mounted) return;
+        final result = await explainer.explainWithPrefilledSummary(
+          citation.passage,
+          prefilled,
+        );
+        if (!mounted) return;
+        setState(() => _explanations[pid] = result);
+      }
+    }
+
     final useAi = _deviceStatus.canRunLocalLlm;
-    // Automatically explain top 2 passages with local AI (keeps Metal response fast),
+    // Automatically explain top 2 remaining passages with local AI (keeps Metal response fast),
     // or all passages when running instant offline lexicon mode.
+    final remaining = citations
+        .where((c) => !prefilledByPassageId.containsKey(c.passage.id.value))
+        .toList(growable: false);
+    if (remaining.isEmpty) return;
+
     final autoCount = useAi
-        ? (citations.length < 2 ? citations.length : 2)
-        : citations.length;
+        ? (prefilledByPassageId.isNotEmpty
+            ? 0
+            : (remaining.length < 2 ? remaining.length : 2))
+        : remaining.length;
 
     for (var i = 0; i < autoCount; i++) {
       if (!mounted) return;
-      await _loadExplanationForPassage(citations[i].passage);
+      await _loadExplanationForPassage(remaining[i].passage);
     }
   }
 
@@ -417,7 +460,11 @@ class _GuidancePageState extends State<GuidancePage> {
               Expanded(
                 child: _turns.isEmpty && !isProcessing
                     ? _buildEmptyState(context, theme)
-                    : _buildConversationList(context, theme),
+                    : _buildConversationList(
+                        context,
+                        theme,
+                        isProcessing: isProcessing,
+                      ),
               ),
               _buildBottomComposer(context, theme, isProcessing: isProcessing),
             ],
@@ -571,7 +618,11 @@ class _GuidancePageState extends State<GuidancePage> {
     );
   }
 
-  Widget _buildConversationList(BuildContext context, ThemeData theme) {
+  Widget _buildConversationList(
+    BuildContext context,
+    ThemeData theme, {
+    required bool isProcessing,
+  }) {
     return ListView.separated(
       controller: _scrollController,
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
@@ -579,6 +630,7 @@ class _GuidancePageState extends State<GuidancePage> {
       separatorBuilder: (_, __) => const SizedBox(height: 18),
       itemBuilder: (context, index) {
         final turn = _turns[index];
+        final isLatestTurn = index == _turns.length - 1;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
@@ -655,7 +707,12 @@ class _GuidancePageState extends State<GuidancePage> {
                 ),
               )
             else if (turn.answer != null)
-              _buildAnswerView(context, theme, turn.answer!),
+              _buildAnswerView(
+                context,
+                theme,
+                turn.answer!,
+                showQuickFollowUps: isLatestTurn && !isProcessing,
+              ),
           ],
         );
       },
@@ -665,8 +722,9 @@ class _GuidancePageState extends State<GuidancePage> {
   Widget _buildAnswerView(
     BuildContext context,
     ThemeData theme,
-    GroundedAnswer answer,
-  ) {
+    GroundedAnswer answer, {
+    required bool showQuickFollowUps,
+  }) {
     return switch (answer) {
       CrisisRedirectAnswer(:final message, :final offlineHelpGuidance) => Card(
           key: const Key('crisis_redirect_card'),
@@ -823,6 +881,7 @@ class _GuidancePageState extends State<GuidancePage> {
         :final verifiedClaims,
         :final editorCards,
         :final boundaryNotice,
+        :final responseIntent,
       ) =>
         _buildGroundedSections(
           context: context,
@@ -831,11 +890,14 @@ class _GuidancePageState extends State<GuidancePage> {
           claims: verifiedClaims,
           editorCards: editorCards,
           citations: verifiedCitations,
+          responseIntent: responseIntent,
+          showQuickFollowUps: showQuickFollowUps,
         ),
       EditorCardOnlyAnswer(
         :final verifiedCitations,
         :final editorCards,
         :final boundaryNotice,
+        :final responseIntent,
       ) =>
         _buildGroundedSections(
           context: context,
@@ -844,6 +906,8 @@ class _GuidancePageState extends State<GuidancePage> {
           claims: const <VerifiedClaim>[],
           editorCards: editorCards,
           citations: verifiedCitations,
+          responseIntent: responseIntent,
+          showQuickFollowUps: showQuickFollowUps,
         ),
     };
   }
@@ -855,9 +919,23 @@ class _GuidancePageState extends State<GuidancePage> {
     required List<VerifiedClaim> claims,
     required List<VerifiedBridgeCard> editorCards,
     required List<VerifiedCitation> citations,
+    required FollowUpIntent responseIntent,
+    required bool showQuickFollowUps,
   }) {
     final passageById = <String, Passage>{
       for (final c in citations) c.passage.id.value: c.passage,
+    };
+    final summaryHeading = switch (responseIntent) {
+      FollowUpIntent.elaborate => 'Detaylı Açıklama',
+      FollowUpIntent.moreSources => 'Farklı Kaynaklardan Ek Pasajlar',
+      FollowUpIntent.simplify => 'Daha Sade Anlatım',
+      FollowUpIntent.standard =>
+        claims.isNotEmpty ? 'Kısa Cevap' : 'Konu Özeti',
+    };
+    final citationsHeading = switch (responseIntent) {
+      FollowUpIntent.elaborate => 'Devam ve Ek Pasajlar (${citations.length})',
+      FollowUpIntent.moreSources => 'Yeni Kaynak Pasajlar (${citations.length})',
+      _ => 'Kaynak Pasajlar (${citations.length})',
     };
 
     return Column(
@@ -908,7 +986,7 @@ class _GuidancePageState extends State<GuidancePage> {
                       ),
                       const SizedBox(width: 6),
                       Text(
-                        claims.isNotEmpty ? 'Kısa Cevap' : 'Konu Özeti',
+                        summaryHeading,
                         style: theme.textTheme.titleSmall?.copyWith(
                           color: theme.colorScheme.primary,
                           fontWeight: FontWeight.w700,
@@ -1005,7 +1083,7 @@ class _GuidancePageState extends State<GuidancePage> {
           Padding(
             padding: const EdgeInsets.only(left: 2, bottom: 8),
             child: Text(
-              'Kaynak Pasajlar (${citations.length})',
+              citationsHeading,
               style: theme.textTheme.labelLarge?.copyWith(
                 color: theme.colorScheme.outline,
                 fontWeight: FontWeight.w600,
@@ -1014,6 +1092,55 @@ class _GuidancePageState extends State<GuidancePage> {
           ),
           ...citations.map(
             (citation) => _buildCitationCard(context, theme, citation),
+          ),
+        ],
+
+        if (showQuickFollowUps) ...<Widget>[
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              ActionChip(
+                key: const Key('guidance_quick_elaborate'),
+                avatar: Icon(
+                  Icons.unfold_more_rounded,
+                  size: 16,
+                  color: theme.colorScheme.primary,
+                ),
+                label: const Text('Daha detaylı açıkla'),
+                onPressed: () => _submitMessage(
+                  'Daha detaylı açıklar mısın?',
+                  FollowUpIntent.elaborate,
+                ),
+              ),
+              ActionChip(
+                key: const Key('guidance_quick_more_sources'),
+                avatar: Icon(
+                  Icons.library_books_outlined,
+                  size: 16,
+                  color: theme.colorScheme.primary,
+                ),
+                label: const Text('Başka pasajlar göster'),
+                onPressed: () => _submitMessage(
+                  'Başka pasajlar gösterir misin?',
+                  FollowUpIntent.moreSources,
+                ),
+              ),
+              ActionChip(
+                key: const Key('guidance_quick_simplify'),
+                avatar: Icon(
+                  Icons.translate_rounded,
+                  size: 16,
+                  color: theme.colorScheme.secondary,
+                ),
+                label: const Text('Daha sade anlat'),
+                onPressed: () => _submitMessage(
+                  'Bunu daha sade anlatır mısın?',
+                  FollowUpIntent.simplify,
+                ),
+              ),
+            ],
           ),
         ],
       ],

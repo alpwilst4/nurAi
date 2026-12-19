@@ -1,14 +1,24 @@
+import 'package:core_domain/core_domain.dart';
 import 'package:guidance_domain/guidance_domain.dart';
 
 sealed class GuidanceState {
   const GuidanceState({
     this.anchorThemeCodes = const <String>[],
     this.turnCount = 0,
+    this.anchorUserText,
+    this.shownPassageIds = const <PassageId>[],
+    this.shownCardIds = const <String>[],
+    this.continuationPivotPassageId,
   });
 
-  /// Preserves ONLY safe theme codes for Stateless Re-Grounding (never previous AI output).
+  /// Preserves ONLY safe deterministic grounding metadata for Stateless Re-Grounding
+  /// (never previous AI-generated text).
   final List<String> anchorThemeCodes;
   final int turnCount;
+  final String? anchorUserText;
+  final List<PassageId> shownPassageIds;
+  final List<String> shownCardIds;
+  final PassageId? continuationPivotPassageId;
 }
 
 final class GuidanceIdle extends GuidanceState {
@@ -19,6 +29,10 @@ final class GuidanceProcessing extends GuidanceState {
   const GuidanceProcessing({
     required super.anchorThemeCodes,
     required super.turnCount,
+    super.anchorUserText,
+    super.shownPassageIds = const <PassageId>[],
+    super.shownCardIds = const <String>[],
+    super.continuationPivotPassageId,
   });
 }
 
@@ -27,6 +41,10 @@ final class GuidanceAnswered extends GuidanceState {
     required this.answer,
     required super.anchorThemeCodes,
     required super.turnCount,
+    super.anchorUserText,
+    super.shownPassageIds = const <PassageId>[],
+    super.shownCardIds = const <String>[],
+    super.continuationPivotPassageId,
   });
 
   final GroundedAnswer answer;
@@ -37,6 +55,10 @@ final class GuidanceError extends GuidanceState {
     required this.message,
     required super.anchorThemeCodes,
     required super.turnCount,
+    super.anchorUserText,
+    super.shownPassageIds = const <PassageId>[],
+    super.shownCardIds = const <String>[],
+    super.continuationPivotPassageId,
   });
 
   final String message;

@@ -2,6 +2,7 @@ library;
 
 export 'src/answer_narrative_use_case.dart';
 export 'src/closed_world_entailment_gate.dart';
+export 'src/follow_up_intent_classifier.dart';
 export 'src/guidance_models.dart';
 export 'src/guidance_ports.dart';
 export 'src/safety_triage_use_case.dart';
