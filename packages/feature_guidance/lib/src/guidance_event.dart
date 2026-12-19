@@ -9,12 +9,10 @@ final class NarrativeSubmitted extends GuidanceEvent {
   const NarrativeSubmitted({
     required this.userText,
     required this.deviceStatus,
-    this.reasoningEffort = ReasoningEffort.medium,
   });
 
   final String userText;
   final DeviceRuntimeStatus deviceStatus;
-  final ReasoningEffort reasoningEffort;
 }
 
 final class FollowUpSubmitted extends GuidanceEvent {
@@ -22,13 +20,11 @@ final class FollowUpSubmitted extends GuidanceEvent {
     required this.followUpText,
     required this.deviceStatus,
     this.explicitIntent,
-    this.reasoningEffort = ReasoningEffort.medium,
   });
 
   final String followUpText;
   final DeviceRuntimeStatus deviceStatus;
   final FollowUpIntent? explicitIntent;
-  final ReasoningEffort reasoningEffort;
 }
 
 final class GuidanceSessionCleared extends GuidanceEvent {

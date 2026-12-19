@@ -1,44 +1,6 @@
 import 'package:core_domain/core_domain.dart';
 import 'package:corpus_domain/corpus_domain.dart';
 
-/// User-selected response depth and reasoning effort level.
-/// Controls both cloud reasoning APIs (OpenAI `reasoning.effort`, Gemini `thinkingBudget`,
-/// Claude extended thinking) and on-device context richness / emotional depth.
-enum ReasoningEffort {
-  /// Fast, concise, warm reply with minimal reasoning latency.
-  instant,
-
-  /// Balanced rich, empathetic multi-paragraph reply (default).
-  medium,
-
-  /// Deep emotional reflection with broader Risale-i Nur synthesis.
-  high,
-
-  /// Maximum contemplative depth, empathy, and thorough multi-passage counsel.
-  extraHigh,
-}
-
-/// Live deterministic execution stage emitted while composing a grounded guidance reply.
-enum GuidanceProgressStage {
-  searching,
-  verifying,
-  composing,
-}
-
-/// Real-time progress snapshot emitted before LLM generation completes so the UI can
-/// show actual found Risale-i Nur works and an honest waiting experience.
-final class GuidanceProgressUpdate {
-  const GuidanceProgressUpdate({
-    required this.stage,
-    this.matchedWorkTitles = const <String>[],
-    this.matchedPassageCount = 0,
-  });
-
-  final GuidanceProgressStage stage;
-  final List<String> matchedWorkTitles;
-  final int matchedPassageCount;
-}
-
 /// Intent of the current user turn within a Stateless Re-Grounding conversation.
 enum FollowUpIntent {
   /// Standard fresh question or specific topical follow-up.
@@ -66,7 +28,6 @@ final class NarrativeQuery {
     this.alreadyShownCardIds = const <String>[],
     this.continuationPivotPassageId,
     this.explicitIntent,
-    this.reasoningEffort = ReasoningEffort.medium,
   });
 
   final String userText;
@@ -88,9 +49,6 @@ final class NarrativeQuery {
 
   /// Optional explicit intent selected by a 1-tap quick follow-up chip.
   final FollowUpIntent? explicitIntent;
-
-  /// User-selected depth / reasoning effort level for this turn.
-  final ReasoningEffort reasoningEffort;
 }
 
 enum SafetyCategory {
@@ -176,7 +134,6 @@ final class VerifiedBridgeAnswer extends GroundedAnswer {
     this.boundaryNotice,
     this.droppedClaimCount = 0,
     this.responseIntent = FollowUpIntent.standard,
-    this.reasoningEffort = ReasoningEffort.medium,
   });
 
   final List<String> detectedThemeCodes;
@@ -190,7 +147,6 @@ final class VerifiedBridgeAnswer extends GroundedAnswer {
   final String? boundaryNotice;
   final int droppedClaimCount;
   final FollowUpIntent responseIntent;
-  final ReasoningEffort reasoningEffort;
 }
 
 /// 3-4 GB RAM default or automatic degradation when AI output fails closed-world verification.

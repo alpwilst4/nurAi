@@ -21,7 +21,6 @@ final class GroundedResponseRequest {
     this.boundaryNotice,
     this.responseIntent = FollowUpIntent.standard,
     this.anchorUserText,
-    this.reasoningEffort = ReasoningEffort.medium,
   });
 
   final String userText;
@@ -31,7 +30,6 @@ final class GroundedResponseRequest {
   final String? boundaryNotice;
   final FollowUpIntent responseIntent;
   final String? anchorUserText;
-  final ReasoningEffort reasoningEffort;
 }
 
 /// LSP Port: Both EditorCardOnlyResponder (3-4 GB) and LocalLlmGroundedResponder (6 GB+)

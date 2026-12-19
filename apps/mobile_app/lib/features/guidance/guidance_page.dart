@@ -15,7 +15,6 @@ import '../../services/passage_plain_turkish_explainer.dart';
 import '../../theme/app_theme.dart';
 import '../common/plain_turkish_explanation_box.dart';
 import '../feedback/zero_pii_feedback_dialog.dart';
-import 'companion_thinking_bubble.dart';
 
 final class _GuidanceTurn {
   const _GuidanceTurn({
@@ -118,35 +117,6 @@ class _GuidancePageState extends State<GuidancePage> {
   late DeviceRuntimeStatus _deviceStatus;
   bool _isListeningVoice = false;
   String? _voiceStatusMessage;
-  final Stopwatch _turnStopwatch = Stopwatch();
-  ReasoningEffort _localEffortFallback = ReasoningEffort.medium;
-  ReasoningEffort _activeTurnEffort = ReasoningEffort.medium;
-  final Map<ReasoningEffort, int> _estimatedLocalSecondsByEffort =
-      <ReasoningEffort, int>{
-    ReasoningEffort.instant: 20,
-    ReasoningEffort.medium: 35,
-    ReasoningEffort.high: 50,
-    ReasoningEffort.extraHigh: 65,
-  };
-  final Map<ReasoningEffort, int> _estimatedCloudSecondsByEffort =
-      <ReasoningEffort, int>{
-    ReasoningEffort.instant: 3,
-    ReasoningEffort.medium: 7,
-    ReasoningEffort.high: 14,
-    ReasoningEffort.extraHigh: 22,
-  };
-
-  ReasoningEffort get _currentEffort =>
-      widget.aiProviderController?.value.reasoningEffort ??
-      _localEffortFallback;
-
-  void _selectEffort(ReasoningEffort effort) {
-    final controller = widget.aiProviderController;
-    if (controller != null) {
-      controller.setReasoningEffort(effort);
-    }
-    setState(() => _localEffortFallback = effort);
-  }
 
   @override
   void initState() {
@@ -291,8 +261,6 @@ class _GuidancePageState extends State<GuidancePage> {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return;
 
-    final selectedEffort = _currentEffort;
-    _activeTurnEffort = selectedEffort;
     setState(() {
       _turns
         ..clear()
@@ -300,15 +268,11 @@ class _GuidancePageState extends State<GuidancePage> {
       _expandedSourceTurns.clear();
       _inputController.clear();
     });
-    _turnStopwatch
-      ..reset()
-      ..start();
 
     context.read<GuidanceBloc>().add(
           NarrativeSubmitted(
             userText: trimmed,
             deviceStatus: _effectiveDeviceStatus,
-            reasoningEffort: selectedEffort,
           ),
         );
     _scrollToBottom();
@@ -318,16 +282,11 @@ class _GuidancePageState extends State<GuidancePage> {
     final text = (overrideText ?? _inputController.text).trim();
     if (text.isEmpty) return;
 
-    final selectedEffort = _currentEffort;
-    _activeTurnEffort = selectedEffort;
     final useFollowUp = explicitIntent != null || _hasGroundedHistory;
     setState(() {
       _turns.add(_GuidanceTurn(question: text, isPending: true));
       _inputController.clear();
     });
-    _turnStopwatch
-      ..reset()
-      ..start();
 
     final bloc = context.read<GuidanceBloc>();
     if (useFollowUp) {
@@ -336,7 +295,6 @@ class _GuidancePageState extends State<GuidancePage> {
           followUpText: text,
           deviceStatus: _effectiveDeviceStatus,
           explicitIntent: explicitIntent,
-          reasoningEffort: selectedEffort,
         ),
       );
     } else {
@@ -344,7 +302,6 @@ class _GuidancePageState extends State<GuidancePage> {
         NarrativeSubmitted(
           userText: text,
           deviceStatus: _effectiveDeviceStatus,
-          reasoningEffort: selectedEffort,
         ),
       );
     }
@@ -375,7 +332,6 @@ class _GuidancePageState extends State<GuidancePage> {
   void _handleBlocState(BuildContext context, GuidanceState state) {
     switch (state) {
       case GuidanceIdle():
-        _turnStopwatch.stop();
         if (_turns.isNotEmpty) {
           setState(() {
             _turns.clear();
@@ -385,24 +341,6 @@ class _GuidancePageState extends State<GuidancePage> {
       case GuidanceProcessing():
         break;
       case GuidanceAnswered(:final answer):
-        if (_turnStopwatch.isRunning) {
-          _turnStopwatch.stop();
-          final elapsedSec = (_turnStopwatch.elapsedMilliseconds / 1000).round();
-          if (answer is VerifiedBridgeAnswer && elapsedSec >= 2) {
-            final isCloud =
-                widget.aiProviderController?.value.isCloudActiveAndReady == true;
-            final effort = _activeTurnEffort;
-            if (isCloud) {
-              final prev = _estimatedCloudSecondsByEffort[effort] ?? 8;
-              _estimatedCloudSecondsByEffort[effort] =
-                  ((prev * 0.55) + (elapsedSec * 0.45)).round().clamp(3, 60);
-            } else {
-              final prev = _estimatedLocalSecondsByEffort[effort] ?? 28;
-              _estimatedLocalSecondsByEffort[effort] =
-                  ((prev * 0.55) + (elapsedSec * 0.45)).round().clamp(6, 120);
-            }
-          }
-        }
         late int resolvedTurnIndex;
         setState(() {
           if (_turns.isNotEmpty && _turns.last.isPending) {
@@ -437,7 +375,6 @@ class _GuidancePageState extends State<GuidancePage> {
           }
         }
       case GuidanceError(:final message):
-        _turnStopwatch.stop();
         setState(() {
           if (_turns.isNotEmpty && _turns.last.isPending) {
             _turns[_turns.length - 1] = _turns.last.copyWith(
@@ -585,8 +522,7 @@ class _GuidancePageState extends State<GuidancePage> {
                     : _buildConversationList(
                         context,
                         theme,
-                        processingState:
-                            state is GuidanceProcessing ? state : null,
+                        isProcessing: isProcessing,
                       ),
               ),
               _buildBottomComposer(context, theme, isProcessing: isProcessing),
@@ -752,16 +688,8 @@ class _GuidancePageState extends State<GuidancePage> {
   Widget _buildConversationList(
     BuildContext context,
     ThemeData theme, {
-    required GuidanceProcessing? processingState,
+    required bool isProcessing,
   }) {
-    final isProcessing = processingState != null;
-    final isCloudProvider =
-        widget.aiProviderController?.value.isCloudActiveAndReady == true;
-    final pendingEffort =
-        processingState?.reasoningEffort ?? _activeTurnEffort;
-    final estimatedSeconds = isCloudProvider
-        ? (_estimatedCloudSecondsByEffort[pendingEffort] ?? 8)
-        : (_estimatedLocalSecondsByEffort[pendingEffort] ?? 28);
     return ListView.separated(
       controller: _scrollController,
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
@@ -805,15 +733,41 @@ class _GuidancePageState extends State<GuidancePage> {
               const SizedBox(height: 12),
             ],
             if (turn.isPending)
-              CompanionThinkingBubble(
-                stage: processingState?.stage ?? GuidanceProgressStage.searching,
-                matchedWorkTitles:
-                    processingState?.matchedWorkTitles ?? const <String>[],
-                matchedPassageCount: processingState?.matchedPassageCount ?? 0,
-                isCloudProvider: isCloudProvider,
-                estimatedSeconds: estimatedSeconds,
-                isFollowUp: index > 0,
-                reasoningEffort: pendingEffort,
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Card(
+                  shape: const RoundedRectangleBorder(
+                    borderRadius: BorderRadius.only(
+                      topLeft: Radius.circular(4),
+                      topRight: Radius.circular(18),
+                      bottomLeft: Radius.circular(18),
+                      bottomRight: Radius.circular(18),
+                    ),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 14,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                        const SizedBox(width: 12),
+                        Flexible(
+                          child: Text(
+                            'Senin için külliyattan bakıp yanıt hazırlıyorum...',
+                            style: theme.textTheme.bodyMedium,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               )
             else if (turn.error != null)
               Card(
@@ -1013,7 +967,6 @@ class _GuidancePageState extends State<GuidancePage> {
         :final companionReply,
         :final boundaryNotice,
         :final responseIntent,
-        :final reasoningEffort,
       ) =>
         _buildCompanionChatTurn(
           context: context,
@@ -1026,7 +979,6 @@ class _GuidancePageState extends State<GuidancePage> {
           editorCards: editorCards,
           citations: verifiedCitations,
           responseIntent: responseIntent,
-          reasoningEffort: reasoningEffort,
           showQuickFollowUps: showQuickFollowUps,
         ),
       EditorCardOnlyAnswer(
@@ -1062,7 +1014,6 @@ class _GuidancePageState extends State<GuidancePage> {
     required List<VerifiedBridgeCard> editorCards,
     required List<VerifiedCitation> citations,
     required FollowUpIntent responseIntent,
-    ReasoningEffort? reasoningEffort,
     required bool showQuickFollowUps,
   }) {
     final isSourcesExpanded = _expandedSourceTurns.contains(turnIndex);
@@ -1072,17 +1023,14 @@ class _GuidancePageState extends State<GuidancePage> {
       FollowUpIntent.simplify => 'Sade Anlatım',
       FollowUpIntent.standard => null,
     };
-    final effortBadge = switch (reasoningEffort) {
-      ReasoningEffort.instant => 'Instant',
-      ReasoningEffort.high => 'High · Derin',
-      ReasoningEffort.extraHigh => 'Extra High · Çok Derin',
-      _ => null,
-    };
 
-    // Prepare warm readable paragraphs for the chat bubble, replacing/stripping any raw internal ID tags.
+    // Prepare warm readable paragraphs for the chat bubble, stripping any raw internal ID tags.
     final paragraphs = <String>[];
     if (companionReply != null && companionReply.trim().isNotEmpty) {
-      final cleaned = sanitizeCompanionProse(companionReply);
+      final cleaned = companionReply
+          .replaceAll(RegExp(r'\s*\[(?:TR|AR|EN|SYN)-[A-Z0-9-]+\]'), '')
+          .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
+          .trim();
       paragraphs.addAll(
         cleaned
             .split(RegExp(r'\n\s*\n'))
@@ -1169,27 +1117,6 @@ class _GuidancePageState extends State<GuidancePage> {
                         color: theme.colorScheme.primary,
                       ),
                     ),
-                    if (effortBadge != null) ...<Widget>[
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: theme.colorScheme.primaryContainer
-                              .withValues(alpha: 0.55),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          effortBadge,
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: theme.colorScheme.primary,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
                     if (modeTag != null) ...<Widget>[
                       const SizedBox(width: 8),
                       Container(
@@ -1501,67 +1428,6 @@ class _GuidancePageState extends State<GuidancePage> {
     return '${clean.substring(0, maxChars - 1).trimRight()}…';
   }
 
-  Widget _buildEffortSelectorRow(
-    ThemeData theme, {
-    required bool isProcessing,
-  }) {
-    final selected = _currentEffort;
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(
-        key: const Key('reasoning_effort_selector_row'),
-        children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.only(right: 8, left: 2),
-            child: Text(
-              'Derinlik:',
-              style: theme.textTheme.labelMedium?.copyWith(
-                color: theme.colorScheme.outline,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-          for (final effort in ReasoningEffort.values) ...<Widget>[
-            Padding(
-              padding: const EdgeInsets.only(right: 6),
-              child: Tooltip(
-                message: AiProviderSettings.reasoningEffortDescriptionTr(effort),
-                child: ChoiceChip(
-                  key: Key('effort_chip_${effort.name}'),
-                  visualDensity: VisualDensity.compact,
-                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  showCheckmark: false,
-                  avatar: Icon(
-                    switch (effort) {
-                      ReasoningEffort.instant => Icons.bolt_rounded,
-                      ReasoningEffort.medium => Icons.balance_rounded,
-                      ReasoningEffort.high => Icons.auto_awesome_rounded,
-                      ReasoningEffort.extraHigh => Icons.psychology_rounded,
-                    },
-                    size: 15,
-                    color: selected == effort
-                        ? theme.colorScheme.onPrimaryContainer
-                        : theme.colorScheme.outline,
-                  ),
-                  label: Text(
-                    AiProviderSettings.reasoningEffortLabel(effort),
-                    style: theme.textTheme.labelMedium?.copyWith(
-                      fontWeight: selected == effort
-                          ? FontWeight.w700
-                          : FontWeight.w500,
-                    ),
-                  ),
-                  selected: selected == effort,
-                  onSelected: isProcessing ? null : (_) => _selectEffort(effort),
-                ),
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
   Widget _buildBottomComposer(
     BuildContext context,
     ThemeData theme, {
@@ -1581,8 +1447,6 @@ class _GuidancePageState extends State<GuidancePage> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          _buildEffortSelectorRow(theme, isProcessing: isProcessing),
-          const SizedBox(height: 8),
           if (_voiceStatusMessage != null) ...<Widget>[
             Padding(
               padding: const EdgeInsets.only(left: 4, bottom: 6),
@@ -1653,44 +1517,4 @@ class _GuidancePageState extends State<GuidancePage> {
       ),
     );
   }
-}
-
-/// Cleans any raw internal passage IDs (e.g. `[TR-SOZLER-00001]` or inflected
-/// `[TR-HASTALAR-RISALESI-00009]’da`) out of conversational prose without leaving
-/// dangling apostrophes or empty parentheses.
-String sanitizeCompanionProse(String raw) {
-  var text = raw.replaceAll(
-    RegExp(r'\s*\(\s*\[?(?:TR|AR|EN|SYN)-[A-Z0-9-]+\]?\s*\)'),
-    '',
-  );
-
-  text = text.replaceAllMapped(
-    RegExp(
-      r'(^|[.!?]\s+|\n\s*)\[(?:TR|AR|EN|SYN)-[A-Z0-9-]+\][’\x27]([a-zA-ZçğıöşüÇĞİÖŞÜ]+)',
-    ),
-    (m) => '${m.group(1)}${_turkishSectionPhrase(m.group(2)!, capitalize: true)}',
-  );
-
-  text = text.replaceAllMapped(
-    RegExp(r'\[(?:TR|AR|EN|SYN)-[A-Z0-9-]+\][’\x27]([a-zA-ZçğıöşüÇĞİÖŞÜ]+)'),
-    (m) => _turkishSectionPhrase(m.group(1)!, capitalize: false),
-  );
-
-  return text
-      .replaceAll(RegExp(r'\s*\[(?:TR|AR|EN|SYN)-[A-Z0-9-]+\]'), '')
-      .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
-      .trim();
-}
-
-String _turkishSectionPhrase(String suffix, {required bool capitalize}) {
-  final lower = suffix.toLowerCase();
-  final base = switch (lower) {
-    'da' || 'de' || 'ta' || 'te' => 'bu bölümde',
-    'dan' || 'den' || 'tan' || 'ten' => 'bu bölümden',
-    'ın' || 'in' || 'un' || 'ün' || 'nın' || 'nin' => 'bu bölümün',
-    'daki' || 'deki' || 'taki' || 'teki' => 'bu bölümdeki',
-    _ => 'bu bölüm',
-  };
-  if (!capitalize) return base;
-  return '${base[0].toUpperCase()}${base.substring(1)}';
 }
