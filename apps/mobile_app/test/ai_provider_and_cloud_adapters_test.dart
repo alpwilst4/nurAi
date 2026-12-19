@@ -500,19 +500,23 @@ void main() {
         equals('gpt-5'),
       );
 
-      // Empty catalog defaults cleanly up to gpt-6.2-sol (medium)
-      final emptyHigh = AiProviderSettings.selectChatGptTargetForTier(
+      // Empty catalog defaults safely to lightweight gpt-6-luna (no reasoning) across all tiers
+      for (final tier in ChatModelTier.values) {
+        final emptyTarget = AiProviderSettings.selectChatGptTargetForTier(
+          const <String>[],
+          tier,
+        );
+        expect(emptyTarget.modelSlug, equals('gpt-6-luna'));
+        expect(emptyTarget.reasoningEffort, isNull);
+      }
+      // Empty catalog with explicit saved fallback gpt-6.2-sol still resolves up to medium reasoning
+      final fallbackHigh = AiProviderSettings.selectChatGptTargetForTier(
         const <String>[],
         ChatModelTier.high,
+        fallback: 'gpt-6.2-sol',
       );
-      expect(emptyHigh.modelSlug, equals('gpt-6.2-sol'));
-      expect(emptyHigh.reasoningEffort, equals('medium'));
-      final emptyInstant = AiProviderSettings.selectChatGptTargetForTier(
-        const <String>[],
-        ChatModelTier.instant,
-      );
-      expect(emptyInstant.modelSlug, equals('gpt-6-luna'));
-      expect(emptyInstant.reasoningEffort, isNull);
+      expect(fallbackHigh.modelSlug, equals('gpt-6.2-sol'));
+      expect(fallbackHigh.reasoningEffort, equals('medium'));
 
       // BYOK auto-tiering when user has not entered a custom override
       await reloaded.saveByokConfig(vendor: ByokVendor.gemini, apiKey: 'AIza-x');
@@ -848,6 +852,358 @@ void main() {
         maxOutputTokens: 256,
       );
       expect((rOAuth as Success<String, DomainFailure>).value, contains('oauth_wins'));
+    },
+  );
+
+  test(
+    'ChatGPT Free plan detection, persistence, disconnect reset, and reasoning omission',
+    () async {
+      // Lightweight / Free catalogs always detect freeBasic and never emit reasoning.effort
+      for (final freeCatalog in const <List<String>>[
+        <String>['gpt-6-luna'],
+        <String>['gpt-5.4-mini', 'gpt-5.4-nano'],
+        <String>['gpt-4o-mini', 'gpt-3.5-turbo'],
+        <String>['gpt-5-instant'],
+      ]) {
+        expect(
+          AiProviderSettings.detectChatGptPlanCapability(freeCatalog),
+          equals(ChatGptPlanCapability.freeBasic),
+        );
+        for (final tier in ChatModelTier.values) {
+          final target = AiProviderSettings.selectChatGptTargetForTier(
+            freeCatalog,
+            tier,
+          );
+          expect(target.reasoningEffort, isNull);
+        }
+      }
+
+      // Confirmed empty / restricted catalog -> freeBasic; unconfirmed -> unknown
+      expect(
+        AiProviderSettings.detectChatGptPlanCapability(
+          const <String>[],
+          confirmedEmptyOrRestricted: true,
+        ),
+        equals(ChatGptPlanCapability.freeBasic),
+      );
+      expect(
+        AiProviderSettings.detectChatGptPlanCapability(const <String>[]),
+        equals(ChatGptPlanCapability.unknown),
+      );
+
+      // Standard Plus/Pro catalogs -> standard
+      for (final stdCatalog in const <List<String>>[
+        <String>['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-luna'],
+        <String>['gpt-6.2-sol-fast', 'gpt-6-luna'],
+        <String>['gpt-5', 'gpt-5-mini'],
+      ]) {
+        expect(
+          AiProviderSettings.detectChatGptPlanCapability(stdCatalog),
+          equals(ChatGptPlanCapability.standard),
+        );
+      }
+
+      // Persistence & clean reset on disconnect
+      final dir = await Directory.systemTemp.createTemp('nurai_free_prefs_');
+      try {
+        final file = File('${dir.path}/prefs.json');
+        final controller = await AiProviderController.loadFromFile(
+          storageFile: file,
+        );
+        await controller.saveChatGptSession(
+          accessToken: 'free_tok_1',
+          model: 'gpt-6-luna',
+          eligibleModels: const <String>['gpt-6-luna'],
+          planTier: ChatGptPlanCapability.freeBasic,
+        );
+        expect(controller.value.statusSubtitleTr, contains('Ücretsiz Plan'));
+
+        final reloaded = await AiProviderController.loadFromFile(
+          storageFile: file,
+        );
+        expect(
+          reloaded.value.chatGptEligibleModels,
+          equals(const <String>['gpt-6-luna']),
+        );
+        expect(
+          reloaded.value.chatGptPlanTier,
+          equals(ChatGptPlanCapability.freeBasic),
+        );
+        expect(reloaded.value.chatGptModel, equals('gpt-6-luna'));
+
+        await reloaded.disconnectChatGpt();
+        expect(reloaded.value.chatGptModel, isEmpty);
+        expect(reloaded.value.chatGptEligibleModels, isEmpty);
+        expect(
+          reloaded.value.chatGptPlanTier,
+          equals(ChatGptPlanCapability.unknown),
+        );
+      } finally {
+        await dir.delete(recursive: true);
+      }
+    },
+  );
+
+  test(
+    'SwitchableInferenceEngine steps down on HTTP 429 and caches cooldown for failed higher tier',
+    () async {
+      final seenModels = <String>[];
+      final seenReasoning = <bool>[];
+
+      final mockHttp = MockClient((req) async {
+        if (req.url.path == '/v1/models') {
+          return http.Response(
+            jsonEncode(<String, Object?>{
+              'models': <Map<String, Object?>>[
+                <String, Object?>{'slug': 'gpt-6.2-sol', 'visibility': 'list'},
+                <String, Object?>{'slug': 'gpt-6-luna', 'visibility': 'list'},
+              ],
+            }),
+            200,
+          );
+        }
+        if (req.url.path == '/v1/responses') {
+          final body = jsonDecode(req.body) as Map<String, Object?>;
+          final model = body['model'] as String;
+          seenModels.add(model);
+          seenReasoning.add(body.containsKey('reasoning'));
+          if (model == 'gpt-6.2-sol') {
+            return http.Response(
+              jsonEncode(<String, Object?>{
+                'error': <String, Object?>{
+                  'code': 'usage_limit_reached',
+                  'message': 'You have hit your usage limit for this model',
+                },
+              }),
+              429,
+            );
+          }
+          return http.Response(
+            'data: {"type":"response.output_text.delta","delta":"{\\"reply\\":\\"stepped_down_ok\\"}"}\n\n',
+            200,
+            headers: const <String, String>{'content-type': 'text/event-stream'},
+          );
+        }
+        return http.Response('not found', 404);
+      });
+
+      final controller = AiProviderController();
+      await controller.saveChatGptSession(accessToken: 'tok_stepdown');
+      await controller.setModelTier(ChatModelTier.high);
+      final router = SwitchableInferenceEngine(
+        localEngine: _LocalStubEngine(),
+        providerController: controller,
+        httpClient: mockHttp,
+      );
+
+      // 1. First High call tries gpt-6.2-sol -> HTTP 429 -> retries once with gpt-6-luna (no reasoning)
+      final r1 = await router.generateConversationalJson(
+        systemInstruction: 'sys',
+        promptPayload: 'hi',
+        maxOutputTokens: 64,
+      );
+      expect((r1 as Success<String, DomainFailure>).value, contains('stepped_down_ok'));
+      expect(seenModels, equals(<String>['gpt-6.2-sol', 'gpt-6-luna']));
+      expect(seenReasoning, equals(<bool>[true, false]));
+
+      // 2. Subsequent call skips cooled-down gpt-6.2-sol immediately
+      seenModels.clear();
+      final r2 = await router.generateConversationalJson(
+        systemInstruction: 'sys',
+        promptPayload: 'hi again',
+        maxOutputTokens: 64,
+      );
+      expect(r2.isSuccess, isTrue);
+      expect(seenModels, equals(<String>['gpt-6-luna']));
+    },
+  );
+
+  test(
+    'ChatGPT Free uses hybrid High via NurAI Bulut, auto-falls back on 403/429, and keeps testActiveConnection honest',
+    () async {
+      final seenHosts = <String>[];
+      var blockFreeOpenAi = false;
+
+      final mockHttp = MockClient((req) async {
+        seenHosts.add('${req.url.host}${req.url.path}');
+        if (req.url.host == 'nurai-ai-proxy.example.run.app') {
+          final body = jsonDecode(req.body) as Map<String, Object?>;
+          return http.Response(
+            jsonEncode(<String, Object?>{
+              'text': '{"reply":"proxy_${body['tier']}"}',
+              'tier': body['tier'],
+            }),
+            200,
+          );
+        }
+        if (req.url.host == 'api.openai.com' && req.url.path == '/v1/models') {
+          return http.Response(
+            jsonEncode(<String, Object?>{
+              'models': <Map<String, Object?>>[
+                <String, Object?>{'slug': 'gpt-6-luna', 'visibility': 'list'},
+              ],
+            }),
+            200,
+          );
+        }
+        if (req.url.host == 'api.openai.com' && req.url.path == '/v1/responses') {
+          final body = jsonDecode(req.body) as Map<String, Object?>;
+          expect(body['model'], equals('gpt-6-luna'));
+          expect(body.containsKey('reasoning'), isFalse);
+          if (blockFreeOpenAi) {
+            return http.Response(
+              jsonEncode(<String, Object?>{
+                'error': <String, Object?>{
+                  'code': 'insufficient_quota',
+                  'message': 'Free plan limit exceeded',
+                },
+              }),
+              429,
+            );
+          }
+          return http.Response(
+            'data: {"type":"response.output_text.delta","delta":"{\\"reply\\":\\"free_chatgpt_ok\\"}"}\n\n',
+            200,
+            headers: const <String, String>{'content-type': 'text/event-stream'},
+          );
+        }
+        return http.Response('not found', 404);
+      });
+
+      final controller = AiProviderController();
+      await controller.saveChatGptSession(accessToken: 'tok_free_hybrid');
+      final proxy = NurAiCloudProxyInferenceAdapter(
+        baseUri: Uri.parse('https://nurai-ai-proxy.example.run.app'),
+        appToken: 'proxy-tok',
+        tierProvider: () => controller.value.modelTier,
+        deviceIdProvider: () async => 'urn:uuid:free-dev',
+        client: mockHttp,
+      );
+      final router = SwitchableInferenceEngine(
+        localEngine: _LocalStubEngine(),
+        providerController: controller,
+        cloudProxyEngine: proxy,
+        isLocalReadyProvider: () => false,
+        httpClient: mockHttp,
+      );
+
+      // 1. Medium -> calls Free ChatGPT gpt-6-luna directly
+      await controller.setModelTier(ChatModelTier.medium);
+      final rMed = await router.generateConversationalJson(
+        systemInstruction: 'sys',
+        promptPayload: 'hi',
+        maxOutputTokens: 64,
+      );
+      expect((rMed as Success<String, DomainFailure>).value, contains('free_chatgpt_ok'));
+      expect(controller.value.chatGptPlanTier, equals(ChatGptPlanCapability.freeBasic));
+
+      // 2. High on Free plan -> routes directly to NurAI Bulut (tier: high)
+      await controller.setModelTier(ChatModelTier.high);
+      seenHosts.clear();
+      final rHigh = await router.generateConversationalJson(
+        systemInstruction: 'sys',
+        promptPayload: 'hi',
+        maxOutputTokens: 64,
+      );
+      expect((rHigh as Success<String, DomainFailure>).value, contains('proxy_high'));
+      expect(seenHosts, equals(<String>['nurai-ai-proxy.example.run.app/v1/generate']));
+
+      // 3. Free ChatGPT hits HTTP 429 on Medium -> auto-falls back to NurAI Bulut
+      await controller.setModelTier(ChatModelTier.medium);
+      blockFreeOpenAi = true;
+      seenHosts.clear();
+      final rFallback = await router.generateConversationalJson(
+        systemInstruction: 'sys',
+        promptPayload: 'hi',
+        maxOutputTokens: 64,
+      );
+      expect((rFallback as Success<String, DomainFailure>).value, contains('proxy_medium'));
+      expect(
+        seenHosts,
+        equals(<String>[
+          'api.openai.com/v1/responses',
+          'nurai-ai-proxy.example.run.app/v1/generate',
+        ]),
+      );
+
+      // 4. testActiveConnection tests ChatGPT directly and reports honest reassuring failure
+      final testRes = await router.testActiveConnection();
+      expect(testRes.isFailure, isTrue);
+      final errMsg =
+          (testRes as FailureResult<String, DomainFailure>).failure.message;
+      expect(errMsg, contains('NurAI Bulut'));
+      expect(errMsg, contains('429'));
+    },
+  );
+
+  test(
+    'Switching ChatGPT accounts invalidates cached /v1/models and updates plan tier',
+    () async {
+      var modelsCalls = 0;
+      final mockHttp = MockClient((req) async {
+        if (req.url.path == '/v1/models') {
+          modelsCalls++;
+          final auth = req.headers['authorization'] ?? '';
+          if (auth.contains('tok_plus')) {
+            return http.Response(
+              jsonEncode(<String, Object?>{
+                'models': <Map<String, Object?>>[
+                  <String, Object?>{'slug': 'gpt-6.2-sol', 'visibility': 'list'},
+                  <String, Object?>{'slug': 'gpt-6-luna', 'visibility': 'list'},
+                ],
+              }),
+              200,
+            );
+          }
+          return http.Response(
+            jsonEncode(<String, Object?>{
+              'models': <Map<String, Object?>>[
+                <String, Object?>{'slug': 'gpt-6-luna', 'visibility': 'list'},
+              ],
+            }),
+            200,
+          );
+        }
+        if (req.url.path == '/v1/responses') {
+          final body = jsonDecode(req.body) as Map<String, Object?>;
+          return http.Response(
+            'data: {"type":"response.output_text.delta","delta":"{\\"model\\":\\"${body['model']}\\"}"}\n\n',
+            200,
+            headers: const <String, String>{'content-type': 'text/event-stream'},
+          );
+        }
+        return http.Response('not found', 404);
+      });
+
+      final controller = AiProviderController();
+      final router = SwitchableInferenceEngine(
+        localEngine: _LocalStubEngine(),
+        providerController: controller,
+        httpClient: mockHttp,
+      );
+
+      // First login: Plus account
+      await controller.saveChatGptSession(accessToken: 'tok_plus');
+      await controller.setModelTier(ChatModelTier.high);
+      final plusRes = await router.generateConversationalJson(
+        systemInstruction: 'sys',
+        promptPayload: 'hi',
+        maxOutputTokens: 64,
+      );
+      expect((plusRes as Success<String, DomainFailure>).value, contains('gpt-6.2-sol'));
+      expect(controller.value.chatGptPlanTier, equals(ChatGptPlanCapability.standard));
+      expect(modelsCalls, equals(1));
+
+      // Switch to Free account: must re-fetch /v1/models and downgrade plan tier cleanly
+      await controller.saveChatGptSession(accessToken: 'tok_free');
+      final freeRes = await router.generateConversationalJson(
+        systemInstruction: 'sys',
+        promptPayload: 'hi',
+        maxOutputTokens: 64,
+      );
+      expect((freeRes as Success<String, DomainFailure>).value, contains('gpt-6-luna'));
+      expect(controller.value.chatGptPlanTier, equals(ChatGptPlanCapability.freeBasic));
+      expect(modelsCalls, equals(2));
     },
   );
 }

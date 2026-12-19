@@ -86,9 +86,15 @@ class _SettingsPageState extends State<SettingsPage> {
       onSuccess: (session) {
         setState(() {
           _signingInChatGpt = false;
-          _providerStatusMessage = session.defaultModelSlug.isNotEmpty
-              ? 'ChatGPT hesabı bağlandı (model: ${session.defaultModelSlug})! Sohbet sekmesinde hemen kullanabilirsin.'
-              : 'ChatGPT hesabı başarıyla bağlandı! Sohbet sekmesinde hemen kullanabilirsin.';
+          if (session.planCapability == ChatGptPlanCapability.freeBasic) {
+            _providerStatusMessage = session.defaultModelSlug.isNotEmpty
+                ? 'Ücretsiz/temel ChatGPT hesabı bağlandı (${session.defaultModelSlug}). High modunda veya limit dolduğunda NurAI Bulut yedeği otomatik devreye girer.'
+                : 'ChatGPT hesabı bağlandı. Ücretsiz hesaplarda doğrudan model erişimi kısıtlı olabilir; gerekirse NurAI Bulut yedeği otomatik devreye girer.';
+          } else {
+            _providerStatusMessage = session.defaultModelSlug.isNotEmpty
+                ? 'ChatGPT hesabı bağlandı (model: ${session.defaultModelSlug})! Sohbet sekmesinde hemen kullanabilirsin.'
+                : 'ChatGPT hesabı başarıyla bağlandı! Sohbet sekmesinde hemen kullanabilirsin.';
+          }
           _providerStatusIsError = false;
         });
       },
@@ -485,7 +491,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ] else if (aiCfg.mode == AiProviderMode.chatGptOAuth) ...<Widget>[
               Text(
-                'Resmî "Sign in with ChatGPT" (OAuth 2.0 + PKCE) akışıyla ChatGPT Plus/Pro/Go kotanı bağlayabilirsin. Şifre veya tarayıcı çerezi asla istenmez; oturum belirteci yalnızca bu cihazda saklanır.',
+                'Resmî "Sign in with ChatGPT" (OAuth 2.0 + PKCE) akışıyla ChatGPT Free, Go, Plus veya Pro hesabını bağlayabilirsin. Hesabının desteklediği modeller otomatik algılanır; ücretsiz hesap limitine ulaşılırsa sohbet NurAI Bulut yedeğiyle kesintisiz devam eder.',
                 style: theme.textTheme.bodySmall?.copyWith(height: 1.5),
               ),
               const SizedBox(height: 10),
@@ -529,6 +535,52 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                   ],
                 ),
+                if (aiCfg.chatGptPlanTier !=
+                    ChatGptPlanCapability.unknown) ...<Widget>[
+                  const SizedBox(height: 8),
+                  Container(
+                    key: const Key('settings_chatgpt_plan_banner'),
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.primaryContainer
+                          .withValues(alpha: 0.45),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: theme.colorScheme.primary.withValues(alpha: 0.25),
+                      ),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Icon(
+                          aiCfg.chatGptPlanTier ==
+                                  ChatGptPlanCapability.freeBasic
+                              ? Icons.info_outline_rounded
+                              : Icons.verified_outlined,
+                          size: 18,
+                          color: theme.colorScheme.primary,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            aiCfg.chatGptPlanTier ==
+                                    ChatGptPlanCapability.freeBasic
+                                ? 'Ücretsiz / Temel Plan algılandı: Hesabındaki hafif model otomatik kullanılır; üst seviye yanıt (High) veya limit aşımı durumunda NurAI Bulut yedeği kesintisiz devreye girer.'
+                                : 'Tam katmanlı plan algılandı: Instant, Medium ve High seviyeleri hesabının izin verdiği modellere göre otomatik ayarlanır.',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              height: 1.4,
+                              color: theme.colorScheme.onSurface,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ] else ...<Widget>[
                 TapRegion(
                   groupId: _oauthTapRegionGroupId,

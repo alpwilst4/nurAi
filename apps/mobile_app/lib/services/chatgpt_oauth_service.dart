@@ -24,6 +24,24 @@ final class PkceChallengeBundle {
   final String nonce;
 }
 
+final class ChatGptModelCatalogResult {
+  const ChatGptModelCatalogResult({
+    required this.slugs,
+    this.statusCode,
+    this.networkFailed = false,
+  });
+
+  final List<String> slugs;
+  final int? statusCode;
+  final bool networkFailed;
+
+  bool get isConfirmedRestrictedOrEmpty =>
+      !networkFailed &&
+      (statusCode == 403 ||
+          statusCode == 404 ||
+          (statusCode == 200 && slugs.isEmpty));
+}
+
 final class ChatGptOAuthSession {
   const ChatGptOAuthSession({
     required this.accessToken,
@@ -32,6 +50,8 @@ final class ChatGptOAuthSession {
     this.expiresAtUtc,
     this.accountLabel = '',
     this.defaultModelSlug = '',
+    this.eligibleModels = const <String>[],
+    this.planCapability = ChatGptPlanCapability.unknown,
   });
 
   final String accessToken;
@@ -40,6 +60,8 @@ final class ChatGptOAuthSession {
   final DateTime? expiresAtUtc;
   final String accountLabel;
   final String defaultModelSlug;
+  final List<String> eligibleModels;
+  final ChatGptPlanCapability planCapability;
 }
 
 /// Official OpenAI "Sign in with ChatGPT" OAuth 2.0 + PKCE (S256) client supporting
@@ -184,6 +206,8 @@ final class ChatGptOAuthService {
           model: session.defaultModelSlug.isNotEmpty
               ? session.defaultModelSlug
               : null,
+          eligibleModels: session.eligibleModels,
+          planTier: session.planCapability,
           switchToChatGpt: true,
         );
         return Success<ChatGptOAuthSession, DomainFailure>(session);
@@ -365,22 +389,29 @@ final class ChatGptOAuthService {
           codeVerifier: pkce.codeVerifier,
         );
         if (tokenResult case Success<ChatGptOAuthSession, DomainFailure>(:final value)) {
-          final models = await fetchEligibleModels(value.accessToken);
-          if (models.isNotEmpty) {
-            return Success<ChatGptOAuthSession, DomainFailure>(
-              ChatGptOAuthSession(
-                accessToken: value.accessToken,
-                refreshToken: value.refreshToken,
-                issuedClientId: value.issuedClientId,
-                expiresAtUtc: value.expiresAtUtc,
-                accountLabel: value.accountLabel,
-                defaultModelSlug: AiProviderSettings.selectChatGptSlugForTier(
-                  models,
+          final catalog = await fetchEligibleModelCatalog(value.accessToken);
+          final plan = AiProviderSettings.detectChatGptPlanCapability(
+            catalog.slugs,
+            confirmedEmptyOrRestricted: catalog.isConfirmedRestrictedOrEmpty,
+          );
+          final defaultSlug = catalog.slugs.isNotEmpty
+              ? AiProviderSettings.selectChatGptSlugForTier(
+                  catalog.slugs,
                   ChatModelTier.medium,
-                ),
-              ),
-            );
-          }
+                )
+              : '';
+          return Success<ChatGptOAuthSession, DomainFailure>(
+            ChatGptOAuthSession(
+              accessToken: value.accessToken,
+              refreshToken: value.refreshToken,
+              issuedClientId: value.issuedClientId,
+              expiresAtUtc: value.expiresAtUtc,
+              accountLabel: value.accountLabel,
+              defaultModelSlug: defaultSlug,
+              eligibleModels: catalog.slugs,
+              planCapability: plan,
+            ),
+          );
         }
         return tokenResult;
       } finally {
@@ -472,10 +503,14 @@ final class ChatGptOAuthService {
   }
 
   /// Queries OpenAI's Sign in with ChatGPT model catalog (`GET /v1/models`) and
-  /// returns server-ordered visible model slugs eligible for the user's plan.
-  Future<List<String>> fetchEligibleModels(String accessToken) async {
+  /// returns server-ordered visible model slugs plus HTTP status metadata.
+  Future<ChatGptModelCatalogResult> fetchEligibleModelCatalog(
+    String accessToken,
+  ) async {
     final cleanToken = accessToken.trim();
-    if (cleanToken.isEmpty) return const <String>[];
+    if (cleanToken.isEmpty) {
+      return const ChatGptModelCatalogResult(slugs: <String>[]);
+    }
     try {
       final resp = await _client.get(
         Uri.parse(modelsEndpoint),
@@ -484,9 +519,19 @@ final class ChatGptOAuthService {
           'accept': 'application/json',
         },
       ).timeout(const Duration(seconds: 8));
-      if (resp.statusCode != 200) return const <String>[];
+      if (resp.statusCode != 200) {
+        return ChatGptModelCatalogResult(
+          slugs: const <String>[],
+          statusCode: resp.statusCode,
+        );
+      }
       final decoded = jsonDecode(utf8.decode(resp.bodyBytes));
-      if (decoded is! Map<String, Object?>) return const <String>[];
+      if (decoded is! Map<String, Object?>) {
+        return ChatGptModelCatalogResult(
+          slugs: const <String>[],
+          statusCode: resp.statusCode,
+        );
+      }
 
       final modelsList = decoded['models'];
       if (modelsList is List<Object?>) {
@@ -501,21 +546,40 @@ final class ChatGptOAuthService {
             visible.add(slug);
           }
         }
-        return visible.isNotEmpty ? visible : fallback;
+        return ChatGptModelCatalogResult(
+          slugs: visible.isNotEmpty ? visible : fallback,
+          statusCode: resp.statusCode,
+        );
       }
 
       final dataList = decoded['data'];
       if (dataList is List<Object?>) {
-        return dataList
+        final ids = dataList
             .whereType<Map<String, Object?>>()
             .map((e) => (e['id'] as String?)?.trim() ?? '')
             .where((id) => id.isNotEmpty)
             .toList(growable: false);
+        return ChatGptModelCatalogResult(
+          slugs: ids,
+          statusCode: resp.statusCode,
+        );
       }
-      return const <String>[];
+      return ChatGptModelCatalogResult(
+        slugs: const <String>[],
+        statusCode: resp.statusCode,
+      );
     } catch (_) {
-      return const <String>[];
+      return const ChatGptModelCatalogResult(
+        slugs: <String>[],
+        networkFailed: true,
+      );
     }
+  }
+
+  /// Queries OpenAI's Sign in with ChatGPT model catalog (`GET /v1/models`) and
+  /// returns server-ordered visible model slugs eligible for the user's plan.
+  Future<List<String>> fetchEligibleModels(String accessToken) async {
+    return (await fetchEligibleModelCatalog(accessToken)).slugs;
   }
 
   Result<ChatGptOAuthSession, DomainFailure> _parseTokenResponse(
