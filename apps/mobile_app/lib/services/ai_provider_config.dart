@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:guidance_domain/guidance_domain.dart';
 
 /// User-selected conversational generation backend.
 /// Corpus retrieval, SHA-256 verification, safety triage, and entailment gating
@@ -38,6 +39,7 @@ final class AiProviderSettings {
     this.chatGptTokenExpiryUtc,
     this.chatGptAccountLabel = '',
     this.chatGptModel = '',
+    this.reasoningEffort = ReasoningEffort.medium,
   });
 
   final AiProviderMode mode;
@@ -52,6 +54,26 @@ final class AiProviderSettings {
   final DateTime? chatGptTokenExpiryUtc;
   final String chatGptAccountLabel;
   final String chatGptModel;
+  final ReasoningEffort reasoningEffort;
+
+  static String reasoningEffortLabel(ReasoningEffort effort) {
+    return switch (effort) {
+      ReasoningEffort.instant => 'Instant',
+      ReasoningEffort.medium => 'Medium',
+      ReasoningEffort.high => 'High',
+      ReasoningEffort.extraHigh => 'Extra High',
+    };
+  }
+
+  static String reasoningEffortDescriptionTr(ReasoningEffort effort) {
+    return switch (effort) {
+      ReasoningEffort.instant => 'Hızlı, kısa ve sıcak yanıt',
+      ReasoningEffort.medium => 'Dengeli, samimi ve duygusal sohbet (önerilen)',
+      ReasoningEffort.high => 'Daha derin empati ve kapsamlı Risale açıklaması',
+      ReasoningEffort.extraHigh =>
+        'En derin tefekkür, çok yönlü analiz ve uzun soluklu rehberlik',
+    };
+  }
 
   /// Returns saved static or dynamically-issued OpenAI OAuth client_id (never `dynamic_agent_client`).
   String get effectiveChatGptClientId {
@@ -131,6 +153,7 @@ final class AiProviderSettings {
     bool clearChatGptExpiry = false,
     String? chatGptAccountLabel,
     String? chatGptModel,
+    ReasoningEffort? reasoningEffort,
   }) {
     return AiProviderSettings(
       mode: mode ?? this.mode,
@@ -148,6 +171,7 @@ final class AiProviderSettings {
           : (chatGptTokenExpiryUtc ?? this.chatGptTokenExpiryUtc),
       chatGptAccountLabel: chatGptAccountLabel ?? this.chatGptAccountLabel,
       chatGptModel: chatGptModel ?? this.chatGptModel,
+      reasoningEffort: reasoningEffort ?? this.reasoningEffort,
     );
   }
 
@@ -164,6 +188,7 @@ final class AiProviderSettings {
         'chatGptTokenExpiryUtc': chatGptTokenExpiryUtc?.toIso8601String(),
         'chatGptAccountLabel': chatGptAccountLabel,
         'chatGptModel': chatGptModel,
+        'reasoningEffort': reasoningEffort.name,
       };
 
   factory AiProviderSettings.fromJson(
@@ -182,6 +207,13 @@ final class AiProviderSettings {
         if (v.name == raw) return v;
       }
       return ByokVendor.gemini;
+    }
+
+    ReasoningEffort parseEffort(Object? raw) {
+      for (final e in ReasoningEffort.values) {
+        if (e.name == raw) return e;
+      }
+      return ReasoningEffort.medium;
     }
 
     final savedClientId = (json['openAiOAuthClientId'] as String?)?.trim() ?? '';
@@ -204,6 +236,7 @@ final class AiProviderSettings {
           expiryRaw == null ? null : DateTime.tryParse(expiryRaw)?.toUtc(),
       chatGptAccountLabel: (json['chatGptAccountLabel'] as String?) ?? '',
       chatGptModel: (json['chatGptModel'] as String?) ?? '',
+      reasoningEffort: parseEffort(json['reasoningEffort']),
     );
   }
 }
@@ -248,6 +281,11 @@ final class AiProviderController extends ValueNotifier<AiProviderSettings> {
 
   Future<void> setMode(AiProviderMode mode) async {
     value = value.copyWith(mode: mode);
+    await _persist();
+  }
+
+  Future<void> setReasoningEffort(ReasoningEffort effort) async {
+    value = value.copyWith(reasoningEffort: effort);
     await _persist();
   }
 

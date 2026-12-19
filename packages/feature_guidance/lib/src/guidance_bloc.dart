@@ -28,10 +28,14 @@ final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
         anchorThemeCodes: const <String>[],
         turnCount: 1,
         anchorUserText: event.userText,
+        reasoningEffort: event.reasoningEffort,
       ),
     );
     await _runPipeline(
-      query: NarrativeQuery(userText: event.userText),
+      query: NarrativeQuery(
+        userText: event.userText,
+        reasoningEffort: event.reasoningEffort,
+      ),
       deviceStatus: event.deviceStatus,
       turnCount: 1,
       priorState: const GuidanceIdle(),
@@ -53,6 +57,7 @@ final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
         shownPassageIds: prior.shownPassageIds,
         shownCardIds: prior.shownCardIds,
         continuationPivotPassageId: prior.continuationPivotPassageId,
+        reasoningEffort: event.reasoningEffort,
       ),
     );
 
@@ -67,6 +72,7 @@ final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
         alreadyShownCardIds: prior.shownCardIds,
         continuationPivotPassageId: prior.continuationPivotPassageId,
         explicitIntent: event.explicitIntent,
+        reasoningEffort: event.reasoningEffort,
       ),
       deviceStatus: event.deviceStatus,
       turnCount: nextTurn,
@@ -98,6 +104,7 @@ final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
               stage: update.stage,
               matchedWorkTitles: update.matchedWorkTitles,
               matchedPassageCount: update.matchedPassageCount,
+              reasoningEffort: query.reasoningEffort,
             ),
           );
         }

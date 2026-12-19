@@ -160,6 +160,7 @@ final class AnswerNarrativeUseCase {
       boundaryNotice: boundaryNotice,
       responseIntent: intent,
       anchorUserText: effectiveAnchorUserText,
+      reasoningEffort: query.reasoningEffort,
     );
 
     // Stage 5: LSP Device Routing with automatic safe fallback to EditorCardOnlyResponder.

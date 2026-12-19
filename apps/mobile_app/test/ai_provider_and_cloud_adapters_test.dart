@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:core_domain/core_domain.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidance_data/guidance_data.dart';
+import 'package:guidance_domain/guidance_domain.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:nurai_mobile/services/ai_provider_config.dart';
@@ -30,7 +31,8 @@ final class _LocalStubEngine implements ConversationalInferenceEnginePort {
     required String systemInstruction,
     required String promptPayload,
     required int maxOutputTokens,
-    double temperature = 0.45,
+    double temperature = 0.5,
+    ReasoningEffort reasoningEffort = ReasoningEffort.medium,
   }) async {
     calls++;
     return const Success<String, DomainFailure>('{"source":"local"}');
@@ -54,13 +56,16 @@ void main() {
         refreshToken: 'ref_456',
         accountLabel: 'user@example.com',
       );
+      await controller.setReasoningEffort(ReasoningEffort.extraHigh);
       expect(controller.value.mode, equals(AiProviderMode.chatGptOAuth));
       expect(controller.value.isCloudActiveAndReady, isTrue);
+      expect(controller.value.reasoningEffort, equals(ReasoningEffort.extraHigh));
 
       final reloaded = await AiProviderController.loadFromFile(storageFile: file);
       expect(reloaded.value.mode, equals(AiProviderMode.chatGptOAuth));
       expect(reloaded.value.chatGptAccessToken, equals('tok_chatgpt_123'));
       expect(reloaded.value.chatGptAccountLabel, equals('user@example.com'));
+      expect(reloaded.value.reasoningEffort, equals(ReasoningEffort.extraHigh));
 
       await reloaded.disconnectChatGpt();
       expect(reloaded.value.mode, equals(AiProviderMode.localOnDevice));
@@ -326,5 +331,111 @@ void main() {
       maxOutputTokens: 32,
     );
     expect(res.isFailure, isTrue);
+  });
+
+  test('Cloud adapters wire real reasoning effort params and fall back safely when xhigh is unsupported', () async {
+    // 1. OpenAI Responses API: extraHigh -> xhigh -> HTTP 400 fallback to high
+    final seenOpenAiEfforts = <String?>[];
+    final mockOpenAi = MockClient((req) async {
+      final body = jsonDecode(req.body) as Map<String, Object?>;
+      final reasoning = body['reasoning'] as Map<String, Object?>?;
+      final effort = reasoning?['effort'] as String?;
+      seenOpenAiEfforts.add(effort);
+      if (effort == 'xhigh') {
+        return http.Response(
+          jsonEncode(<String, Object?>{
+            'error': <String, Object?>{
+              'code': 'unsupported_value',
+              'message': 'reasoning.effort xhigh is not supported for this model',
+            },
+          }),
+          400,
+        );
+      }
+      return http.Response(
+        'data: {"type":"response.output_text.delta","delta":"{\\"reply\\":\\"fallback_high_ok\\"}"}\n\n',
+        200,
+      );
+    });
+    final responsesAdapter = OpenAiResponsesInferenceAdapter(
+      tokenProvider: () async => 'tok_1',
+      modelResolver: (_) async => 'gpt-5-mini',
+      client: mockOpenAi,
+    );
+    final openAiRes = await responsesAdapter.generateConversationalJson(
+      systemInstruction: 'sys',
+      promptPayload: 'user',
+      maxOutputTokens: 1200,
+      reasoningEffort: ReasoningEffort.extraHigh,
+    );
+    expect(openAiRes.isSuccess, isTrue);
+    expect(
+      (openAiRes as Success<String, DomainFailure>).value,
+      contains('fallback_high_ok'),
+    );
+    expect(seenOpenAiEfforts, equals(<String?>['xhigh', 'high']));
+
+    // 2. Gemini 2.5: sends thinkingBudget and skips thought:true parts
+    final mockGemini = MockClient((req) async {
+      final body = jsonDecode(req.body) as Map<String, Object?>;
+      final gen = body['generationConfig'] as Map<String, Object?>;
+      final thinking = gen['thinkingConfig'] as Map<String, Object?>;
+      expect(thinking['thinkingBudget'], equals(6144));
+      return http.Response(
+        jsonEncode(<String, Object?>{
+          'candidates': <Map<String, Object?>>[
+            <String, Object?>{
+              'content': <String, Object?>{
+                'parts': <Map<String, Object?>>[
+                  <String, Object?>{'thought': true, 'text': 'internal thinking...'},
+                  <String, Object?>{'text': '{"reply":"gemini_high_ok"}'},
+                ],
+              },
+            },
+          ],
+        }),
+        200,
+      );
+    });
+    final gemini = GeminiApiInferenceAdapter(apiKey: 'AIza-test', client: mockGemini);
+    final gemRes = await gemini.generateConversationalJson(
+      systemInstruction: 'sys',
+      promptPayload: 'user',
+      maxOutputTokens: 1200,
+      reasoningEffort: ReasoningEffort.high,
+    );
+    expect(
+      (gemRes as Success<String, DomainFailure>).value,
+      equals('{"reply":"gemini_high_ok"}'),
+    );
+
+    // 3. Claude: enables extended thinking on extraHigh and omits temperature
+    final mockClaude = MockClient((req) async {
+      final body = jsonDecode(req.body) as Map<String, Object?>;
+      expect(body.containsKey('temperature'), isFalse);
+      final thinking = body['thinking'] as Map<String, Object?>;
+      expect(thinking['type'], equals('enabled'));
+      expect(thinking['budget_tokens'], equals(8192));
+      return http.Response(
+        jsonEncode(<String, Object?>{
+          'content': <Map<String, Object?>>[
+            <String, Object?>{'type': 'thinking', 'thinking': 'deep reflection'},
+            <String, Object?>{'type': 'text', 'text': '{"reply":"claude_xhigh_ok"}'},
+          ],
+        }),
+        200,
+      );
+    });
+    final claude = ClaudeApiInferenceAdapter(apiKey: 'sk-ant-test', client: mockClaude);
+    final claudeRes = await claude.generateConversationalJson(
+      systemInstruction: 'sys',
+      promptPayload: 'user',
+      maxOutputTokens: 1200,
+      reasoningEffort: ReasoningEffort.extraHigh,
+    );
+    expect(
+      (claudeRes as Success<String, DomainFailure>).value,
+      equals('{"reply":"claude_xhigh_ok"}'),
+    );
   });
 }

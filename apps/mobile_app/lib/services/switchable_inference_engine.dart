@@ -1,5 +1,6 @@
 import 'package:core_domain/core_domain.dart';
 import 'package:guidance_data/guidance_data.dart';
+import 'package:guidance_domain/guidance_domain.dart';
 import 'package:http/http.dart' as http;
 
 import 'ai_provider_config.dart';
@@ -125,7 +126,8 @@ final class SwitchableInferenceEngine
     required String systemInstruction,
     required String promptPayload,
     required int maxOutputTokens,
-    double temperature = 0.45,
+    double temperature = 0.5,
+    ReasoningEffort reasoningEffort = ReasoningEffort.medium,
   }) {
     final active = _resolveActiveEngine();
     if (active is ConversationalInferenceEnginePort) {
@@ -134,6 +136,7 @@ final class SwitchableInferenceEngine
         promptPayload: promptPayload,
         maxOutputTokens: maxOutputTokens,
         temperature: temperature,
+        reasoningEffort: reasoningEffort,
       );
     }
     // Graceful fallback when local engine only implements strict GBNF LocalInferenceEnginePort.
@@ -154,8 +157,9 @@ final class SwitchableInferenceEngine
       systemInstruction:
           'Yalnızca şu geçerli JSON nesnesini döndür: {"ok":true,"message":"Bağlantı başarılı"}',
       promptPayload: 'Bağlantıyı test et.',
-      maxOutputTokens: 48,
+      maxOutputTokens: 64,
       temperature: 0.0,
+      reasoningEffort: ReasoningEffort.instant,
     );
     return res.fold(
       onSuccess: (_) => const Success<String, DomainFailure>(

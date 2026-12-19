@@ -57,14 +57,42 @@ void main() {
     'sanitizeCompanionProse replaces inflected raw passage IDs naturally without dangling suffixes',
     () {
       const sample =
-          'Bediüzzaman şöyle diyor. [TR-HASTALAR-RISALESI-00009]’da sabır anlatılır. '
+          'Bediüzzaman şöyle diyor (TR-SOZLER-00002). [TR-HASTALAR-RISALESI-00009]’da sabır anlatılır. '
           'İçin daraldığında [TR-HASTALAR-RISALESI-00033]\'te geçtiği gibi bakabilirsin ([TR-SOZLER-00001]).';
       final cleaned = sanitizeCompanionProse(sample);
-      expect(cleaned, isNot(contains('[TR-')));
+      expect(cleaned, isNot(contains('TR-')));
       expect(cleaned, isNot(contains('()')));
       expect(cleaned, isNot(contains('’da')));
+      expect(cleaned, contains('Bediüzzaman şöyle diyor.'));
       expect(cleaned, contains('Bu bölümde sabır anlatılır.'));
       expect(cleaned, contains('bu bölümde geçtiği gibi bakabilirsin.'));
+    },
+  );
+
+  testWidgets(
+    'CompanionThinkingBubble shows selected Extra High reasoning badge and deep-thinking notice',
+    (WidgetTester tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: CompanionThinkingBubble(
+              stage: GuidanceProgressStage.composing,
+              estimatedSeconds: 58,
+              reasoningEffort: ReasoningEffort.extraHigh,
+              matchedWorkTitles: <String>['Hastalar Risalesi'],
+              matchedPassageCount: 5,
+            ),
+          ),
+        ),
+      );
+
+      expect(find.byKey(const Key('thinking_effort_badge')), findsOneWidget);
+      expect(find.text('Extra High'), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 16));
+      expect(find.textContaining('Derin anlatım (Extra High)'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 }

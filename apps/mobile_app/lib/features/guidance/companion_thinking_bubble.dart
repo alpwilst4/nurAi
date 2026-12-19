@@ -15,6 +15,7 @@ class CompanionThinkingBubble extends StatefulWidget {
     this.matchedPassageCount = 0,
     this.isCloudProvider = false,
     this.isFollowUp = false,
+    this.reasoningEffort = ReasoningEffort.medium,
   });
 
   final GuidanceProgressStage stage;
@@ -23,6 +24,7 @@ class CompanionThinkingBubble extends StatefulWidget {
   final int matchedPassageCount;
   final bool isCloudProvider;
   final bool isFollowUp;
+  final ReasoningEffort reasoningEffort;
 
   @override
   State<CompanionThinkingBubble> createState() =>
@@ -73,12 +75,27 @@ class _CompanionThinkingBubbleState extends State<CompanionThinkingBubble> {
     }
 
     if (_elapsedSeconds < 22) {
+      if (widget.reasoningEffort == ReasoningEffort.high ||
+          widget.reasoningEffort == ReasoningEffort.extraHigh) {
+        return widget.isCloudProvider
+            ? 'Derin düşünme (${_effortBadgeLabel()}) açık olduğu için kapsamlı bir yanıt hazırlanıyor...'
+            : 'Derin anlatım (${_effortBadgeLabel()}) cihaz içinde tamamen gizli hazırlandığı için biraz uzun sürebiliyor...';
+      }
       return widget.isCloudProvider
           ? 'Yanıtın son hâlini hazırlıyorum, birkaç saniye içinde burada olacak...'
           : 'Cihaz içinde tamamen gizli çalıştığı için biraz uzun sürebiliyor, neredeyse hazır...';
     }
 
     return 'Son doğrulamaları ve kaynak kontrollerini yapıyorum, birkaç saniye içinde geliyor...';
+  }
+
+  String _effortBadgeLabel() {
+    return switch (widget.reasoningEffort) {
+      ReasoningEffort.instant => 'Instant',
+      ReasoningEffort.medium => 'Medium',
+      ReasoningEffort.high => 'High',
+      ReasoningEffort.extraHigh => 'Extra High',
+    };
   }
 
   String _etaLabel() {
@@ -142,6 +159,26 @@ class _CompanionThinkingBubbleState extends State<CompanionThinkingBubble> {
                       style: theme.textTheme.titleSmall?.copyWith(
                         fontWeight: FontWeight.w700,
                         color: theme.colorScheme.primary,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.primaryContainer
+                            .withValues(alpha: 0.6),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        _effortBadgeLabel(),
+                        key: const Key('thinking_effort_badge'),
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: theme.colorScheme.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                     const Spacer(),
