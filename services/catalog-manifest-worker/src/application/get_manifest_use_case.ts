@@ -18,6 +18,27 @@ export interface ManifestHttpResult {
 
 const LANG_CODE_REGEX = /^[a-z]{2,3}(-[a-z]{2,4})?$/;
 
+function stripWeakPrefix(etag: string): string {
+  const trimmed = etag.trim();
+  return trimmed.startsWith('W/') ? trimmed.slice(2).trim() : trimmed;
+}
+
+/// RFC 9110 §13.1.2 weak ETag comparison: handles Cloudflare edge gzip/br weak ETags (`W/"..."`)
+/// and comma-separated `If-None-Match` lists.
+function matchesIfNoneMatch(
+  ifNoneMatchHeader: string | null | undefined,
+  currentEtag: string,
+): boolean {
+  if (!ifNoneMatchHeader) return false;
+  const trimmed = ifNoneMatchHeader.trim();
+  if (!trimmed) return false;
+  if (trimmed === '*') return true;
+  const target = stripWeakPrefix(currentEtag);
+  return trimmed
+    .split(',')
+    .some((candidate) => stripWeakPrefix(candidate) === target);
+}
+
 /// SRP UseCase: Validates channel/language, enforces expiry & ETag 304 caching
 /// to minimize R2 Class B operations and protect mobile clients from expired manifests.
 export class GetManifestUseCase {
@@ -88,7 +109,7 @@ export class GetManifestUseCase {
       'x-content-type-options': 'nosniff',
     };
 
-    if (params.ifNoneMatch && params.ifNoneMatch.trim() === record.etag) {
+    if (matchesIfNoneMatch(params.ifNoneMatch, record.etag)) {
       return {
         status: 304,
         headers: commonHeaders,
@@ -128,7 +149,7 @@ export class GetManifestUseCase {
       'x-content-type-options': 'nosniff',
     };
 
-    if (ifNoneMatch && ifNoneMatch.trim() === record.etag) {
+    if (matchesIfNoneMatch(ifNoneMatch, record.etag)) {
       return { status: 304, headers, body: null };
     }
 
