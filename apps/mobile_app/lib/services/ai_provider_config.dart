@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
@@ -30,6 +31,8 @@ final class AiProviderSettings {
     this.byokApiKey = '',
     this.byokModel = '',
     this.openAiOAuthClientId = '',
+    this.issuedChatGptClientId = '',
+    this.extAgentHostId = '',
     this.chatGptAccessToken = '',
     this.chatGptRefreshToken = '',
     this.chatGptTokenExpiryUtc,
@@ -42,11 +45,22 @@ final class AiProviderSettings {
   final String byokApiKey;
   final String byokModel;
   final String openAiOAuthClientId;
+  final String issuedChatGptClientId;
+  final String extAgentHostId;
   final String chatGptAccessToken;
   final String chatGptRefreshToken;
   final DateTime? chatGptTokenExpiryUtc;
   final String chatGptAccountLabel;
   final String chatGptModel;
+
+  /// Returns saved static or dynamically-issued OpenAI OAuth client_id (never `dynamic_agent_client`).
+  String get effectiveChatGptClientId {
+    final issued = issuedChatGptClientId.trim();
+    if (issued.isNotEmpty && issued != 'dynamic_agent_client') return issued;
+    final custom = openAiOAuthClientId.trim();
+    if (custom.isNotEmpty && custom != 'dynamic_agent_client') return custom;
+    return '';
+  }
 
   static String defaultModelFor(ByokVendor vendor) {
     return switch (vendor) {
@@ -109,6 +123,8 @@ final class AiProviderSettings {
     String? byokApiKey,
     String? byokModel,
     String? openAiOAuthClientId,
+    String? issuedChatGptClientId,
+    String? extAgentHostId,
     String? chatGptAccessToken,
     String? chatGptRefreshToken,
     DateTime? chatGptTokenExpiryUtc,
@@ -122,6 +138,9 @@ final class AiProviderSettings {
       byokApiKey: byokApiKey ?? this.byokApiKey,
       byokModel: byokModel ?? this.byokModel,
       openAiOAuthClientId: openAiOAuthClientId ?? this.openAiOAuthClientId,
+      issuedChatGptClientId:
+          issuedChatGptClientId ?? this.issuedChatGptClientId,
+      extAgentHostId: extAgentHostId ?? this.extAgentHostId,
       chatGptAccessToken: chatGptAccessToken ?? this.chatGptAccessToken,
       chatGptRefreshToken: chatGptRefreshToken ?? this.chatGptRefreshToken,
       chatGptTokenExpiryUtc: clearChatGptExpiry
@@ -138,6 +157,8 @@ final class AiProviderSettings {
         'byokApiKey': byokApiKey,
         'byokModel': byokModel,
         'openAiOAuthClientId': openAiOAuthClientId,
+        'issuedChatGptClientId': issuedChatGptClientId,
+        'extAgentHostId': extAgentHostId,
         'chatGptAccessToken': chatGptAccessToken,
         'chatGptRefreshToken': chatGptRefreshToken,
         'chatGptTokenExpiryUtc': chatGptTokenExpiryUtc?.toIso8601String(),
@@ -164,6 +185,7 @@ final class AiProviderSettings {
     }
 
     final savedClientId = (json['openAiOAuthClientId'] as String?)?.trim() ?? '';
+    final issuedRaw = (json['issuedChatGptClientId'] as String?)?.trim() ?? '';
     final expiryRaw = json['chatGptTokenExpiryUtc'] as String?;
 
     return AiProviderSettings(
@@ -173,6 +195,9 @@ final class AiProviderSettings {
       byokModel: (json['byokModel'] as String?) ?? '',
       openAiOAuthClientId:
           savedClientId.isNotEmpty ? savedClientId : fallbackOAuthClientId,
+      issuedChatGptClientId:
+          issuedRaw == 'dynamic_agent_client' ? '' : issuedRaw,
+      extAgentHostId: (json['extAgentHostId'] as String?)?.trim() ?? '',
       chatGptAccessToken: (json['chatGptAccessToken'] as String?) ?? '',
       chatGptRefreshToken: (json['chatGptRefreshToken'] as String?) ?? '',
       chatGptTokenExpiryUtc:
@@ -231,22 +256,52 @@ final class AiProviderController extends ValueNotifier<AiProviderSettings> {
     await _persist();
   }
 
+  /// Generates and persists a stable per-device RFC 4122 UUID (`urn:uuid:...`)
+  /// required by OpenAI's Sign in with ChatGPT dynamic local registration.
+  Future<String> ensureExtAgentHostId() async {
+    final existing = value.extAgentHostId.trim();
+    if (existing.isNotEmpty) return existing;
+
+    final rng = Random.secure();
+    final bytes = List<int>.generate(16, (_) => rng.nextInt(256));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    String hex(int start, int end) => bytes
+        .sublist(start, end)
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+    final generated =
+        'urn:uuid:${hex(0, 4)}-${hex(4, 6)}-${hex(6, 8)}-${hex(8, 10)}-${hex(10, 16)}';
+    value = value.copyWith(extAgentHostId: generated);
+    await _persist();
+    return generated;
+  }
+
   Future<void> saveChatGptSession({
     required String accessToken,
     String refreshToken = '',
+    String issuedClientId = '',
     DateTime? expiresAtUtc,
     String accountLabel = '',
     String? model,
     bool switchToChatGpt = true,
   }) async {
+    final cleanIssued = issuedClientId.trim();
+    final nextIssued =
+        (cleanIssued.isNotEmpty && cleanIssued != 'dynamic_agent_client')
+            ? cleanIssued
+            : value.issuedChatGptClientId;
     value = value.copyWith(
       mode: switchToChatGpt ? AiProviderMode.chatGptOAuth : value.mode,
+      issuedChatGptClientId: nextIssued,
       chatGptAccessToken: accessToken.trim(),
-      chatGptRefreshToken:
-          refreshToken.trim().isNotEmpty ? refreshToken.trim() : value.chatGptRefreshToken,
+      chatGptRefreshToken: refreshToken.trim().isNotEmpty
+          ? refreshToken.trim()
+          : value.chatGptRefreshToken,
       chatGptTokenExpiryUtc: expiresAtUtc,
-      chatGptAccountLabel:
-          accountLabel.trim().isNotEmpty ? accountLabel.trim() : value.chatGptAccountLabel,
+      chatGptAccountLabel: accountLabel.trim().isNotEmpty
+          ? accountLabel.trim()
+          : value.chatGptAccountLabel,
       chatGptModel: model ?? value.chatGptModel,
     );
     await _persist();

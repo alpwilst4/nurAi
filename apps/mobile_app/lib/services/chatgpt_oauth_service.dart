@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:core_domain/core_domain.dart';
 import 'package:corpus_domain/corpus_domain.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
 final class PkceChallengeBundle {
@@ -25,17 +26,20 @@ final class ChatGptOAuthSession {
   const ChatGptOAuthSession({
     required this.accessToken,
     this.refreshToken = '',
+    this.issuedClientId = '',
     this.expiresAtUtc,
     this.accountLabel = '',
   });
 
   final String accessToken;
   final String refreshToken;
+  final String issuedClientId;
   final DateTime? expiresAtUtc;
   final String accountLabel;
 }
 
-/// Official OpenAI "Sign in with ChatGPT" OAuth 2.0 + PKCE (S256) client.
+/// Official OpenAI "Sign in with ChatGPT" OAuth 2.0 + PKCE (S256) client supporting
+/// zero-config local dynamic registration (`client_id=dynamic_agent_client`).
 /// Never asks for raw passwords or browser session cookies; tokens stay strictly local.
 final class ChatGptOAuthService {
   ChatGptOAuthService({
@@ -43,15 +47,25 @@ final class ChatGptOAuthService {
     this.authorizationEndpoint =
         'https://auth.openai.com/api/accounts/authorize',
     this.tokenEndpoint = 'https://auth.openai.com/api/accounts/oauth/token',
-    this.resourceTarget = 'https://api.openai.com/v1',
-    this.scope = 'openid profile chatgpt.tokens.use.direct',
-  }) : _client = client ?? http.Client();
+    this.scope =
+        'openid profile email offline_access resource.invoke chatgpt.tokens.use.direct',
+    this.agentNameHint = 'NurAI',
+    MethodChannel platformChannel =
+        const MethodChannel('com.nurai/device_runtime'),
+  })  : _client = client ?? http.Client(),
+        _platformChannel = platformChannel;
+
+  static const String dynamicBootstrapClientId = 'dynamic_agent_client';
 
   final http.Client _client;
   final String authorizationEndpoint;
   final String tokenEndpoint;
-  final String resourceTarget;
   final String scope;
+  final String agentNameHint;
+  final MethodChannel _platformChannel;
+
+  HttpServer? _activeCallbackServer;
+  Completer<Result<_CallbackPayload, DomainFailure>>? _activeCompleter;
 
   static const CitationIntegrityVerifier _sha256 = CitationIntegrityVerifier();
 
@@ -82,58 +96,87 @@ final class ChatGptOAuthService {
     return base64Url.encode(bytes).replaceAll('=', '');
   }
 
+  /// Builds the official OpenAI authorization URI.
+  /// When [savedClientId] is empty, uses OpenAI's zero-config local dynamic registration
+  /// (`client_id=dynamic_agent_client`, `agent_name_hint`, `ext_agent_host_id`).
   Uri buildAuthorizationUri({
-    required String clientId,
     required Uri redirectUri,
     required PkceChallengeBundle pkce,
+    required String extAgentHostId,
+    String savedClientId = '',
   }) {
-    return Uri.parse(authorizationEndpoint).replace(
-      queryParameters: <String, String>{
-        'response_type': 'code',
-        'client_id': clientId.trim(),
-        'redirect_uri': redirectUri.toString(),
-        'scope': scope,
-        'resource': resourceTarget,
-        'code_challenge': pkce.codeChallenge,
-        'code_challenge_method': 'S256',
-        'state': pkce.state,
-        'nonce': pkce.nonce,
-      },
-    );
+    final cleanSaved = savedClientId.trim();
+    final useDynamicBootstrap =
+        cleanSaved.isEmpty || cleanSaved == dynamicBootstrapClientId;
+
+    final params = <String, String>{
+      'response_type': 'code',
+      'client_id': useDynamicBootstrap ? dynamicBootstrapClientId : cleanSaved,
+      'redirect_uri': redirectUri.toString(),
+      'scope': scope,
+      'code_challenge': pkce.codeChallenge,
+      'code_challenge_method': 'S256',
+      'state': pkce.state,
+      'nonce': pkce.nonce,
+      if (extAgentHostId.trim().isNotEmpty)
+        'ext_agent_host_id': extAgentHostId.trim(),
+      if (useDynamicBootstrap) 'agent_name_hint': agentNameHint,
+    };
+
+    return Uri.parse(authorizationEndpoint).replace(queryParameters: params);
   }
 
-  /// Launches the user's system browser for official Sign in with ChatGPT OAuth PKCE
-  /// using an ephemeral loopback callback listener on `127.0.0.1`.
-  Future<Result<ChatGptOAuthSession, DomainFailure>> signInInteractive({
-    required String clientId,
-    Duration timeout = const Duration(minutes: 3),
-    Future<void> Function(Uri authUri)? browserLauncher,
-  }) async {
-    final cleanClientId = clientId.trim();
-    if (cleanClientId.isEmpty) {
-      return const FailureResult<ChatGptOAuthSession, DomainFailure>(
-        InferenceUnavailableFailure(
-          'OpenAI OAuth Client ID tanımlı değil. Ayarlar içinden Client ID girebilir '
-          'veya hemen Kendi Anahtarım / Cihaz İçi Mod ile devam edebilirsin.',
+  /// Cancels any currently waiting interactive browser login cleanly.
+  Future<void> cancelPendingSignIn() async {
+    final completer = _activeCompleter;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete(
+        const FailureResult<_CallbackPayload, DomainFailure>(
+          InferenceUnavailableFailure('ChatGPT girişi iptal edildi.'),
         ),
       );
     }
+    await _activeCallbackServer?.close(force: true);
+    _activeCallbackServer = null;
+  }
+
+  /// Automatically opens the user's system browser straight to the official ChatGPT
+  /// sign-in & consent page, captures the loopback callback (including dynamically issued
+  /// `client_id`), and exchanges the PKCE code for access + refresh tokens.
+  Future<Result<ChatGptOAuthSession, DomainFailure>> signInInteractive({
+    required String extAgentHostId,
+    String savedClientId = '',
+    Duration timeout = const Duration(minutes: 3),
+    Future<void> Function(Uri authUri)? browserLauncher,
+  }) async {
+    await cancelPendingSignIn();
 
     HttpServer? server;
     try {
-      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      // Prefer OpenAI's standard local SIWC port 1455, falling back to an ephemeral loopback port.
+      try {
+        server = await HttpServer.bind(InternetAddress.loopbackIPv4, 1455);
+      } catch (_) {
+        server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      }
+      _activeCallbackServer = server;
+
       final redirectUri =
-          Uri.parse('http://127.0.0.1:${server.port}/oauth/callback');
+          Uri.parse('http://127.0.0.1:${server.port}/auth/callback');
       final pkce = generatePkceBundle();
       final authUri = buildAuthorizationUri(
-        clientId: cleanClientId,
         redirectUri: redirectUri,
         pkce: pkce,
+        extAgentHostId: extAgentHostId,
+        savedClientId: savedClientId,
       );
 
-      final codeCompleter = Completer<Result<String, DomainFailure>>();
+      final completer = Completer<Result<_CallbackPayload, DomainFailure>>();
+      _activeCompleter = completer;
+
       final sub = server.listen((HttpRequest req) async {
-        if (req.uri.path != '/oauth/callback') {
+        if (req.uri.path != '/auth/callback' &&
+            req.uri.path != '/oauth/callback') {
           req.response
             ..statusCode = HttpStatus.notFound
             ..write('Not found');
@@ -141,20 +184,29 @@ final class ChatGptOAuthService {
           return;
         }
         final error = req.uri.queryParameters['error'];
+        final errorDesc = req.uri.queryParameters['error_description'];
         final state = req.uri.queryParameters['state'];
         final code = req.uri.queryParameters['code'];
+        final returnedClientId =
+            (req.uri.queryParameters['client_id'] ?? '').trim();
 
         req.response.headers.contentType = ContentType.html;
         if (error != null) {
           req.response.write(
-            '<html><body style="font-family:sans-serif;padding:32px">'
-            '<h2>Bağlantı iptal edildi</h2><p>Bu pencereyi kapatıp NurAI uygulamasına dönebilirsin.</p></body></html>',
+            '<html><head><meta charset="utf-8"></head>'
+            '<body style="font-family:-apple-system,sans-serif;padding:40px;max-width:520px;margin:auto">'
+            '<h2>Bağlantı iptal edildi</h2>'
+            '<p>Bu sekmeyi kapatıp NurAI uygulamasına dönebilirsin.</p></body></html>',
           );
           await req.response.close();
-          if (!codeCompleter.isCompleted) {
-            codeCompleter.complete(
-              FailureResult<String, DomainFailure>(
-                InferenceUnavailableFailure('ChatGPT girişi tamamlanmadı: $error'),
+          if (!completer.isCompleted) {
+            completer.complete(
+              FailureResult<_CallbackPayload, DomainFailure>(
+                InferenceUnavailableFailure(
+                  errorDesc != null && errorDesc.isNotEmpty
+                      ? 'ChatGPT girişi tamamlanmadı: $errorDesc'
+                      : 'ChatGPT girişi tamamlanmadı: $error',
+                ),
               ),
             );
           }
@@ -163,13 +215,15 @@ final class ChatGptOAuthService {
 
         if (state != pkce.state || code == null || code.isEmpty) {
           req.response.write(
-            '<html><body style="font-family:sans-serif;padding:32px">'
-            '<h2>Güvenlik doğrulaması başarısız</h2><p>Lütfen NurAI üzerinden tekrar dene.</p></body></html>',
+            '<html><head><meta charset="utf-8"></head>'
+            '<body style="font-family:-apple-system,sans-serif;padding:40px;max-width:520px;margin:auto">'
+            '<h2>Güvenlik doğrulaması eşleşmedi</h2>'
+            '<p>Lütfen NurAI içinden tekrar dene.</p></body></html>',
           );
           await req.response.close();
-          if (!codeCompleter.isCompleted) {
-            codeCompleter.complete(
-              const FailureResult<String, DomainFailure>(
+          if (!completer.isCompleted) {
+            completer.complete(
+              const FailureResult<_CallbackPayload, DomainFailure>(
                 InferenceUnavailableFailure('OAuth state doğrulaması eşleşmedi.'),
               ),
             );
@@ -178,34 +232,59 @@ final class ChatGptOAuthService {
         }
 
         req.response.write(
-          '<html><body style="font-family:sans-serif;padding:32px">'
+          '<html><head><meta charset="utf-8"></head>'
+          '<body style="font-family:-apple-system,sans-serif;padding:40px;max-width:520px;margin:auto">'
           '<h2>ChatGPT bağlantısı hazır!</h2>'
-          '<p>Bu sekmeyi kapatıp NurAI uygulamasına dönebilirsin.</p></body></html>',
+          '<p>Bu pencereyi kapatıp NurAI uygulamasına dönebilirsin.</p></body></html>',
         );
         await req.response.close();
-        if (!codeCompleter.isCompleted) {
-          codeCompleter.complete(Success<String, DomainFailure>(code));
+        if (!completer.isCompleted) {
+          completer.complete(
+            Success<_CallbackPayload, DomainFailure>(
+              _CallbackPayload(
+                code: code,
+                issuedClientId: returnedClientId,
+              ),
+            ),
+          );
         }
       });
 
       try {
         await (browserLauncher ?? _openSystemBrowser)(authUri);
-        final codeRes = await codeCompleter.future.timeout(
+        final callbackRes = await completer.future.timeout(
           timeout,
-          onTimeout: () => const FailureResult<String, DomainFailure>(
+          onTimeout: () => const FailureResult<_CallbackPayload, DomainFailure>(
             InferenceUnavailableFailure(
               'Tarayıcı girişi zaman aşımına uğradı. Lütfen tekrar dene.',
             ),
           ),
         );
-        if (codeRes case FailureResult<String, DomainFailure>(:final failure)) {
+        if (callbackRes
+            case FailureResult<_CallbackPayload, DomainFailure>(
+              :final failure
+            )) {
           return FailureResult<ChatGptOAuthSession, DomainFailure>(failure);
         }
-        final code = (codeRes as Success<String, DomainFailure>).value;
+        final payload =
+            (callbackRes as Success<_CallbackPayload, DomainFailure>).value;
+        final exchangeClientId = payload.issuedClientId.isNotEmpty
+            ? payload.issuedClientId
+            : savedClientId.trim();
+
+        if (exchangeClientId.isEmpty ||
+            exchangeClientId == dynamicBootstrapClientId) {
+          return const FailureResult<ChatGptOAuthSession, DomainFailure>(
+            InferenceUnavailableFailure(
+              'OpenAI geri dönüşünde geçerli bir client_id alınamadı.',
+            ),
+          );
+        }
+
         return await exchangeCodeForTokens(
-          clientId: cleanClientId,
+          clientId: exchangeClientId,
           redirectUri: redirectUri,
-          code: code,
+          code: payload.code,
           codeVerifier: pkce.codeVerifier,
         );
       } finally {
@@ -213,9 +292,11 @@ final class ChatGptOAuthService {
       }
     } catch (e) {
       return FailureResult<ChatGptOAuthSession, DomainFailure>(
-        InferenceUnavailableFailure('ChatGPT OAuth başlatılamadı: $e'),
+        InferenceUnavailableFailure('ChatGPT penceresi açılamadı: $e'),
       );
     } finally {
+      _activeCompleter = null;
+      _activeCallbackServer = null;
       await server?.close(force: true);
     }
   }
@@ -244,7 +325,7 @@ final class ChatGptOAuthService {
           )
           .timeout(const Duration(seconds: 20));
 
-      return _parseTokenResponse(resp);
+      return _parseTokenResponse(resp, issuedClientId: clientId.trim());
     } catch (e) {
       return FailureResult<ChatGptOAuthSession, DomainFailure>(
         InferenceUnavailableFailure('OAuth token değişimi başarısız: $e'),
@@ -272,7 +353,11 @@ final class ChatGptOAuthService {
           )
           .timeout(const Duration(seconds: 20));
 
-      return _parseTokenResponse(resp, fallbackRefreshToken: refreshToken);
+      return _parseTokenResponse(
+        resp,
+        issuedClientId: clientId.trim(),
+        fallbackRefreshToken: refreshToken,
+      );
     } catch (e) {
       return FailureResult<ChatGptOAuthSession, DomainFailure>(
         InferenceUnavailableFailure('OAuth token yenileme başarısız: $e'),
@@ -282,6 +367,7 @@ final class ChatGptOAuthService {
 
   Result<ChatGptOAuthSession, DomainFailure> _parseTokenResponse(
     http.Response resp, {
+    required String issuedClientId,
     String fallbackRefreshToken = '',
   }) {
     if (resp.statusCode != 200) {
@@ -315,6 +401,7 @@ final class ChatGptOAuthService {
         ChatGptOAuthSession(
           accessToken: accessToken,
           refreshToken: refreshToken,
+          issuedClientId: issuedClientId,
           expiresAtUtc: expiresAtUtc,
           accountLabel: label,
         ),
@@ -342,7 +429,20 @@ final class ChatGptOAuthService {
     return '';
   }
 
-  static Future<void> _openSystemBrowser(Uri uri) async {
+  Future<void> _openSystemBrowser(Uri uri) async {
+    // 1. Prefer native sandbox-safe MethodChannel (NSWorkspace.shared.open on macOS).
+    try {
+      final opened = await _platformChannel.invokeMethod<bool>(
+        'openExternalUrl',
+        <String, Object?>{'url': uri.toString()},
+      );
+      if (opened == true) return;
+    } on MissingPluginException {
+      // Fall through to OS process launcher for headless/Linux/Windows runs.
+    } on PlatformException {
+      // Fall through to OS process launcher.
+    }
+
     if (Platform.isMacOS) {
       await Process.start('open', <String>[uri.toString()]);
     } else if (Platform.isLinux) {
@@ -355,4 +455,14 @@ final class ChatGptOAuthService {
       );
     }
   }
+}
+
+final class _CallbackPayload {
+  const _CallbackPayload({
+    required this.code,
+    required this.issuedClientId,
+  });
+
+  final String code;
+  final String issuedClientId;
 }

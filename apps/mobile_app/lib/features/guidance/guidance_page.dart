@@ -1024,11 +1024,15 @@ class _GuidancePageState extends State<GuidancePage> {
       FollowUpIntent.standard => null,
     };
 
-    // Prepare warm readable paragraphs for the chat bubble.
+    // Prepare warm readable paragraphs for the chat bubble, stripping any raw internal ID tags.
     final paragraphs = <String>[];
     if (companionReply != null && companionReply.trim().isNotEmpty) {
+      final cleaned = companionReply
+          .replaceAll(RegExp(r'\s*\[(?:TR|AR|EN|SYN)-[A-Z0-9-]+\]'), '')
+          .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
+          .trim();
       paragraphs.addAll(
-        companionReply
+        cleaned
             .split(RegExp(r'\n\s*\n'))
             .map((p) => p.trim())
             .where((p) => p.isNotEmpty),
