@@ -1,6 +1,7 @@
 import CoreML
 import Darwin
 import Flutter
+import SafariServices
 import UIKit
 
 /// Pluggable native iOS runtime hooks for compiled LiteRT-LM / CoreML and llama.cpp XCFrameworks.
@@ -270,11 +271,13 @@ final class DynamicIosEmbedderHost: NuraiNativeEmbedderHost {
 }
 
 @main
-@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, SFSafariViewControllerDelegate {
   private let inferenceQueue = DispatchQueue(
     label: "com.nurai.native_inference",
     qos: .userInitiated
   )
+  private var deviceChannel: FlutterMethodChannel?
+  private weak var activeAuthSafari: SFSafariViewController?
 
   override func application(
     _ application: UIApplication,
@@ -301,9 +304,18 @@ final class DynamicIosEmbedderHost: NuraiNativeEmbedderHost {
       name: "com.nurai/device_runtime",
       binaryMessenger: messenger
     )
+    self.deviceChannel = deviceChannel
     deviceChannel.setMethodCallHandler { [weak self] call, result in
       if call.method == "getDeviceTelemetry" {
         result(self?.readDeviceTelemetry() ?? [:])
+      } else if call.method == "openAuthBrowser",
+                let args = call.arguments as? [String: Any],
+                let rawUrl = args["url"] as? String,
+                let url = URL(string: rawUrl),
+                (url.scheme == "https" || url.scheme == "http") {
+        self?.presentInAppAuthBrowser(url: url, result: result)
+      } else if call.method == "closeAuthBrowser" {
+        self?.dismissInAppAuthBrowser(result: result)
       } else if call.method == "openExternalUrl",
                 let args = call.arguments as? [String: Any],
                 let rawUrl = args["url"] as? String,
@@ -479,5 +491,82 @@ final class DynamicIosEmbedderHost: NuraiNativeEmbedderHost {
       "isLowBattery": batteryPct >= 0 && batteryPct < 15,
       "platform": "ios",
     ]
+  }
+
+  private func topMostViewController() -> UIViewController? {
+    let windowScenes = UIApplication.shared.connectedScenes
+      .compactMap { $0 as? UIWindowScene }
+    let keyWindow = windowScenes
+      .first(where: { $0.activationState == .foregroundActive })?
+      .windows.first(where: { $0.isKeyWindow })
+      ?? windowScenes.flatMap { $0.windows }.first(where: { $0.isKeyWindow })
+      ?? windowScenes.flatMap { $0.windows }.first
+    var top = keyWindow?.rootViewController
+    while let presented = top?.presentedViewController {
+      if presented === activeAuthSafari { break }
+      top = presented
+    }
+    return top
+  }
+
+  private func presentInAppAuthBrowser(url: URL, result: @escaping FlutterResult) {
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self else {
+        result(false)
+        return
+      }
+      let launch = {
+        guard let presenter = self.topMostViewController() else {
+          UIApplication.shared.open(url, options: [:]) { opened in
+            result(opened)
+          }
+          return
+        }
+        let config = SFSafariViewController.Configuration()
+        config.entersReaderIfAvailable = false
+        config.barCollapsingEnabled = true
+        let safari = SFSafariViewController(url: url, configuration: config)
+        safari.dismissButtonStyle = .cancel
+        safari.modalPresentationStyle = .pageSheet
+        safari.delegate = self
+        self.activeAuthSafari = safari
+        presenter.present(safari, animated: true) {
+          result(true)
+        }
+      }
+      if let existing = self.activeAuthSafari, existing.presentingViewController != nil {
+        existing.dismiss(animated: false) {
+          self.activeAuthSafari = nil
+          launch()
+        }
+      } else {
+        launch()
+      }
+    }
+  }
+
+  private func dismissInAppAuthBrowser(result: @escaping FlutterResult) {
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self else {
+        result(false)
+        return
+      }
+      if let safari = self.activeAuthSafari, safari.presentingViewController != nil {
+        self.activeAuthSafari = nil
+        safari.dismiss(animated: true) {
+          result(true)
+        }
+      } else {
+        self.activeAuthSafari = nil
+        result(true)
+      }
+    }
+  }
+
+  func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
+    if activeAuthSafari === controller {
+      activeAuthSafari = nil
+      deviceChannel?.invokeMethod("authBrowserDismissed", arguments: nil)
+    }
   }
 }

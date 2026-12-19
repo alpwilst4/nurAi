@@ -8,6 +8,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:guidance_domain/guidance_domain.dart';
 
 import '../../services/ai_provider_config.dart';
+import '../../services/chatgpt_oauth_service.dart';
 import '../../services/edge_worker_http_clients.dart';
 import '../../services/native_device_runtime_bridge.dart';
 import '../../services/on_device_speech_service.dart';
@@ -54,6 +55,7 @@ class GuidancePage extends StatefulWidget {
     this.explainer,
     this.lexiconPort,
     this.aiProviderController,
+    this.chatGptOAuthService,
     this.onOpenSettings,
     this.onOpenPackManager,
     this.initialLocalModelInstalled = false,
@@ -71,6 +73,7 @@ class GuidancePage extends StatefulWidget {
   final PassagePlainTurkishExplainer? explainer;
   final LexiconLookupPort? lexiconPort;
   final AiProviderController? aiProviderController;
+  final ChatGptOAuthService? chatGptOAuthService;
   final VoidCallback? onOpenSettings;
   final VoidCallback? onOpenPackManager;
   final bool initialLocalModelInstalled;
@@ -120,7 +123,58 @@ class _GuidancePageState extends State<GuidancePage> {
   late DeviceRuntimeStatus _deviceStatus;
   bool _isListeningVoice = false;
   String? _voiceStatusMessage;
+  bool _connectingChatGpt = false;
+  String? _chatGptConnectStatus;
+  bool _chatGptConnectIsError = false;
   ChatModelTier _localModelTierFallback = ChatModelTier.medium;
+
+  bool get _showQuickChatGptConnect =>
+      !widget.initialLocalModelInstalled &&
+      widget.aiProviderController != null &&
+      widget.chatGptOAuthService != null &&
+      !widget.aiProviderController!.value.isCloudActiveAndReady;
+
+  Future<void> _connectChatGptDirectly() async {
+    final provider = widget.aiProviderController;
+    final oauth = widget.chatGptOAuthService;
+    if (provider == null || oauth == null || _connectingChatGpt) return;
+
+    _dismissKeyboard();
+    setState(() {
+      _connectingChatGpt = true;
+      _chatGptConnectStatus =
+          'ChatGPT giriş penceresi açılıyor. Onay verdiğinde otomatik bağlanacak...';
+      _chatGptConnectIsError = false;
+    });
+
+    final res = await oauth.connectWithController(controller: provider);
+    if (!mounted) return;
+    res.fold(
+      onSuccess: (session) {
+        setState(() {
+          _connectingChatGpt = false;
+          _chatGptConnectStatus = null;
+          _chatGptConnectIsError = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              session.accountLabel.isNotEmpty
+                  ? 'ChatGPT bağlandı (${session.accountLabel}). Artık sohbete başlayabilirsin!'
+                  : 'ChatGPT hesabın bağlandı. Artık sohbete başlayabilirsin!',
+            ),
+          ),
+        );
+      },
+      onFailure: (failure) {
+        setState(() {
+          _connectingChatGpt = false;
+          _chatGptConnectStatus = failure.message;
+          _chatGptConnectIsError = true;
+        });
+      },
+    );
+  }
 
   ChatModelTier get _currentModelTier =>
       widget.aiProviderController?.value.modelTier ?? _localModelTierFallback;
@@ -613,6 +667,29 @@ class _GuidancePageState extends State<GuidancePage> {
                 ],
               ),
             ),
+            if (_turns.isNotEmpty && _showQuickChatGptConnect)
+              layout.isExtraCompact
+                  ? IconButton.filledTonal(
+                      key: const Key('guidance_header_connect_chatgpt'),
+                      tooltip: 'ChatGPT ile Bağlan',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: _connectingChatGpt
+                          ? null
+                          : _connectChatGptDirectly,
+                      icon: const Icon(Icons.login_rounded, size: 18),
+                    )
+                  : TextButton.icon(
+                      key: const Key('guidance_header_connect_chatgpt'),
+                      onPressed: _connectingChatGpt
+                          ? null
+                          : _connectChatGptDirectly,
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      icon: const Icon(Icons.login_rounded, size: 17),
+                      label: Text(_connectingChatGpt ? '...' : 'Bağlan'),
+                    ),
             if (_turns.isNotEmpty)
               TextButton.icon(
                 key: const Key('guidance_new_chat_button'),
@@ -654,6 +731,82 @@ class _GuidancePageState extends State<GuidancePage> {
         16,
       ),
       children: <Widget>[
+        if (_showQuickChatGptConnect) ...<Widget>[
+          Card(
+            key: const Key('guidance_quick_connect_card'),
+            color: theme.colorScheme.primaryContainer.withValues(alpha: 0.42),
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: layout.isExtraCompact ? 12 : 14,
+                vertical: layout.isExtraCompact ? 10 : 12,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: <Widget>[
+                      FilledButton.icon(
+                        key: const Key('guidance_connect_chatgpt_button'),
+                        style: FilledButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: _connectingChatGpt
+                            ? null
+                            : _connectChatGptDirectly,
+                        icon: _connectingChatGpt
+                            ? const SizedBox(
+                                width: 15,
+                                height: 15,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.login_rounded, size: 17),
+                        label: Text(
+                          _connectingChatGpt
+                              ? 'Bağlanıyor...'
+                              : 'ChatGPT ile Bağlan',
+                        ),
+                      ),
+                      if (_connectingChatGpt)
+                        TextButton(
+                          key: const Key('guidance_cancel_chatgpt_button'),
+                          onPressed: () =>
+                              widget.chatGptOAuthService?.cancelPendingSignIn(),
+                          child: const Text('Vazgeç'),
+                        )
+                      else if (widget.onOpenSettings != null)
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          onPressed: widget.onOpenSettings,
+                          child: const Text('API Anahtarı'),
+                        ),
+                    ],
+                  ),
+                  if (_chatGptConnectStatus != null) ...<Widget>[
+                    const SizedBox(height: 6),
+                    Text(
+                      _chatGptConnectStatus!,
+                      key: const Key('guidance_connect_status_text'),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: _chatGptConnectIsError
+                            ? theme.colorScheme.error
+                            : theme.colorScheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+        ],
         Card(
           child: Padding(
             padding: EdgeInsets.all(layout.cardPadding),

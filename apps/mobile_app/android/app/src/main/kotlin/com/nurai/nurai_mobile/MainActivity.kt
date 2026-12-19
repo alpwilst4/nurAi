@@ -4,8 +4,10 @@ import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -83,6 +85,15 @@ class MainActivity : FlutterActivity() {
         MethodChannel(messenger, DEVICE_CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
                 "getDeviceTelemetry" -> result.success(readDeviceTelemetry())
+                "openAuthBrowser" -> {
+                    val rawUrl = call.argument<String>("url").orEmpty()
+                    result.success(launchBrowserUrl(rawUrl, preferCustomTab = true))
+                }
+                "closeAuthBrowser" -> result.success(true)
+                "openExternalUrl" -> {
+                    val rawUrl = call.argument<String>("url").orEmpty()
+                    result.success(launchBrowserUrl(rawUrl, preferCustomTab = false))
+                }
                 else -> result.notImplemented()
             }
         }
@@ -235,5 +246,25 @@ class MainActivity : FlutterActivity() {
             "isLowBattery" to (batteryPct in 0..14),
             "platform" to "android",
         )
+    }
+
+    private fun launchBrowserUrl(rawUrl: String, preferCustomTab: Boolean): Boolean {
+        val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase()
+        if (scheme != "https" && scheme != "http") return false
+        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+            if (preferCustomTab) {
+                // Triggers Android Chrome Custom Tabs in-app sheet when available,
+                // falling back gracefully to the system browser otherwise.
+                val extras = Bundle().apply {
+                    putBinder("android.support.customtabs.extra.SESSION", null)
+                }
+                putExtras(extras)
+            }
+        }
+        return runCatching {
+            startActivity(intent)
+            true
+        }.getOrDefault(false)
     }
 }

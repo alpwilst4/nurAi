@@ -70,41 +70,20 @@ class _SettingsPageState extends State<SettingsPage> {
     final oauth = widget.chatGptOAuthService;
     if (provider == null || oauth == null) return;
 
-    final customClientId = _oauthClientIdController.text.trim();
-    if (customClientId.isNotEmpty) {
-      await provider.setOpenAiOAuthClientId(customClientId);
-    }
-    final hostId = await provider.ensureExtAgentHostId();
-    final savedClientId = customClientId.isNotEmpty
-        ? customClientId
-        : provider.value.effectiveChatGptClientId;
-
     setState(() {
       _signingInChatGpt = true;
       _providerStatusMessage =
-          'ChatGPT oturum penceresi açıldı. Tarayıcıda onay verdiğinde otomatik bağlanacak...';
+          'ChatGPT giriş penceresi açıldı. Onay verdiğinde otomatik bağlanacak...';
       _providerStatusIsError = false;
     });
 
-    final res = await oauth.signInInteractive(
-      extAgentHostId: hostId,
-      savedClientId: savedClientId,
+    final res = await oauth.connectWithController(
+      controller: provider,
+      customClientId: _oauthClientIdController.text.trim(),
     );
     if (!mounted) return;
-    await res.fold(
-      onSuccess: (session) async {
-        await provider.saveChatGptSession(
-          accessToken: session.accessToken,
-          refreshToken: session.refreshToken,
-          issuedClientId: session.issuedClientId,
-          expiresAtUtc: session.expiresAtUtc,
-          accountLabel: session.accountLabel,
-          model: session.defaultModelSlug.isNotEmpty
-              ? session.defaultModelSlug
-              : null,
-          switchToChatGpt: true,
-        );
-        if (!mounted) return;
+    res.fold(
+      onSuccess: (session) {
         setState(() {
           _signingInChatGpt = false;
           _providerStatusMessage = session.defaultModelSlug.isNotEmpty
@@ -113,11 +92,7 @@ class _SettingsPageState extends State<SettingsPage> {
           _providerStatusIsError = false;
         });
       },
-      onFailure: (failure) async {
-        if (failure.message.contains('invalid_client')) {
-          await provider.clearIssuedChatGptClientId();
-        }
-        if (!mounted) return;
+      onFailure: (failure) {
         setState(() {
           _signingInChatGpt = false;
           _providerStatusMessage = failure.message;
@@ -570,13 +545,13 @@ class _SettingsPageState extends State<SettingsPage> {
                             onPressed:
                                 _signingInChatGpt ? null : _signInWithChatGpt,
                             icon: const Icon(
-                              Icons.open_in_browser_rounded,
+                              Icons.login_rounded,
                               size: 18,
                             ),
                             label: Text(
                               _signingInChatGpt
                                   ? 'ChatGPT penceresi bekleniyor...'
-                                  : 'ChatGPT Penceresini Aç ve Bağlan',
+                                  : 'Tek Tıkla ChatGPT ile Bağlan',
                             ),
                           ),
                           if (_signingInChatGpt)

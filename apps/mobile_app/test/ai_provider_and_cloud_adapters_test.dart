@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:core_domain/core_domain.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidance_data/guidance_data.dart';
 import 'package:http/http.dart' as http;
@@ -411,4 +412,132 @@ void main() {
       await dir.delete(recursive: true);
     }
   });
+
+  test(
+    'ChatGptOAuthService prefers native openAuthBrowser, auto-closes via closeAuthBrowser, and connectWithController persists session',
+    () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const channel = MethodChannel('com.nurai/device_runtime');
+      final invokedMethods = <String>[];
+      Uri? openedAuthUri;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (MethodCall call) async {
+        invokedMethods.add(call.method);
+        if (call.method == 'openAuthBrowser') {
+          final args = call.arguments as Map<Object?, Object?>;
+          openedAuthUri = Uri.parse(args['url']! as String);
+          // Simulate OpenAI redirecting back inside the foreground SFSafariViewController sheet.
+          final redirect = Uri.parse(openedAuthUri!.queryParameters['redirect_uri']!);
+          final state = openedAuthUri!.queryParameters['state']!;
+          final callbackUrl = redirect.replace(
+            queryParameters: <String, String>{
+              'code': 'mobile-auth-code',
+              'state': state,
+              'client_id': 'app_mobile_issued',
+            },
+          );
+          final socket =
+              await Socket.connect(callbackUrl.host, callbackUrl.port);
+          socket.write(
+            'GET ${callbackUrl.path}?${callbackUrl.query} HTTP/1.1\r\n'
+            'Host: 127.0.0.1\r\n'
+            'Connection: close\r\n\r\n',
+          );
+          await socket.flush();
+          await socket.drain<void>();
+          socket.destroy();
+          return true;
+        }
+        if (call.method == 'closeAuthBrowser') {
+          return true;
+        }
+        return null;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+      });
+
+      final mockHttp = MockClient((req) async {
+        if (req.url.path.endsWith('/oauth/token')) {
+          return http.Response(
+            jsonEncode(<String, Object?>{
+              'access_token': 'eyJ-mobile-token',
+              'refresh_token': 'rt-mobile-1',
+              'expires_in': 3600,
+            }),
+            200,
+          );
+        }
+        if (req.url.path.endsWith('/v1/models')) {
+          return http.Response(
+            jsonEncode(<String, Object?>{
+              'models': <Map<String, Object?>>[
+                <String, Object?>{'slug': 'gpt-5-mini', 'visibility': 'list'},
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response('not found', 404);
+      });
+
+      final controller = AiProviderController();
+      final oauth = ChatGptOAuthService(client: mockHttp);
+      final res = await oauth.connectWithController(controller: controller);
+
+      expect(res.isSuccess, isTrue);
+      expect(openedAuthUri, isNotNull);
+      expect(invokedMethods, contains('openAuthBrowser'));
+      expect(invokedMethods, contains('closeAuthBrowser'));
+      expect(controller.value.mode, equals(AiProviderMode.chatGptOAuth));
+      expect(controller.value.isChatGptConnected, isTrue);
+      expect(controller.value.issuedChatGptClientId, equals('app_mobile_issued'));
+    },
+  );
+
+  test(
+    'ChatGptOAuthService cancels immediately when native SFSafariViewController emits authBrowserDismissed',
+    () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const channel = MethodChannel('com.nurai/device_runtime');
+      const codec = StandardMethodCodec();
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (MethodCall call) async {
+        if (call.method == 'openAuthBrowser') {
+          // Simulate user tapping Cancel / Done on the iOS mobile sheet right away.
+          Future<void>.microtask(() {
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+                .handlePlatformMessage(
+              channel.name,
+              codec.encodeMethodCall(const MethodCall('authBrowserDismissed')),
+              (_) {},
+            );
+          });
+          return true;
+        }
+        if (call.method == 'closeAuthBrowser') return true;
+        return null;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+      });
+
+      final oauth = ChatGptOAuthService();
+      final res = await oauth.signInInteractive(
+        extAgentHostId: 'urn:uuid:dismiss-test',
+        timeout: const Duration(seconds: 30),
+      );
+      expect(res.isFailure, isTrue);
+      expect(
+        (res as FailureResult<ChatGptOAuthSession, DomainFailure>)
+            .failure
+            .message,
+        contains('kapatıldı'),
+      );
+    },
+  );
 }

@@ -1,12 +1,18 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:audio_data/audio_data.dart';
 import 'package:flutter/foundation.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:nurai_mobile/bootstrap.dart';
 import 'package:nurai_mobile/main.dart';
+import 'package:nurai_mobile/services/ai_provider_config.dart';
+import 'package:nurai_mobile/services/chatgpt_oauth_service.dart';
 
 void main() {
   testWidgets(
@@ -129,6 +135,106 @@ void main() {
           find.byKey(const Key('companion_bubble_0')).evaluate().isNotEmpty ||
               find.text('Doğrudan Kaynak Bulunamadı').evaluate().isNotEmpty;
       expect(hasAnswerCard, isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    '1-tap ChatGPT connect card appears in GuidancePage on mobile when unconnected, opens in-app sheet, and hides after sign-in',
+    (WidgetTester tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+
+      const channel = MethodChannel('com.nurai/device_runtime');
+      var openedInAppSheet = false;
+      var closedInAppSheet = false;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (MethodCall call) async {
+        if (call.method == 'openAuthBrowser') {
+          openedInAppSheet = true;
+          final args = call.arguments as Map<Object?, Object?>;
+          final authUri = Uri.parse(args['url']! as String);
+          final redirect = Uri.parse(authUri.queryParameters['redirect_uri']!);
+          final state = authUri.queryParameters['state']!;
+          final callbackUrl = redirect.replace(
+            queryParameters: <String, String>{
+              'code': 'one-tap-code',
+              'state': state,
+              'client_id': 'app_one_tap',
+            },
+          );
+          final socket =
+              await Socket.connect(callbackUrl.host, callbackUrl.port);
+          socket.write(
+            'GET ${callbackUrl.path}?${callbackUrl.query} HTTP/1.1\r\n'
+            'Host: 127.0.0.1\r\n'
+            'Connection: close\r\n\r\n',
+          );
+          await socket.flush();
+          await socket.drain<void>();
+          socket.destroy();
+          return true;
+        }
+        if (call.method == 'closeAuthBrowser') {
+          closedInAppSheet = true;
+          return true;
+        }
+        return null;
+      });
+      addTearDown(() {
+        debugDefaultTargetPlatformOverride = null;
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+      });
+
+      final mockHttp = MockClient((req) async {
+        if (req.url.path.endsWith('/oauth/token')) {
+          return http.Response(
+            jsonEncode(<String, Object?>{
+              'access_token': 'eyJ-one-tap-token',
+              'refresh_token': 'rt-one-tap',
+              'expires_in': 3600,
+            }),
+            200,
+          );
+        }
+        return http.Response(
+          jsonEncode(<String, Object?>{
+            'models': <Map<String, Object?>>[
+              <String, Object?>{'slug': 'gpt-5-mini', 'visibility': 'list'},
+            ],
+          }),
+          200,
+        );
+      });
+
+      final locator = MobileBootstrap.createLocator(
+        chatGptOAuthServiceOverride: ChatGptOAuthService(client: mockHttp),
+      );
+      await tester.pumpWidget(RisaleNurAiApp(locator: locator));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Sor'));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('guidance_quick_connect_card')), findsOneWidget);
+      final connectBtn = find.byKey(const Key('guidance_connect_chatgpt_button'));
+      expect(connectBtn, findsOneWidget);
+
+      await tester.runAsync(() async {
+        await tester.tap(connectBtn);
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+      });
+      await tester.pumpAndSettle();
+
+      expect(openedInAppSheet, isTrue);
+      expect(closedInAppSheet, isTrue);
+      expect(locator<AiProviderController>().value.isChatGptConnected, isTrue);
+      expect(find.byKey(const Key('guidance_quick_connect_card')), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );

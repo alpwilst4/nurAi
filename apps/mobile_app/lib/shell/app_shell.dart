@@ -181,6 +181,7 @@ class _AppShellState extends State<AppShell> {
         explainer: explainer,
         lexiconPort: widget.locator<LexiconLookupPort>(),
         aiProviderController: widget.locator<AiProviderController>(),
+        chatGptOAuthService: widget.locator<ChatGptOAuthService>(),
         onOpenSettings: _openSettings,
         onOpenPackManager: _openPackManager,
         initialLocalModelInstalled: manager.isLocalModelReady,
