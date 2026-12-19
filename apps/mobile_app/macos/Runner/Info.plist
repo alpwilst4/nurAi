@@ -14,6 +14,10 @@
 	<string>6.0</string>
 	<key>CFBundleName</key>
 	<string>$(PRODUCT_NAME)</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Başınızdan geçen olayı veya sorunuzu yazmak yerine cihaz içinde sesle anlatabilmeniz için mikrofon izni gerekir; ses kaydınız sunucuya gönderilmez.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Sorunuzu yalnızca cihaz içinde metne çevirmek için çevrimdışı konuşma tanıma kullanılır.</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

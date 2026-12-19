@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -41,6 +42,44 @@ final class _FakeOnDeviceSpeech implements OnDeviceSpeechInputPort {
 
   @override
   Future<void> stopListening() async => _listening = false;
+}
+
+final class _PersistentFakeSpeech implements OnDeviceSpeechInputPort {
+  _PersistentFakeSpeech({this.startupCompleter});
+
+  final Completer<void>? startupCompleter;
+  bool _listening = false;
+  int stopCalls = 0;
+  void Function(String recognizedText)? lastOnTranscript;
+  void Function(String statusMessage)? lastOnStatus;
+
+  @override
+  bool get isListening => _listening;
+
+  @override
+  Future<bool> initialize() async => true;
+
+  @override
+  Future<String?> startTurkishOnDeviceListening({
+    required void Function(String recognizedText) onTranscript,
+    required void Function(String statusMessage) onStatus,
+  }) async {
+    lastOnTranscript = onTranscript;
+    lastOnStatus = onStatus;
+    _listening = true;
+    if (startupCompleter != null) {
+      await startupCompleter!.future;
+      if (!_listening) return null;
+    }
+    onStatus('Dinleniyor (yalnızca cihaz içi · buluta ses gitmez)...');
+    return null;
+  }
+
+  @override
+  Future<void> stopListening() async {
+    stopCalls++;
+    _listening = false;
+  }
 }
 
 final class _FakeTelemetry implements DeviceTelemetryPort {
@@ -341,6 +380,113 @@ void main() {
       } finally {
         await tempDir.delete(recursive: true);
       }
+    },
+  );
+
+  testWidgets(
+    'Voice input stops cleanly via mic button, banner close button, ignores late transcripts, handles mid-startup cancel, and auto-stops on send',
+    (tester) async {
+      // 1. Active listening: manual stop via mic button + ignore late transcript + close via banner X
+      final activeSpeech = _PersistentFakeSpeech();
+      final locator = MobileBootstrap.createLocator(
+        speechInputOverride: activeSpeech,
+        telemetryOverride: const _FakeTelemetry(
+          DeviceTelemetrySnapshot(
+            totalRamMb: 8192,
+            availableRamMb: 3500,
+            isMemoryUnderPressure: false,
+            isThermallyThrottled: false,
+            batteryPercent: 85,
+            isLowBattery: false,
+            platform: 'ios',
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(RisaleNurAiApp(locator: locator));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Sor'));
+      await tester.pumpAndSettle();
+
+      // Start listening -> stop icon + banner + close button visible
+      await tester.tap(find.byKey(const Key('guidance_voice_input_button')));
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.stop_circle_rounded), findsOneWidget);
+      expect(find.byKey(const Key('guidance_voice_close_button')), findsOneWidget);
+
+      // Stop via mic button -> mic icon restored, banner removed, late transcript ignored
+      await tester.tap(find.byKey(const Key('guidance_voice_input_button')));
+      await tester.pumpAndSettle();
+      expect(activeSpeech.stopCalls, equals(1));
+      expect(find.byIcon(Icons.mic_none_rounded), findsOneWidget);
+      expect(find.byKey(const Key('guidance_voice_status_text')), findsNothing);
+
+      activeSpeech.lastOnTranscript?.call('gecikmiş metin');
+      await tester.pumpAndSettle();
+      final inputField = tester.widget<TextField>(
+        find.byKey(const Key('guidance_narrative_input')),
+      );
+      expect(inputField.controller?.text, isEmpty);
+
+      // Start again and stop via banner X button
+      await tester.tap(find.byKey(const Key('guidance_voice_input_button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('guidance_voice_close_button')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('guidance_voice_close_button')));
+      await tester.pumpAndSettle();
+      expect(activeSpeech.stopCalls, equals(2));
+      expect(find.byKey(const Key('guidance_voice_status_text')), findsNothing);
+
+      // Start again, dictate text, tap Send -> auto-stops listening & clears banner
+      await tester.tap(find.byKey(const Key('guidance_voice_input_button')));
+      await tester.pumpAndSettle();
+      activeSpeech.lastOnTranscript?.call('tevekkül nedir');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('guidance_submit_button')));
+      await tester.pumpAndSettle();
+      expect(activeSpeech.stopCalls, equals(3));
+      expect(find.byKey(const Key('guidance_voice_status_text')), findsNothing);
+      expect(find.byIcon(Icons.mic_none_rounded), findsOneWidget);
+
+      // 2. Stop mid-startup race: completing startup after cancel never re-opens voice mode
+      final startupGate = Completer<void>();
+      final racingSpeech = _PersistentFakeSpeech(startupCompleter: startupGate);
+      final raceLocator = MobileBootstrap.createLocator(
+        speechInputOverride: racingSpeech,
+        telemetryOverride: const _FakeTelemetry(
+          DeviceTelemetrySnapshot(
+            totalRamMb: 8192,
+            availableRamMb: 3500,
+            isMemoryUnderPressure: false,
+            isThermallyThrottled: false,
+            batteryPercent: 85,
+            isLowBattery: false,
+            platform: 'ios',
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(RisaleNurAiApp(locator: raceLocator));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Sor'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('guidance_voice_input_button')));
+      await tester.pump();
+      expect(find.byIcon(Icons.stop_circle_rounded), findsOneWidget);
+
+      // User taps Stop while startup is still awaiting
+      await tester.tap(find.byKey(const Key('guidance_voice_close_button')));
+      await tester.pump();
+      expect(racingSpeech.stopCalls, greaterThanOrEqualTo(1));
+      expect(find.byIcon(Icons.mic_none_rounded), findsOneWidget);
+
+      // Startup finishes late -> must stay stopped
+      startupGate.complete();
+      await tester.pumpAndSettle();
+      expect(racingSpeech.stopCalls, greaterThanOrEqualTo(2));
+      expect(find.byKey(const Key('guidance_voice_status_text')), findsNothing);
+      expect(find.byIcon(Icons.mic_none_rounded), findsOneWidget);
     },
   );
 }

@@ -136,6 +136,7 @@ class _GuidancePageState extends State<GuidancePage> {
   int? _highlightedTurnIndex;
 
   late DeviceRuntimeStatus _deviceStatus;
+  int _voiceUiSessionId = 0;
   bool _isListeningVoice = false;
   String? _voiceStatusMessage;
   bool _connectingChatGpt = false;
@@ -245,6 +246,9 @@ class _GuidancePageState extends State<GuidancePage> {
   void dispose() {
     widget.aiProviderController?.removeListener(_onProviderChanged);
     widget.pendingPromptListenable?.removeListener(_onPendingPromptChanged);
+    _voiceUiSessionId++;
+    _isListeningVoice = false;
+    _voiceStatusMessage = null;
     widget.speechInputPort?.stopListening();
     _inputFocusNode.dispose();
     _inputController.dispose();
@@ -297,21 +301,32 @@ class _GuidancePageState extends State<GuidancePage> {
     return _deviceStatus;
   }
 
+  Future<void> _stopVoiceInput({bool clearStatus = true}) async {
+    _voiceUiSessionId++;
+    if (mounted) {
+      setState(() {
+        _isListeningVoice = false;
+        if (clearStatus) {
+          _voiceStatusMessage = null;
+        }
+      });
+    }
+    try {
+      await widget.speechInputPort?.stopListening();
+    } catch (_) {}
+  }
+
   Future<void> _toggleVoiceInput() async {
     _dismissKeyboard();
     final speech = widget.speechInputPort;
     if (speech == null) return;
 
     if (_isListeningVoice || speech.isListening) {
-      await speech.stopListening();
-      if (!mounted) return;
-      setState(() {
-        _isListeningVoice = false;
-        _voiceStatusMessage = 'Sesli dinleme durduruldu.';
-      });
+      await _stopVoiceInput(clearStatus: true);
       return;
     }
 
+    final mySession = ++_voiceUiSessionId;
     setState(() {
       _isListeningVoice = true;
       _voiceStatusMessage = 'Cihaz içi mikrofon başlatılıyor...';
@@ -319,7 +334,7 @@ class _GuidancePageState extends State<GuidancePage> {
 
     final err = await speech.startTurkishOnDeviceListening(
       onTranscript: (text) {
-        if (!mounted) return;
+        if (!mounted || mySession != _voiceUiSessionId) return;
         setState(() {
           _inputController.text = text;
           _inputController.selection = TextSelection.fromPosition(
@@ -328,7 +343,7 @@ class _GuidancePageState extends State<GuidancePage> {
         });
       },
       onStatus: (status) {
-        if (!mounted) return;
+        if (!mounted || mySession != _voiceUiSessionId) return;
         setState(() {
           _voiceStatusMessage = status;
           if (!speech.isListening) {
@@ -337,6 +352,13 @@ class _GuidancePageState extends State<GuidancePage> {
         });
       },
     );
+
+    if (mySession != _voiceUiSessionId) {
+      try {
+        await speech.stopListening();
+      } catch (_) {}
+      return;
+    }
 
     if (!mounted) return;
     if (err != null) {
@@ -671,8 +693,19 @@ class _GuidancePageState extends State<GuidancePage> {
     }
 
     _dismissKeyboard();
+    final hadVoiceActivity = _isListeningVoice ||
+        (widget.speechInputPort?.isListening ?? false) ||
+        _voiceStatusMessage != null;
+    if (hadVoiceActivity) {
+      _voiceUiSessionId++;
+      widget.speechInputPort?.stopListening();
+    }
     final useFollowUp = explicitIntent != null || _hasGroundedHistory;
     setState(() {
+      if (hadVoiceActivity) {
+        _isListeningVoice = false;
+        _voiceStatusMessage = null;
+      }
       _turns.add(_GuidanceTurn(question: text, isPending: true));
       _inputController.clear();
     });
@@ -699,6 +732,8 @@ class _GuidancePageState extends State<GuidancePage> {
 
   void _resetChat() {
     _dismissKeyboard();
+    _voiceUiSessionId++;
+    widget.speechInputPort?.stopListening();
     setState(() {
       _activeSessionId = null;
       _activeSessionCreatedAtUtc = null;
@@ -708,6 +743,7 @@ class _GuidancePageState extends State<GuidancePage> {
       _turns.clear();
       _expandedSourceTurns.clear();
       _inputController.clear();
+      _isListeningVoice = false;
       _voiceStatusMessage = null;
     });
     context.read<GuidanceBloc>().add(const GuidanceSessionCleared());
@@ -2305,16 +2341,65 @@ class _GuidancePageState extends State<GuidancePage> {
         children: <Widget>[
           _buildModelTierSelector(theme, isProcessing: isProcessing),
           SizedBox(height: compactComposer ? 6 : 8),
-          if (_voiceStatusMessage != null) ...<Widget>[
-            Padding(
-              padding: const EdgeInsets.only(left: 4, bottom: 6),
-              child: Text(
-                _voiceStatusMessage!,
-                key: const Key('guidance_voice_status_text'),
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.secondary,
-                  fontWeight: FontWeight.w600,
+          if (_isListeningVoice || _voiceStatusMessage != null) ...<Widget>[
+            Container(
+              margin: const EdgeInsets.only(bottom: 6),
+              padding: const EdgeInsets.fromLTRB(10, 4, 4, 4),
+              decoration: BoxDecoration(
+                color: (_isListeningVoice
+                        ? theme.colorScheme.errorContainer
+                        : theme.colorScheme.secondaryContainer)
+                    .withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: (_isListeningVoice
+                          ? theme.colorScheme.error
+                          : theme.colorScheme.secondary)
+                      .withValues(alpha: 0.35),
                 ),
+              ),
+              child: Row(
+                children: <Widget>[
+                  Icon(
+                    _isListeningVoice
+                        ? Icons.graphic_eq_rounded
+                        : Icons.mic_none_rounded,
+                    size: 16,
+                    color: _isListeningVoice
+                        ? theme.colorScheme.error
+                        : theme.colorScheme.secondary,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _voiceStatusMessage ??
+                          'Dinleniyor (yalnızca cihaz içi · buluta ses gitmez)...',
+                      key: const Key('guidance_voice_status_text'),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: _isListeningVoice
+                            ? theme.colorScheme.error
+                            : theme.colorScheme.secondary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    key: const Key('guidance_voice_close_button'),
+                    tooltip: _isListeningVoice
+                        ? 'Sesli Yazmayı Durdur'
+                        : 'Kapat',
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(
+                      minWidth: 32,
+                      minHeight: 32,
+                    ),
+                    padding: EdgeInsets.zero,
+                    onPressed: () => _stopVoiceInput(clearStatus: true),
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                  ),
+                ],
               ),
             ),
           ],
@@ -2361,6 +2446,11 @@ class _GuidancePageState extends State<GuidancePage> {
                     maxLines: layout.isShortViewport ? 2 : 4,
                     textInputAction: TextInputAction.send,
                     onTapOutside: (_) => _dismissKeyboard(),
+                    onChanged: (_) {
+                      if (!_isListeningVoice && _voiceStatusMessage != null) {
+                        setState(() => _voiceStatusMessage = null);
+                      }
+                    },
                     onSubmitted: isProcessing ? null : (_) => _submitMessage(),
                     decoration: InputDecoration(
                       hintText: _turns.isEmpty
