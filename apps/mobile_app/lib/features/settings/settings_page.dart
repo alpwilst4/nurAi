@@ -5,6 +5,7 @@ import '../../services/ai_provider_config.dart';
 import '../../services/chatgpt_oauth_service.dart';
 import '../../services/switchable_inference_engine.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/responsive_layout.dart';
 
 /// Unified calm Settings hub keeping appearance, language, AI chat provider
 /// (Local On-Device / Sign in with ChatGPT OAuth / Optional BYOK), and offline packs tidy.
@@ -33,6 +34,8 @@ class _SettingsPageState extends State<SettingsPage> {
       TextEditingController();
   final TextEditingController _byokKeyController = TextEditingController();
   final TextEditingController _byokModelController = TextEditingController();
+  final Object _byokTapRegionGroupId = Object();
+  final Object _oauthTapRegionGroupId = Object();
 
   bool _signingInChatGpt = false;
   bool _testingConnection = false;
@@ -62,6 +65,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _signInWithChatGpt() async {
+    AppResponsive.dismissKeyboard();
     final provider = widget.aiProviderController;
     final oauth = widget.chatGptOAuthService;
     if (provider == null || oauth == null) return;
@@ -124,6 +128,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _saveByok() async {
+    AppResponsive.dismissKeyboard();
     final provider = widget.aiProviderController;
     if (provider == null) return;
     final key = _byokKeyController.text.trim();
@@ -149,6 +154,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _testActiveConnection() async {
+    AppResponsive.dismissKeyboard();
     final engine = widget.switchableEngine;
     if (engine == null) return;
     setState(() {
@@ -175,6 +181,7 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final layout = AppResponsive.of(context);
 
     return Scaffold(
       appBar: AppBar(
@@ -186,13 +193,19 @@ class _SettingsPageState extends State<SettingsPage> {
           return CalmContentFrame(
             maxWidth: 740,
             child: ListView(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 36),
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              padding: EdgeInsets.fromLTRB(
+                layout.horizontalPadding,
+                12,
+                layout.horizontalPadding,
+                36,
+              ),
               children: <Widget>[
                 _SectionHeader(title: 'Görünüm ve Okuma'),
                 const SizedBox(height: 8),
                 Card(
                   child: Padding(
-                    padding: const EdgeInsets.all(16),
+                    padding: EdgeInsets.all(layout.cardPadding),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
@@ -207,21 +220,46 @@ class _SettingsPageState extends State<SettingsPage> {
                           width: double.infinity,
                           child: SegmentedButton<AppPaletteMode>(
                             key: const Key('settings_palette_selector'),
-                            segments: const <ButtonSegment<AppPaletteMode>>[
+                            showSelectedIcon: !layout.isExtraCompact,
+                            segments: <ButtonSegment<AppPaletteMode>>[
                               ButtonSegment<AppPaletteMode>(
                                 value: AppPaletteMode.daylightPaper,
-                                icon: Icon(Icons.wb_sunny_outlined, size: 18),
-                                label: Text('Kâğıt'),
+                                icon: layout.isExtraCompact
+                                    ? null
+                                    : const Icon(
+                                        Icons.wb_sunny_outlined,
+                                        size: 18,
+                                      ),
+                                label: const Text(
+                                  'Kâğıt',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
                               ),
                               ButtonSegment<AppPaletteMode>(
                                 value: AppPaletteMode.night,
-                                icon: Icon(Icons.dark_mode_outlined, size: 18),
-                                label: Text('Gece'),
+                                icon: layout.isExtraCompact
+                                    ? null
+                                    : const Icon(
+                                        Icons.dark_mode_outlined,
+                                        size: 18,
+                                      ),
+                                label: const Text(
+                                  'Gece',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
                               ),
                               ButtonSegment<AppPaletteMode>(
                                 value: AppPaletteMode.highContrast,
-                                icon: Icon(Icons.contrast, size: 18),
-                                label: Text('Kontrast'),
+                                icon: layout.isExtraCompact
+                                    ? null
+                                    : const Icon(Icons.contrast, size: 18),
+                                label: const Text(
+                                  'Kontrast',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
                               ),
                             ],
                             selected: <AppPaletteMode>{settings.palette},
@@ -280,7 +318,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 const SizedBox(height: 8),
                 Card(
                   child: Padding(
-                    padding: const EdgeInsets.all(16),
+                    padding: EdgeInsets.all(layout.cardPadding),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
@@ -300,18 +338,31 @@ class _SettingsPageState extends State<SettingsPage> {
                           width: double.infinity,
                           child: SegmentedButton<String>(
                             key: const Key('settings_language_selector'),
+                            showSelectedIcon: !layout.isExtraCompact,
                             segments: const <ButtonSegment<String>>[
                               ButtonSegment<String>(
                                 value: 'tr',
-                                label: Text('Türkçe'),
+                                label: Text(
+                                  'Türkçe',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
                               ),
                               ButtonSegment<String>(
                                 value: 'ar',
-                                label: Text('العربية'),
+                                label: Text(
+                                  'العربية',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
                               ),
                               ButtonSegment<String>(
                                 value: 'en',
-                                label: Text('English'),
+                                label: Text(
+                                  'English',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
                               ),
                             ],
                             selected: <String>{settings.selectedLangCode},
@@ -389,9 +440,10 @@ class _SettingsPageState extends State<SettingsPage> {
     AiProviderSettings aiCfg,
   ) {
     final provider = widget.aiProviderController!;
+    final layout = AppResponsive.of(context);
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: EdgeInsets.all(layout.cardPadding),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
@@ -413,23 +465,37 @@ class _SettingsPageState extends State<SettingsPage> {
               width: double.infinity,
               child: SegmentedButton<AiProviderMode>(
                 key: const Key('settings_ai_mode_selector'),
+                showSelectedIcon: !layout.isExtraCompact,
                 segments: const <ButtonSegment<AiProviderMode>>[
                   ButtonSegment<AiProviderMode>(
                     value: AiProviderMode.localOnDevice,
-                    label: Text('Cihaz İçi'),
+                    label: Text(
+                      'Cihaz İçi',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                   ButtonSegment<AiProviderMode>(
                     value: AiProviderMode.chatGptOAuth,
-                    label: Text('ChatGPT'),
+                    label: Text(
+                      'ChatGPT',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                   ButtonSegment<AiProviderMode>(
                     value: AiProviderMode.byokApiKey,
-                    label: Text('Anahtarım'),
+                    label: Text(
+                      'Anahtarım',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                 ],
                 selected: <AiProviderMode>{aiCfg.mode},
                 onSelectionChanged: (sel) {
                   if (sel.isNotEmpty) {
+                    AppResponsive.dismissKeyboard();
                     setState(() => _providerStatusMessage = null);
                     provider.setMode(sel.first);
                   }
@@ -449,23 +515,31 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
               const SizedBox(height: 10),
               if (aiCfg.isChatGptConnected) ...<Widget>[
-                Row(
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: <Widget>[
-                    Icon(
-                      Icons.check_circle_rounded,
-                      size: 18,
-                      color: theme.colorScheme.primary,
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        aiCfg.chatGptAccountLabel.isNotEmpty
-                            ? 'Bağlı hesap: ${aiCfg.chatGptAccountLabel}'
-                            : 'ChatGPT hesabı bağlı',
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Icon(
+                          Icons.check_circle_rounded,
+                          size: 18,
+                          color: theme.colorScheme.primary,
                         ),
-                      ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            aiCfg.chatGptAccountLabel.isNotEmpty
+                                ? 'Bağlı hesap: ${aiCfg.chatGptAccountLabel}'
+                                : 'ChatGPT hesabı bağlı',
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                     TextButton(
                       onPressed: () async {
@@ -481,50 +555,69 @@ class _SettingsPageState extends State<SettingsPage> {
                   ],
                 ),
               ] else ...<Widget>[
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: <Widget>[
-                    FilledButton.icon(
-                      key: const Key('settings_chatgpt_signin_button'),
-                      onPressed: _signingInChatGpt ? null : _signInWithChatGpt,
-                      icon: const Icon(Icons.open_in_browser_rounded, size: 18),
-                      label: Text(
-                        _signingInChatGpt
-                            ? 'ChatGPT penceresi bekleniyor...'
-                            : 'ChatGPT Penceresini Aç ve Bağlan',
+                TapRegion(
+                  groupId: _oauthTapRegionGroupId,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: <Widget>[
+                          FilledButton.icon(
+                            key: const Key('settings_chatgpt_signin_button'),
+                            onPressed:
+                                _signingInChatGpt ? null : _signInWithChatGpt,
+                            icon: const Icon(
+                              Icons.open_in_browser_rounded,
+                              size: 18,
+                            ),
+                            label: Text(
+                              _signingInChatGpt
+                                  ? 'ChatGPT penceresi bekleniyor...'
+                                  : 'ChatGPT Penceresini Aç ve Bağlan',
+                            ),
+                          ),
+                          if (_signingInChatGpt)
+                            TextButton(
+                              onPressed: () => widget.chatGptOAuthService
+                                  ?.cancelPendingSignIn(),
+                              child: const Text('Vazgeç'),
+                            ),
+                        ],
                       ),
-                    ),
-                    if (_signingInChatGpt)
-                      TextButton(
-                        onPressed: () =>
-                            widget.chatGptOAuthService?.cancelPendingSignIn(),
-                        child: const Text('Vazgeç'),
+                      const SizedBox(height: 6),
+                      ExpansionTile(
+                        tilePadding: EdgeInsets.zero,
+                        childrenPadding:
+                            const EdgeInsets.only(top: 6, bottom: 4),
+                        shape: const Border(),
+                        title: Text(
+                          'Gelişmiş: Özel OAuth Client ID (isteğe bağlı)',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.outline,
+                          ),
+                        ),
+                        children: <Widget>[
+                          TextField(
+                            key: const Key('settings_openai_client_id_input'),
+                            controller: _oauthClientIdController,
+                            groupId: _oauthTapRegionGroupId,
+                            autofocus: false,
+                            textInputAction: TextInputAction.done,
+                            onTapOutside: (_) =>
+                                AppResponsive.dismissKeyboard(),
+                            onSubmitted: (_) => AppResponsive.dismissKeyboard(),
+                            decoration: const InputDecoration(
+                              labelText: 'Özel OpenAI OAuth Client ID',
+                              hintText: 'Boş bırakılırsa otomatik kayıt kullanılır',
+                            ),
+                          ),
+                        ],
                       ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                ExpansionTile(
-                  tilePadding: EdgeInsets.zero,
-                  childrenPadding: const EdgeInsets.only(top: 6, bottom: 4),
-                  shape: const Border(),
-                  title: Text(
-                    'Gelişmiş: Özel OAuth Client ID (isteğe bağlı)',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.outline,
-                    ),
+                    ],
                   ),
-                  children: <Widget>[
-                    TextField(
-                      key: const Key('settings_openai_client_id_input'),
-                      controller: _oauthClientIdController,
-                      decoration: const InputDecoration(
-                        labelText: 'Özel OpenAI OAuth Client ID',
-                        hintText: 'Boş bırakılırsa otomatik kayıt kullanılır',
-                      ),
-                    ),
-                  ],
                 ),
               ],
             ] else ...<Widget>[
@@ -532,23 +625,37 @@ class _SettingsPageState extends State<SettingsPage> {
                 width: double.infinity,
                 child: SegmentedButton<ByokVendor>(
                   key: const Key('settings_byok_vendor_selector'),
+                  showSelectedIcon: !layout.isExtraCompact,
                   segments: const <ButtonSegment<ByokVendor>>[
                     ButtonSegment<ByokVendor>(
                       value: ByokVendor.gemini,
-                      label: Text('Gemini'),
+                      label: Text(
+                        'Gemini',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                     ButtonSegment<ByokVendor>(
                       value: ByokVendor.openAi,
-                      label: Text('OpenAI'),
+                      label: Text(
+                        'OpenAI',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                     ButtonSegment<ByokVendor>(
                       value: ByokVendor.claude,
-                      label: Text('Claude'),
+                      label: Text(
+                        'Claude',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ],
                   selected: <ByokVendor>{aiCfg.byokVendor},
                   onSelectionChanged: (sel) {
                     if (sel.isEmpty) return;
+                    AppResponsive.dismissKeyboard();
                     final next = sel.first;
                     provider.saveByokConfig(
                       vendor: next,
@@ -577,48 +684,67 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ),
               const SizedBox(height: 10),
-              TextField(
-                key: const Key('settings_byok_key_input'),
-                controller: _byokKeyController,
-                obscureText: true,
-                decoration: InputDecoration(
-                  labelText:
-                      '${AiProviderSettings.vendorDisplayName(aiCfg.byokVendor)} API Anahtarı',
-                  hintText: 'Yalnızca bu cihazda saklanır',
-                ),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                key: const Key('settings_byok_model_input'),
-                controller: _byokModelController,
-                decoration: const InputDecoration(
-                  labelText: 'Model Adı',
-                ),
-              ),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: <Widget>[
-                  FilledButton(
-                    key: const Key('settings_byok_save_button'),
-                    onPressed: _saveByok,
-                    child: const Text('Kaydet'),
-                  ),
-                  if (aiCfg.isByokConfigured)
-                    OutlinedButton(
-                      onPressed: () async {
-                        await provider.clearByokKey();
-                        _byokKeyController.clear();
-                        if (!mounted) return;
-                        setState(() {
-                          _providerStatusMessage = 'API anahtarı silindi.';
-                          _providerStatusIsError = false;
-                        });
-                      },
-                      child: const Text('Anahtarı Sil'),
+              TapRegion(
+                groupId: _byokTapRegionGroupId,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    TextField(
+                      key: const Key('settings_byok_key_input'),
+                      controller: _byokKeyController,
+                      groupId: _byokTapRegionGroupId,
+                      autofocus: false,
+                      obscureText: true,
+                      textInputAction: TextInputAction.next,
+                      onTapOutside: (_) => AppResponsive.dismissKeyboard(),
+                      decoration: InputDecoration(
+                        labelText:
+                            '${AiProviderSettings.vendorDisplayName(aiCfg.byokVendor)} API Anahtarı',
+                        hintText: 'Yalnızca bu cihazda saklanır',
+                      ),
                     ),
-                ],
+                    const SizedBox(height: 8),
+                    TextField(
+                      key: const Key('settings_byok_model_input'),
+                      controller: _byokModelController,
+                      groupId: _byokTapRegionGroupId,
+                      autofocus: false,
+                      textInputAction: TextInputAction.done,
+                      onTapOutside: (_) => AppResponsive.dismissKeyboard(),
+                      onSubmitted: (_) => _saveByok(),
+                      decoration: const InputDecoration(
+                        labelText: 'Model Adı',
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: <Widget>[
+                        FilledButton(
+                          key: const Key('settings_byok_save_button'),
+                          onPressed: _saveByok,
+                          child: const Text('Kaydet'),
+                        ),
+                        if (aiCfg.isByokConfigured)
+                          OutlinedButton(
+                            onPressed: () async {
+                              AppResponsive.dismissKeyboard();
+                              await provider.clearByokKey();
+                              _byokKeyController.clear();
+                              if (!mounted) return;
+                              setState(() {
+                                _providerStatusMessage =
+                                    'API anahtarı silindi.';
+                                _providerStatusIsError = false;
+                              });
+                            },
+                            child: const Text('Anahtarı Sil'),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ],
             if (widget.switchableEngine != null) ...<Widget>[

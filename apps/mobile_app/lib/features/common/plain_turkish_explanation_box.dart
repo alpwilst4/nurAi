@@ -3,6 +3,7 @@ import 'package:corpus_domain/corpus_domain.dart';
 import 'package:flutter/material.dart';
 
 import '../../services/passage_plain_turkish_explainer.dart';
+import '../../theme/responsive_layout.dart';
 
 /// Shared serene card showing a closed-world Plain Modern Turkish explanation of a
 /// Risale-i Nur passage alongside clickable Ottoman vocabulary chips.
@@ -23,6 +24,7 @@ class PlainTurkishExplanationBox extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final layout = AppResponsive.of(context);
     final summary = explanation?.plainTurkishSummary;
     final terms = explanation?.lexiconTerms ?? const <LexiconEntry>[];
 
@@ -38,7 +40,7 @@ class PlainTurkishExplanationBox extends StatelessWidget {
           ? null
           : Key('plain_turkish_box_${explanation!.passageId.value}'),
       width: double.infinity,
-      padding: const EdgeInsets.all(14),
+      padding: EdgeInsets.all(layout.isExtraCompact ? 10 : 14),
       decoration: BoxDecoration(
         color: theme.colorScheme.secondaryContainer.withValues(alpha: 0.42),
         borderRadius: BorderRadius.circular(12),
@@ -113,7 +115,7 @@ class PlainTurkishExplanationBox extends StatelessWidget {
             LayoutBuilder(
               builder: (context, constraints) {
                 final chipLabelMaxWidth =
-                    (constraints.maxWidth - 28).clamp(120.0, 420.0);
+                    (constraints.maxWidth - 28).clamp(100.0, 420.0);
                 return Wrap(
                   spacing: 6,
                   runSpacing: 6,

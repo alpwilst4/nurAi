@@ -7,6 +7,8 @@ import 'package:flutter/material.dart';
 import 'package:vault_domain/vault_domain.dart';
 
 import '../../services/edge_worker_http_clients.dart';
+import '../../theme/app_theme.dart';
+import '../../theme/responsive_layout.dart';
 
 class SavedPage extends StatefulWidget {
   const SavedPage({
@@ -209,14 +211,14 @@ class _SavedPageState extends State<SavedPage> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Align(
-      alignment: Alignment.topCenter,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 860),
-        child: RefreshIndicator(
-          onRefresh: _refresh,
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(20, 18, 20, 28),
+    final layout = AppResponsive.of(context);
+    return CalmContentFrame(
+      maxWidth: 860,
+      child: RefreshIndicator(
+        onRefresh: _refresh,
+        child: ListView(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: layout.pagePadding,
             children: <Widget>[
               Row(
                 children: <Widget>[
@@ -316,7 +318,7 @@ class _SavedPageState extends State<SavedPage> {
               const SizedBox(height: 18),
               Card(
                 child: Padding(
-                  padding: const EdgeInsets.all(16),
+                  padding: EdgeInsets.all(layout.cardPadding),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
@@ -328,10 +330,12 @@ class _SavedPageState extends State<SavedPage> {
                             color: theme.colorScheme.primary,
                           ),
                           const SizedBox(width: 8),
-                          Text(
-                            'Şifreli Yedekleme',
-                            style: theme.textTheme.titleSmall?.copyWith(
-                              fontWeight: FontWeight.w700,
+                          Expanded(
+                            child: Text(
+                              'Şifreli Yedekleme',
+                              style: theme.textTheme.titleSmall?.copyWith(
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
                           ),
                         ],
@@ -364,8 +368,7 @@ class _SavedPageState extends State<SavedPage> {
                   ),
                 ),
               ),
-            ],
-          ),
+          ],
         ),
       ),
     );
@@ -395,6 +398,7 @@ class _RestoreEncryptedVaultDialogState
   final TextEditingController _recoveryController = TextEditingController();
   final TextEditingController _payloadOrVaultIdController =
       TextEditingController();
+  final Object _restoreTapRegionGroupId = Object();
   String? _errorText;
   bool _restoring = false;
 
@@ -406,6 +410,7 @@ class _RestoreEncryptedVaultDialogState
   }
 
   Future<void> _restore() async {
+    AppResponsive.dismissKeyboard();
     final code = _recoveryController.text.trim();
     final input = _payloadOrVaultIdController.text.trim();
     if (code.isEmpty || input.isEmpty) {
@@ -504,50 +509,64 @@ class _RestoreEncryptedVaultDialogState
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Şifreli Yedeği Geri Yükle'),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            TextField(
-              key: const Key('restore_recovery_code_input'),
-              controller: _recoveryController,
-              decoration: const InputDecoration(
-                labelText: 'Kurtarma Kodu (NURAI-...)',
-              ),
+    return KeyboardDismissScope(
+      child: AlertDialog(
+        title: const Text('Şifreli Yedeği Geri Yükle'),
+        content: SingleChildScrollView(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          child: TapRegion(
+            groupId: _restoreTapRegionGroupId,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                TextField(
+                  key: const Key('restore_recovery_code_input'),
+                  controller: _recoveryController,
+                  groupId: _restoreTapRegionGroupId,
+                  autofocus: false,
+                  textInputAction: TextInputAction.next,
+                  onTapOutside: (_) => AppResponsive.dismissKeyboard(),
+                  decoration: const InputDecoration(
+                    labelText: 'Kurtarma Kodu (NURAI-...)',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  key: const Key('restore_envelope_input'),
+                  controller: _payloadOrVaultIdController,
+                  groupId: _restoreTapRegionGroupId,
+                  autofocus: false,
+                  minLines: 2,
+                  maxLines: 4,
+                  onTapOutside: (_) => AppResponsive.dismissKeyboard(),
+                  decoration: const InputDecoration(
+                    labelText: 'Şifreli JSON Paketi veya Kasa Kimliği',
+                  ),
+                ),
+                if (_errorText != null) ...<Widget>[
+                  const SizedBox(height: 8),
+                  Text(
+                    _errorText!,
+                    style:
+                        TextStyle(color: Theme.of(context).colorScheme.error),
+                  ),
+                ],
+              ],
             ),
-            const SizedBox(height: 10),
-            TextField(
-              key: const Key('restore_envelope_input'),
-              controller: _payloadOrVaultIdController,
-              minLines: 2,
-              maxLines: 4,
-              decoration: const InputDecoration(
-                labelText: 'Şifreli JSON Paketi veya Kasa Kimliği',
-              ),
-            ),
-            if (_errorText != null) ...<Widget>[
-              const SizedBox(height: 8),
-              Text(
-                _errorText!,
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
-            ],
-          ],
+          ),
         ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: _restoring ? null : () => Navigator.of(context).pop(),
+            child: const Text('Vazgeç'),
+          ),
+          FilledButton(
+            key: const Key('restore_confirm_button'),
+            onPressed: _restoring ? null : _restore,
+            child: Text(_restoring ? 'Açılıyor...' : 'Çöz ve Geri Yükle'),
+          ),
+        ],
       ),
-      actions: <Widget>[
-        TextButton(
-          onPressed: _restoring ? null : () => Navigator.of(context).pop(),
-          child: const Text('Vazgeç'),
-        ),
-        FilledButton(
-          key: const Key('restore_confirm_button'),
-          onPressed: _restoring ? null : _restore,
-          child: Text(_restoring ? 'Açılıyor...' : 'Çöz ve Geri Yükle'),
-        ),
-      ],
     );
   }
 }

@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 
 import '../../services/native_device_runtime_bridge.dart';
 import '../../services/pack_and_model_manager.dart';
+import '../../theme/app_theme.dart';
+import '../../theme/responsive_layout.dart';
 
 /// Dedicated Offline Pack & Local AI Model Manager screen (PDF Section 13 & 14).
 class PackAndModelManagerPage extends StatefulWidget {
@@ -123,6 +125,7 @@ class _PackAndModelManagerPageState extends State<PackAndModelManagerPage> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final layout = AppResponsive.of(context);
     final pack = widget.manager.activePackSummary;
     final telemetry = _telemetry;
 
@@ -130,12 +133,15 @@ class _PackAndModelManagerPageState extends State<PackAndModelManagerPage> {
       appBar: AppBar(
         title: const Text('Paketler ve Cihaz İçi AI'),
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: <Widget>[
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
+      body: CalmContentFrame(
+        maxWidth: 780,
+        child: ListView(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: layout.pagePadding,
+          children: <Widget>[
+            Card(
+              child: Padding(
+                padding: EdgeInsets.all(layout.cardPadding),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
@@ -192,7 +198,7 @@ class _PackAndModelManagerPageState extends State<PackAndModelManagerPage> {
           const SizedBox(height: 14),
           Card(
             child: Padding(
-              padding: const EdgeInsets.all(16),
+              padding: EdgeInsets.all(layout.cardPadding),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
@@ -283,7 +289,7 @@ class _PackAndModelManagerPageState extends State<PackAndModelManagerPage> {
           const SizedBox(height: 14),
           Card(
             child: Padding(
-              padding: const EdgeInsets.all(16),
+              padding: EdgeInsets.all(layout.cardPadding),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
@@ -309,6 +315,7 @@ class _PackAndModelManagerPageState extends State<PackAndModelManagerPage> {
             ),
           ),
         ],
+      ),
       ),
     );
   }
