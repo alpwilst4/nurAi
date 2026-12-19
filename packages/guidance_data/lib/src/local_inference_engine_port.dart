@@ -10,3 +10,16 @@ abstract interface class LocalInferenceEnginePort {
     required int maxOutputTokens,
   });
 }
+
+/// Optional OCP extension for fluent conversational engines (local Metal Gemma 3 / Qwen,
+/// official ChatGPT OAuth PKCE, or user-configured BYOK APIs) supporting natural warm
+/// Turkish multi-paragraph JSON responses without rigid character-capped GBNF choking.
+abstract interface class ConversationalInferenceEnginePort
+    implements LocalInferenceEnginePort {
+  Future<Result<String, DomainFailure>> generateConversationalJson({
+    required String systemInstruction,
+    required String promptPayload,
+    required int maxOutputTokens,
+    double temperature = 0.45,
+  });
+}

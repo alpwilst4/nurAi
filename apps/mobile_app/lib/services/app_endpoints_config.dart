@@ -10,6 +10,7 @@ final class AppEndpointsConfig {
     this.e2eeSyncBaseUri,
     this.localLlamaBaseUri,
     this.embeddedManifestPublicKeyPem = '',
+    this.openAiOAuthClientId = '',
     this.releaseChannel = 'stable',
   });
 
@@ -20,6 +21,7 @@ final class AppEndpointsConfig {
     const syncRaw = String.fromEnvironment('NURAI_SYNC_URL');
     const localLlamaRaw = String.fromEnvironment('NURAI_LOCAL_LLAMA_URL');
     const pubKey = String.fromEnvironment('NURAI_MANIFEST_PUBKEY_PEM');
+    const oauthClientId = String.fromEnvironment('NURAI_OPENAI_OAUTH_CLIENT_ID');
     const channel = String.fromEnvironment(
       'NURAI_RELEASE_CHANNEL',
       defaultValue: 'stable',
@@ -38,6 +40,7 @@ final class AppEndpointsConfig {
       e2eeSyncBaseUri: parseOrNull(syncRaw),
       localLlamaBaseUri: parseOrNull(localLlamaRaw),
       embeddedManifestPublicKeyPem: pubKey.trim(),
+      openAiOAuthClientId: oauthClientId.trim(),
       releaseChannel: channel,
     );
   }
@@ -48,6 +51,7 @@ final class AppEndpointsConfig {
   final Uri? e2eeSyncBaseUri;
   final Uri? localLlamaBaseUri;
   final String embeddedManifestPublicKeyPem;
+  final String openAiOAuthClientId;
   final String releaseChannel;
 
   bool get isCloudUpdatesConfigured =>

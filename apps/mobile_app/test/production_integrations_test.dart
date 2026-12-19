@@ -111,7 +111,9 @@ void main() {
       await tester.tap(find.byKey(const Key('guidance_submit_button')));
       await tester.pumpAndSettle();
 
-      expect(find.textContaining('Kaynak Pasajlar'), findsOneWidget);
+      expect(find.byKey(const Key('companion_bubble_0')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('toggle_sources_0')));
+      await tester.pumpAndSettle();
       expect(find.text('Anlaşılır Türkçe Açıklama'), findsWidgets);
     },
   );

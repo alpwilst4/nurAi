@@ -16,11 +16,14 @@ import '../features/packages/pack_and_model_manager_page.dart';
 import '../features/reader/reader_page.dart';
 import '../features/saved/saved_page.dart';
 import '../features/settings/settings_page.dart';
+import '../services/ai_provider_config.dart';
+import '../services/chatgpt_oauth_service.dart';
 import '../services/edge_worker_http_clients.dart';
 import '../services/native_device_runtime_bridge.dart';
 import '../services/on_device_speech_service.dart';
 import '../services/pack_and_model_manager.dart';
 import '../services/passage_plain_turkish_explainer.dart';
+import '../services/switchable_inference_engine.dart';
 import '../theme/app_theme.dart';
 
 class AppShell extends StatefulWidget {
@@ -77,6 +80,9 @@ class _AppShellState extends State<AppShell> {
       MaterialPageRoute<void>(
         builder: (_) => SettingsPage(
           settingsController: widget.settingsController,
+          aiProviderController: widget.locator<AiProviderController>(),
+          chatGptOAuthService: widget.locator<ChatGptOAuthService>(),
+          switchableEngine: widget.locator<SwitchableInferenceEngine>(),
           onOpenPackManager: _openPackManager,
         ),
       ),
@@ -112,7 +118,11 @@ class _AppShellState extends State<AppShell> {
           settingsController: widget.settingsController,
           explainer: widget.locator<PassagePlainTurkishExplainer>(),
           isLocalAiReady:
-              widget.locator<PackAndModelManager>().isLocalModelReady,
+              widget.locator<PackAndModelManager>().isLocalModelReady ||
+                  widget
+                      .locator<AiProviderController>()
+                      .value
+                      .isCloudActiveAndReady,
           feedbackClient: widget.locator<ZeroPiiFeedbackClientPort>(),
           onVaultChanged: _notifyVaultChanged,
         ),
@@ -156,6 +166,7 @@ class _AppShellState extends State<AppShell> {
         feedbackClient: widget.locator<ZeroPiiFeedbackClientPort>(),
         explainer: explainer,
         lexiconPort: widget.locator<LexiconLookupPort>(),
+        aiProviderController: widget.locator<AiProviderController>(),
         onOpenSettings: _openSettings,
         initialLocalModelInstalled: manager.isLocalModelReady,
         pendingPromptListenable: _pendingGuidancePrompt,

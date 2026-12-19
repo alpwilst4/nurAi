@@ -142,6 +142,25 @@ void main() {
       await tester.tap(find.text('Gece'));
       await tester.pumpAndSettle();
 
+      // Switch AI provider tab cleanly inside Settings
+      final aiSelector = find.byKey(const Key('settings_ai_mode_selector'));
+      await tester.scrollUntilVisible(
+        aiSelector,
+        200,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('ChatGPT'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('settings_chatgpt_signin_button')), findsOneWidget);
+
+      await tester.tap(find.text('Anahtarım'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('settings_byok_vendor_selector')), findsOneWidget);
+
+      await tester.tap(find.text('Cihaz İçi'));
+      await tester.pumpAndSettle();
+
       Navigator.of(tester.element(find.text('Ayarlar'))).pop();
       await tester.pumpAndSettle();
 
@@ -261,7 +280,7 @@ void main() {
       // Confusing separate follow-up input box is completely removed
       expect(find.byKey(const Key('guidance_followup_input')), findsNothing);
 
-      // 1. Personal life narrative -> Verified summary + verbatim passage + Plain Turkish box
+      // 1. Personal life narrative -> Warm companion chat bubble + collapsible Sources drawer
       await tester.enterText(
         find.byKey(const Key('guidance_narrative_input')),
         'İşimi kaybettim, geçim korkusu ve umutsuzluk içindeyim.',
@@ -269,12 +288,19 @@ void main() {
       await tester.tap(find.byKey(const Key('guidance_submit_button')));
       await tester.pumpAndSettle();
 
-      expect(find.textContaining('Kaynak Pasajlar'), findsOneWidget);
-      expect(find.text('Anlaşılır Türkçe Açıklama'), findsWidgets);
+      expect(find.byKey(const Key('companion_bubble_0')), findsOneWidget);
+      expect(find.byKey(const Key('toggle_sources_0')), findsOneWidget);
       expect(find.byKey(const Key('guidance_new_chat_button')), findsOneWidget);
       expect(find.byKey(const Key('guidance_quick_elaborate')), findsOneWidget);
       expect(find.byKey(const Key('guidance_quick_more_sources')), findsOneWidget);
       expect(find.byKey(const Key('guidance_quick_simplify')), findsOneWidget);
+
+      // Expand Sources drawer -> reveals verbatim passage + Plain Turkish explanation
+      await tester.ensureVisible(find.byKey(const Key('toggle_sources_0')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('toggle_sources_0')));
+      await tester.pumpAndSettle();
+      expect(find.text('Anlaşılır Türkçe Açıklama'), findsWidgets);
 
       // 2. Tap 1-tap "Daha sade anlat" quick chip -> triggers FollowUpIntent.simplify in same chat
       await tester.ensureVisible(find.byKey(const Key('guidance_quick_simplify')));
@@ -298,7 +324,7 @@ void main() {
       // 4. Reset chat with "Yeni Sohbet"
       await tester.tap(find.byKey(const Key('guidance_new_chat_button')));
       await tester.pumpAndSettle();
-      expect(find.text('Örnek sorular'), findsOneWidget);
+      expect(find.text('Örnek sohbet başlangıçları'), findsOneWidget);
 
       // 4. Self-harm crisis -> Emergency card immediately
       await tester.enterText(
@@ -362,8 +388,9 @@ void main() {
       await tester.tap(find.byKey(const Key('guidance_submit_button')));
       await tester.pumpAndSettle();
 
-      expect(find.text('Konu Özeti'), findsOneWidget);
-      expect(find.textContaining('Kaynak Pasajlar'), findsOneWidget);
+      expect(find.byKey(const Key('companion_bubble_0')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('toggle_sources_0')));
+      await tester.pumpAndSettle();
       expect(find.text('Anlaşılır Türkçe Açıklama'), findsWidgets);
     },
   );

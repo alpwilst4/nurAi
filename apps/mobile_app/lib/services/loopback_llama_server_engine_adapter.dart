@@ -8,11 +8,11 @@ import 'package:http/http.dart' as http;
 /// `llama-server` process (e.g. Apple Metal desktop/simulator runs).
 /// Refuses any remote host at construction time so user narratives never leave the device.
 final class LoopbackLlamaServerEngineAdapter
-    implements LocalInferenceEnginePort {
+    implements ConversationalInferenceEnginePort {
   LoopbackLlamaServerEngineAdapter({
     required this.baseUri,
-    this.modelName = 'qwen25-3b-risale-v2b-q4km',
-    this.timeout = const Duration(seconds: 30),
+    this.modelName = 'nurai-local',
+    this.timeout = const Duration(seconds: 60),
     http.Client? client,
   }) : _client = client ?? http.Client() {
     if (!isLoopbackUri(baseUri)) {
@@ -67,9 +67,9 @@ final class LoopbackLlamaServerEngineAdapter
     required String promptPayload,
     required String jsonGrammarSchema,
     required int maxOutputTokens,
-  }) async {
-    try {
-      final body = jsonEncode(<String, Object?>{
+  }) {
+    return _postCompletion(
+      <String, Object?>{
         'model': modelName,
         'temperature': 0.0,
         'max_tokens': maxOutputTokens,
@@ -78,7 +78,38 @@ final class LoopbackLlamaServerEngineAdapter
           <String, String>{'role': 'system', 'content': systemInstruction},
           <String, String>{'role': 'user', 'content': promptPayload},
         ],
-      });
+      },
+    );
+  }
+
+  @override
+  Future<Result<String, DomainFailure>> generateConversationalJson({
+    required String systemInstruction,
+    required String promptPayload,
+    required int maxOutputTokens,
+    double temperature = 0.45,
+  }) {
+    return _postCompletion(
+      <String, Object?>{
+        'model': modelName,
+        'temperature': temperature,
+        'top_p': 0.9,
+        'repeat_penalty': 1.1,
+        'max_tokens': maxOutputTokens,
+        'response_format': const <String, String>{'type': 'json_object'},
+        'messages': <Map<String, String>>[
+          <String, String>{'role': 'system', 'content': systemInstruction},
+          <String, String>{'role': 'user', 'content': promptPayload},
+        ],
+      },
+    );
+  }
+
+  Future<Result<String, DomainFailure>> _postCompletion(
+    Map<String, Object?> payload,
+  ) async {
+    try {
+      final body = jsonEncode(payload);
 
       final response = await _client
           .post(

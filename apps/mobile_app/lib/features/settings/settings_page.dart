@@ -1,19 +1,157 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../../services/ai_provider_config.dart';
+import '../../services/chatgpt_oauth_service.dart';
+import '../../services/switchable_inference_engine.dart';
 import '../../theme/app_theme.dart';
 
-/// Unified calm Settings hub keeping technical controls (theme, typography, language,
-/// Easy View, offline packs & local AI) out of primary reading and Q&A surfaces.
-class SettingsPage extends StatelessWidget {
+/// Unified calm Settings hub keeping appearance, language, AI chat provider
+/// (Local On-Device / Sign in with ChatGPT OAuth / Optional BYOK), and offline packs tidy.
+class SettingsPage extends StatefulWidget {
   const SettingsPage({
     super.key,
     required this.settingsController,
+    this.aiProviderController,
+    this.chatGptOAuthService,
+    this.switchableEngine,
     this.onOpenPackManager,
   });
 
   final ReadingSettingsController settingsController;
+  final AiProviderController? aiProviderController;
+  final ChatGptOAuthService? chatGptOAuthService;
+  final SwitchableInferenceEngine? switchableEngine;
   final VoidCallback? onOpenPackManager;
+
+  @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  final TextEditingController _oauthClientIdController =
+      TextEditingController();
+  final TextEditingController _byokKeyController = TextEditingController();
+  final TextEditingController _byokModelController = TextEditingController();
+
+  bool _signingInChatGpt = false;
+  bool _testingConnection = false;
+  String? _providerStatusMessage;
+  bool _providerStatusIsError = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncControllersFromProvider();
+  }
+
+  void _syncControllersFromProvider() {
+    final cfg = widget.aiProviderController?.value;
+    if (cfg == null) return;
+    _oauthClientIdController.text = cfg.openAiOAuthClientId;
+    _byokKeyController.text = cfg.byokApiKey;
+    _byokModelController.text = cfg.effectiveByokModel;
+  }
+
+  @override
+  void dispose() {
+    _oauthClientIdController.dispose();
+    _byokKeyController.dispose();
+    _byokModelController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _signInWithChatGpt() async {
+    final provider = widget.aiProviderController;
+    final oauth = widget.chatGptOAuthService;
+    if (provider == null || oauth == null) return;
+
+    final clientId = _oauthClientIdController.text.trim();
+    await provider.setOpenAiOAuthClientId(clientId);
+
+    setState(() {
+      _signingInChatGpt = true;
+      _providerStatusMessage = 'Tarayıcıda ChatGPT oturum açma bekleniyor...';
+      _providerStatusIsError = false;
+    });
+
+    final res = await oauth.signInInteractive(clientId: clientId);
+    if (!mounted) return;
+    await res.fold(
+      onSuccess: (session) async {
+        await provider.saveChatGptSession(
+          accessToken: session.accessToken,
+          refreshToken: session.refreshToken,
+          expiresAtUtc: session.expiresAtUtc,
+          accountLabel: session.accountLabel,
+          switchToChatGpt: true,
+        );
+        if (!mounted) return;
+        setState(() {
+          _signingInChatGpt = false;
+          _providerStatusMessage =
+              'ChatGPT hesabı başarıyla bağlandı! Sohbet sekmesinde hemen kullanabilirsin.';
+          _providerStatusIsError = false;
+        });
+      },
+      onFailure: (failure) async {
+        setState(() {
+          _signingInChatGpt = false;
+          _providerStatusMessage = failure.message;
+          _providerStatusIsError = true;
+        });
+      },
+    );
+  }
+
+  Future<void> _saveByok() async {
+    final provider = widget.aiProviderController;
+    if (provider == null) return;
+    final key = _byokKeyController.text.trim();
+    if (key.isEmpty) {
+      setState(() {
+        _providerStatusMessage = 'Lütfen geçerli bir API anahtarı gir.';
+        _providerStatusIsError = true;
+      });
+      return;
+    }
+    await provider.saveByokConfig(
+      vendor: provider.value.byokVendor,
+      apiKey: key,
+      model: _byokModelController.text.trim(),
+      switchToByok: true,
+    );
+    if (!mounted) return;
+    setState(() {
+      _providerStatusMessage =
+          '${AiProviderSettings.vendorDisplayName(provider.value.byokVendor)} anahtarı yalnızca bu cihaza kaydedildi.';
+      _providerStatusIsError = false;
+    });
+  }
+
+  Future<void> _testActiveConnection() async {
+    final engine = widget.switchableEngine;
+    if (engine == null) return;
+    setState(() {
+      _testingConnection = true;
+      _providerStatusMessage = 'Bağlantı test ediliyor...';
+      _providerStatusIsError = false;
+    });
+    final res = await engine.testActiveConnection();
+    if (!mounted) return;
+    res.fold(
+      onSuccess: (msg) => setState(() {
+        _testingConnection = false;
+        _providerStatusMessage = msg;
+        _providerStatusIsError = false;
+      }),
+      onFailure: (f) => setState(() {
+        _testingConnection = false;
+        _providerStatusMessage = f.message;
+        _providerStatusIsError = true;
+      }),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -24,12 +162,12 @@ class SettingsPage extends StatelessWidget {
         title: const Text('Ayarlar'),
       ),
       body: ValueListenableBuilder<ReadingSettings>(
-        valueListenable: settingsController,
+        valueListenable: widget.settingsController,
         builder: (context, settings, _) {
           return CalmContentFrame(
-            maxWidth: 720,
+            maxWidth: 740,
             child: ListView(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 36),
               children: <Widget>[
                 _SectionHeader(title: 'Görünüm ve Okuma'),
                 const SizedBox(height: 8),
@@ -70,7 +208,7 @@ class SettingsPage extends StatelessWidget {
                             selected: <AppPaletteMode>{settings.palette},
                             onSelectionChanged: (sel) {
                               if (sel.isNotEmpty) {
-                                settingsController.setPalette(sel.first);
+                                widget.settingsController.setPalette(sel.first);
                               }
                             },
                           ),
@@ -100,7 +238,7 @@ class SettingsPage extends StatelessWidget {
                           min: 0.9,
                           max: 1.7,
                           divisions: 8,
-                          onChanged: settingsController.setFontScale,
+                          onChanged: widget.settingsController.setFontScale,
                         ),
                         const Divider(height: 16),
                         SwitchListTile(
@@ -111,7 +249,8 @@ class SettingsPage extends StatelessWidget {
                             'Daha büyük yazılar ve geniş dokunma alanları',
                           ),
                           value: settings.easyView,
-                          onChanged: (_) => settingsController.toggleEasyView(),
+                          onChanged: (_) =>
+                              widget.settingsController.toggleEasyView(),
                         ),
                       ],
                     ),
@@ -134,7 +273,7 @@ class SettingsPage extends StatelessWidget {
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          'Kitaplar bölümünden de dilediğiniz an tek dokunuşla değiştirebilirsiniz.',
+                          'Kitaplar bölümünden de dilediğin an tek dokunuşla değiştirebilirsin.',
                           style: theme.textTheme.bodySmall,
                         ),
                         const SizedBox(height: 12),
@@ -159,7 +298,8 @@ class SettingsPage extends StatelessWidget {
                             selected: <String>{settings.selectedLangCode},
                             onSelectionChanged: (sel) {
                               if (sel.isNotEmpty) {
-                                settingsController.setSelectedLangCode(sel.first);
+                                widget.settingsController
+                                    .setSelectedLangCode(sel.first);
                               }
                             },
                           ),
@@ -168,13 +308,27 @@ class SettingsPage extends StatelessWidget {
                     ),
                   ),
                 ),
+
+                // Modular AI Chat Provider Section
+                if (widget.aiProviderController != null) ...<Widget>[
+                  const SizedBox(height: 22),
+                  _SectionHeader(title: 'Sohbet Motoru (AI)'),
+                  const SizedBox(height: 8),
+                  ValueListenableBuilder<AiProviderSettings>(
+                    valueListenable: widget.aiProviderController!,
+                    builder: (context, aiCfg, _) {
+                      return _buildAiProviderCard(context, theme, aiCfg);
+                    },
+                  ),
+                ],
+
                 const SizedBox(height: 22),
                 _SectionHeader(title: 'Çevrimdışı Kütüphane ve Yapay Zekâ'),
                 const SizedBox(height: 8),
                 Card(
                   child: Column(
                     children: <Widget>[
-                      if (onOpenPackManager != null)
+                      if (widget.onOpenPackManager != null)
                         ListTile(
                           key: const Key('home_pack_manager_button'),
                           leading: Icon(
@@ -186,7 +340,7 @@ class SettingsPage extends StatelessWidget {
                             'Yüklü külliyat paketi, yerel model ve güncellemeler',
                           ),
                           trailing: const Icon(Icons.chevron_right),
-                          onTap: onOpenPackManager,
+                          onTap: widget.onOpenPackManager,
                         ),
                       const Divider(height: 1),
                       ListTile(
@@ -196,7 +350,7 @@ class SettingsPage extends StatelessWidget {
                         ),
                         title: const Text('Gizlilik ve Kaynak Güvencesi'),
                         subtitle: const Text(
-                          'Sorularınız ve notlarınız cihazınızdan çıkmaz; tüm yanıtlar yalnızca doğrulanmış Risale-i Nur pasajlarına dayanır.',
+                          'Külliyat araması, SHA-256 doğrulama ve güvenlik duvarı her zaman cihazda çalışır; yer imlerin ve notların asla dışarı gönderilmez.',
                         ),
                       ),
                     ],
@@ -206,6 +360,248 @@ class SettingsPage extends StatelessWidget {
             ),
           );
         },
+      ),
+    );
+  }
+
+  Widget _buildAiProviderCard(
+    BuildContext context,
+    ThemeData theme,
+    AiProviderSettings aiCfg,
+  ) {
+    final provider = widget.aiProviderController!;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(
+              'Sohbet yanıtlarını hangi motor üretsin?',
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Hangi motoru seçersen seç, tüm yanıtlar yalnızca doğrulanmış Risale-i Nur pasajlarına dayandırılır.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.outline,
+              ),
+            ),
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              child: SegmentedButton<AiProviderMode>(
+                key: const Key('settings_ai_mode_selector'),
+                segments: const <ButtonSegment<AiProviderMode>>[
+                  ButtonSegment<AiProviderMode>(
+                    value: AiProviderMode.localOnDevice,
+                    label: Text('Cihaz İçi'),
+                  ),
+                  ButtonSegment<AiProviderMode>(
+                    value: AiProviderMode.chatGptOAuth,
+                    label: Text('ChatGPT'),
+                  ),
+                  ButtonSegment<AiProviderMode>(
+                    value: AiProviderMode.byokApiKey,
+                    label: Text('Anahtarım'),
+                  ),
+                ],
+                selected: <AiProviderMode>{aiCfg.mode},
+                onSelectionChanged: (sel) {
+                  if (sel.isNotEmpty) {
+                    setState(() => _providerStatusMessage = null);
+                    provider.setMode(sel.first);
+                  }
+                },
+              ),
+            ),
+            const SizedBox(height: 14),
+            if (aiCfg.mode == AiProviderMode.localOnDevice) ...<Widget>[
+              Text(
+                'Tamamen çevrimdışı, ücretsiz ve gizli yerel model kullanılır (Gemma 3 / Qwen GGUF). Soruların cihazdan çıkmaz.',
+                style: theme.textTheme.bodySmall?.copyWith(height: 1.5),
+              ),
+            ] else if (aiCfg.mode == AiProviderMode.chatGptOAuth) ...<Widget>[
+              Text(
+                'Resmî "Sign in with ChatGPT" (OAuth 2.0 + PKCE) akışıyla ChatGPT Plus/Pro/Go kotanı bağlayabilirsin. Şifre veya tarayıcı çerezi asla istenmez; oturum belirteci yalnızca bu cihazda saklanır.',
+                style: theme.textTheme.bodySmall?.copyWith(height: 1.5),
+              ),
+              const SizedBox(height: 10),
+              if (aiCfg.isChatGptConnected) ...<Widget>[
+                Row(
+                  children: <Widget>[
+                    Icon(
+                      Icons.check_circle_rounded,
+                      size: 18,
+                      color: theme.colorScheme.primary,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        aiCfg.chatGptAccountLabel.isNotEmpty
+                            ? 'Bağlı hesap: ${aiCfg.chatGptAccountLabel}'
+                            : 'ChatGPT hesabı bağlı',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () async {
+                        await provider.disconnectChatGpt();
+                        if (!mounted) return;
+                        setState(() {
+                          _providerStatusMessage = 'ChatGPT bağlantısı kesildi.';
+                          _providerStatusIsError = false;
+                        });
+                      },
+                      child: const Text('Bağlantıyı Kes'),
+                    ),
+                  ],
+                ),
+              ] else ...<Widget>[
+                TextField(
+                  key: const Key('settings_openai_client_id_input'),
+                  controller: _oauthClientIdController,
+                  decoration: const InputDecoration(
+                    labelText: 'OpenAI OAuth Client ID',
+                    hintText: 'app_...',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                FilledButton.icon(
+                  key: const Key('settings_chatgpt_signin_button'),
+                  onPressed: _signingInChatGpt ? null : _signInWithChatGpt,
+                  icon: const Icon(Icons.login_rounded, size: 18),
+                  label: Text(
+                    _signingInChatGpt
+                        ? 'Tarayıcı bekleniyor...'
+                        : 'ChatGPT ile Bağlan (OAuth)',
+                  ),
+                ),
+              ],
+            ] else ...<Widget>[
+              SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<ByokVendor>(
+                  key: const Key('settings_byok_vendor_selector'),
+                  segments: const <ButtonSegment<ByokVendor>>[
+                    ButtonSegment<ByokVendor>(
+                      value: ByokVendor.gemini,
+                      label: Text('Gemini'),
+                    ),
+                    ButtonSegment<ByokVendor>(
+                      value: ByokVendor.openAi,
+                      label: Text('OpenAI'),
+                    ),
+                    ButtonSegment<ByokVendor>(
+                      value: ByokVendor.claude,
+                      label: Text('Claude'),
+                    ),
+                  ],
+                  selected: <ByokVendor>{aiCfg.byokVendor},
+                  onSelectionChanged: (sel) {
+                    if (sel.isEmpty) return;
+                    final next = sel.first;
+                    provider.saveByokConfig(
+                      vendor: next,
+                      apiKey: _byokKeyController.text.trim(),
+                      model: AiProviderSettings.defaultModelFor(next),
+                      switchToByok: true,
+                    );
+                    _byokModelController.text =
+                        AiProviderSettings.defaultModelFor(next);
+                  },
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                switch (aiCfg.byokVendor) {
+                  ByokVendor.gemini =>
+                    'Google AI Studio üzerinden ücretsiz kişisel Gemini API anahtarı alıp hemen bağlayabilirsin.',
+                  ByokVendor.openAi =>
+                    'OpenAI Platform API anahtarını cihazdaki yerel kasaya ekleyebilirsin.',
+                  ByokVendor.claude =>
+                    'Not: Anthropic kuralları gereği Claude tüketici aboneliği değil, yalnızca resmî Console API anahtarı desteklenir.',
+                },
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.outline,
+                  height: 1.45,
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                key: const Key('settings_byok_key_input'),
+                controller: _byokKeyController,
+                obscureText: true,
+                decoration: InputDecoration(
+                  labelText:
+                      '${AiProviderSettings.vendorDisplayName(aiCfg.byokVendor)} API Anahtarı',
+                  hintText: 'Yalnızca bu cihazda saklanır',
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                key: const Key('settings_byok_model_input'),
+                controller: _byokModelController,
+                decoration: const InputDecoration(
+                  labelText: 'Model Adı',
+                ),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: <Widget>[
+                  FilledButton(
+                    key: const Key('settings_byok_save_button'),
+                    onPressed: _saveByok,
+                    child: const Text('Kaydet'),
+                  ),
+                  if (aiCfg.isByokConfigured)
+                    OutlinedButton(
+                      onPressed: () async {
+                        await provider.clearByokKey();
+                        _byokKeyController.clear();
+                        if (!mounted) return;
+                        setState(() {
+                          _providerStatusMessage = 'API anahtarı silindi.';
+                          _providerStatusIsError = false;
+                        });
+                      },
+                      child: const Text('Anahtarı Sil'),
+                    ),
+                ],
+              ),
+            ],
+            if (widget.switchableEngine != null) ...<Widget>[
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                key: const Key('settings_test_ai_button'),
+                onPressed: _testingConnection ? null : _testActiveConnection,
+                icon: const Icon(Icons.bolt_rounded, size: 18),
+                label: Text(
+                  _testingConnection ? 'Test ediliyor...' : 'Bağlantıyı Test Et',
+                ),
+              ),
+            ],
+            if (_providerStatusMessage != null) ...<Widget>[
+              const SizedBox(height: 10),
+              Text(
+                _providerStatusMessage!,
+                key: const Key('settings_ai_status_text'),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: _providerStatusIsError
+                      ? theme.colorScheme.error
+                      : theme.colorScheme.primary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }
