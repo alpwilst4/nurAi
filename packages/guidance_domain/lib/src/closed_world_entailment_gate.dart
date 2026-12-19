@@ -33,6 +33,16 @@ final class ClosedWorldEntailmentGate {
     RegExp(r'(bence soyle yapmalisin|sana tavsiyem|kisisel gorusum)'),
   ];
 
+  /// Fast deterministic outside-idea check usable both during final claim filtering
+  /// and as a real-time mid-stream preview guard.
+  bool containsBannedOutsideIdea(String text) {
+    final normalized = _normalize(text);
+    if (normalized.isEmpty) return false;
+    return _bannedOutsideIdeaPatterns.any(
+      (pattern) => pattern.hasMatch(normalized),
+    );
+  }
+
   EntailmentGateOutcome filterClaims({
     required List<CandidateClaim> candidates,
     required List<VerifiedCitation> retrievedCitations,
@@ -72,10 +82,7 @@ final class ClosedWorldEntailmentGate {
         continue;
       }
 
-      final leaksOutsideIdea = _bannedOutsideIdeaPatterns.any(
-        (pattern) => pattern.hasMatch(normalized),
-      );
-      if (leaksOutsideIdea) {
+      if (containsBannedOutsideIdea(candidate.text)) {
         dropped++;
         reasons.add('outside_idea_or_advice_leak');
         continue;

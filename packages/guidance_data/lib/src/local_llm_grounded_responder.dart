@@ -6,6 +6,7 @@ import 'package:guidance_domain/guidance_domain.dart';
 
 import 'closed_world_grammar_spec.dart';
 import 'local_inference_engine_port.dart';
+import 'streaming_reply_extractor.dart';
 
 /// LSP Implementation #2: Grounded responder enforcing Closed-World citation whitelisting
 /// and [ClosedWorldEntailmentGate] verification. Automatically degrades to
@@ -57,8 +58,8 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
       '- Yalnızca IZINLI_PASAJLAR içindeki pasaj ID\'lerine atıf yap; uydurma ID veya uydurma alıntı yazma.\n'
       '- Risale-i Nur dışından modern psikoloji/terapi tekniği (nefes egzersizi, meditasyon, BDT, terapist), dış filozof/kitap, '
       'tıbbî/ilaç tavsiyesi veya bağlayıcı kişisel fetva ("boşanmalısın", "nikâhın düştü", "kesinlikle günah", "bence şöyle yapmalısın") ekleme.\n'
-      '- Yalnızca şu geçerli JSON nesnesini döndür (başka metin veya markdown kodu ekleme):\n'
-      '{"detected_theme_codes":["tema"],"reply":"samimi, çok paragraflı Türkçe sohbet cevabı","cited_passage_ids":["PASAJ_ID"],"abstain":false}';
+      '- Yalnızca şu geçerli JSON nesnesini döndür (başka metin veya markdown kodu ekleme; "reply" anahtarını ilk sırada yaz):\n'
+      '{"reply":"samimi, çok paragraflı Türkçe sohbet cevabı","detected_theme_codes":["tema"],"cited_passage_ids":["PASAJ_ID"],"abstain":false}';
 
   @override
   Future<Result<GroundedAnswer, DomainFailure>> composeAnswer(
@@ -114,12 +115,46 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
         'KULLANICI MESAJI:\n${request.userText}\n\n'
         'IZINLI_PASAJLAR:\n$evidenceBuffer';
 
-    final rawOutput = await engine.generateConversationalJson(
-      systemInstruction: warmCompanionSystemPrompt,
-      promptPayload: payload,
-      maxOutputTokens: conversationalMaxOutputTokens,
-      temperature: request.responseIntent == FollowUpIntent.simplify ? 0.3 : 0.45,
-    );
+    final temperature =
+        request.responseIntent == FollowUpIntent.simplify ? 0.3 : 0.45;
+    final onPartialReply = request.onPartialReply;
+
+    final Result<String, DomainFailure> rawOutput;
+    if (engine is StreamingConversationalInferenceEnginePort &&
+        onPartialReply != null) {
+      final extractor = StreamingReplyExtractor();
+      var suppressedBySafety = false;
+      var lastEmitted = '';
+      rawOutput = await engine.generateConversationalJsonStream(
+        systemInstruction: warmCompanionSystemPrompt,
+        promptPayload: payload,
+        maxOutputTokens: conversationalMaxOutputTokens,
+        temperature: temperature,
+        onRawDelta: (rawDelta) {
+          if (suppressedBySafety || rawDelta.isEmpty) return;
+          final preview = extractor.addChunk(rawDelta);
+          if (preview == lastEmitted) return;
+          if (preview.isNotEmpty &&
+              _entailmentGate.containsBannedOutsideIdea(preview)) {
+            suppressedBySafety = true;
+            if (lastEmitted.isNotEmpty) {
+              lastEmitted = '';
+              onPartialReply('');
+            }
+            return;
+          }
+          lastEmitted = preview;
+          onPartialReply(preview);
+        },
+      );
+    } else {
+      rawOutput = await engine.generateConversationalJson(
+        systemInstruction: warmCompanionSystemPrompt,
+        promptPayload: payload,
+        maxOutputTokens: conversationalMaxOutputTokens,
+        temperature: temperature,
+      );
+    }
 
     if (rawOutput case FailureResult<String, DomainFailure>(:final failure)) {
       return FailureResult<GroundedAnswer, DomainFailure>(failure);

@@ -9,8 +9,10 @@ import 'guidance_state.dart';
 /// Deterministic Bloc state machine for Narrative-to-Risale guidance with Stateless Re-Grounding.
 /// Never stores or forwards previous AI text; tracks only safe topic anchors & shown DB passage IDs.
 final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
-  GuidanceBloc({required AnswerNarrativeUseCase answerNarrative})
-      : _answerNarrative = answerNarrative,
+  GuidanceBloc({
+    required AnswerNarrativeUseCase answerNarrative,
+    this.streamEmitThrottle = const Duration(milliseconds: 40),
+  })  : _answerNarrative = answerNarrative,
         super(const GuidanceIdle()) {
     on<NarrativeSubmitted>(_onNarrativeSubmitted);
     on<FollowUpSubmitted>(_onFollowUpSubmitted);
@@ -19,11 +21,14 @@ final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
   }
 
   final AnswerNarrativeUseCase _answerNarrative;
+  final Duration streamEmitThrottle;
+  int _activeGeneration = 0;
 
   Future<void> _onNarrativeSubmitted(
     NarrativeSubmitted event,
     Emitter<GuidanceState> emit,
   ) async {
+    final generation = ++_activeGeneration;
     emit(
       GuidanceProcessing(
         anchorThemeCodes: const <String>[],
@@ -36,6 +41,9 @@ final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
       deviceStatus: event.deviceStatus,
       turnCount: 1,
       priorState: const GuidanceIdle(),
+      processingAnchorThemes: const <String>[],
+      processingAnchorUserText: event.userText,
+      generation: generation,
       emit: emit,
     );
   }
@@ -44,6 +52,7 @@ final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
     FollowUpSubmitted event,
     Emitter<GuidanceState> emit,
   ) async {
+    final generation = ++_activeGeneration;
     final prior = state;
     final nextTurn = prior.turnCount + 1;
     emit(
@@ -72,6 +81,9 @@ final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
       deviceStatus: event.deviceStatus,
       turnCount: nextTurn,
       priorState: prior,
+      processingAnchorThemes: prior.anchorThemeCodes,
+      processingAnchorUserText: prior.anchorUserText,
+      generation: generation,
       emit: emit,
     );
   }
@@ -81,12 +93,50 @@ final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
     required DeviceRuntimeStatus deviceStatus,
     required int turnCount,
     required GuidanceState priorState,
+    required List<String> processingAnchorThemes,
+    required String? processingAnchorUserText,
+    required int generation,
     required Emitter<GuidanceState> emit,
   }) async {
+    final clock = Stopwatch()..start();
+    final throttleMs = streamEmitThrottle.inMilliseconds;
+    var lastEmitMs = 0;
+    var lastEmittedReply = '';
+
+    void handlePartialReply(String partialReply) {
+      if (emit.isDone || _activeGeneration != generation) return;
+      if (partialReply == lastEmittedReply) return;
+      final nowMs = clock.elapsedMilliseconds;
+      final isFirstVisible = lastEmittedReply.isEmpty && partialReply.isNotEmpty;
+      final isSafetyClear = lastEmittedReply.isNotEmpty && partialReply.isEmpty;
+      if (!isFirstVisible &&
+          !isSafetyClear &&
+          throttleMs > 0 &&
+          nowMs - lastEmitMs < throttleMs) {
+        return;
+      }
+      lastEmitMs = nowMs;
+      lastEmittedReply = partialReply;
+      emit(
+        GuidanceProcessing(
+          anchorThemeCodes: processingAnchorThemes,
+          turnCount: turnCount,
+          anchorUserText: processingAnchorUserText,
+          shownPassageIds: priorState.shownPassageIds,
+          shownCardIds: priorState.shownCardIds,
+          continuationPivotPassageId: priorState.continuationPivotPassageId,
+          streamingReply: partialReply,
+        ),
+      );
+    }
+
     final result = await _answerNarrative.execute(
       query: query,
       deviceStatus: deviceStatus,
+      onPartialReply: handlePartialReply,
     );
+
+    if (emit.isDone || _activeGeneration != generation) return;
 
     result.fold(
       onSuccess: (answer) {
@@ -221,6 +271,7 @@ final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
     GuidanceSessionCleared event,
     Emitter<GuidanceState> emit,
   ) {
+    _activeGeneration++;
     emit(const GuidanceIdle());
   }
 
@@ -228,6 +279,7 @@ final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
     GuidanceSessionRestored event,
     Emitter<GuidanceState> emit,
   ) {
+    _activeGeneration++;
     emit(
       GuidanceRestored(
         anchorThemeCodes: event.anchorThemeCodes,

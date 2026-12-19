@@ -23,3 +23,18 @@ abstract interface class ConversationalInferenceEnginePort
     double temperature = 0.45,
   });
 }
+
+/// Optional OCP extension for engines capable of streaming raw JSON tokens incrementally
+/// (SSE from NurAI Cloud Run proxy, ChatGPT Responses API, local llama-server, or BYOK APIs).
+/// Returns the complete accumulated raw JSON string upon completion so final closed-world
+/// parsing and entailment verification run identically to non-streaming calls.
+abstract interface class StreamingConversationalInferenceEnginePort
+    implements ConversationalInferenceEnginePort {
+  Future<Result<String, DomainFailure>> generateConversationalJsonStream({
+    required String systemInstruction,
+    required String promptPayload,
+    required int maxOutputTokens,
+    double temperature = 0.45,
+    required void Function(String rawDelta) onRawDelta,
+  });
+}

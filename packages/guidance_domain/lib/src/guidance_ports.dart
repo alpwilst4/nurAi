@@ -21,6 +21,7 @@ final class GroundedResponseRequest {
     this.boundaryNotice,
     this.responseIntent = FollowUpIntent.standard,
     this.anchorUserText,
+    this.onPartialReply,
   });
 
   final String userText;
@@ -30,6 +31,10 @@ final class GroundedResponseRequest {
   final String? boundaryNotice;
   final FollowUpIntent responseIntent;
   final String? anchorUserText;
+
+  /// Optional live preview callback invoked as verified-safe reply text streams in.
+  /// Never persisted or fed back as AI context (Stateless Re-Grounding preserved).
+  final void Function(String partialReply)? onPartialReply;
 }
 
 /// LSP Port: Both EditorCardOnlyResponder (3-4 GB) and LocalLlmGroundedResponder (6 GB+)
