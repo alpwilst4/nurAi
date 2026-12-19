@@ -36,11 +36,13 @@ final class GuidanceProcessing extends GuidanceState {
     this.stage = GuidanceProgressStage.searching,
     this.matchedWorkTitles = const <String>[],
     this.matchedPassageCount = 0,
+    this.reasoningEffort = ReasoningEffort.medium,
   });
 
   final GuidanceProgressStage stage;
   final List<String> matchedWorkTitles;
   final int matchedPassageCount;
+  final ReasoningEffort reasoningEffort;
 }
 
 final class GuidanceAnswered extends GuidanceState {

@@ -83,6 +83,12 @@ final class AppDiContainer {
           safeFallbackResponder: const EditorCardOnlyResponder(
             defaultReason: 'circuit_breaker_safe_source_mode',
           ),
+          // Multi-paragraph 12B Metal and cloud reasoning models legitimately take 15-90s;
+          // avoid tripping the breaker on healthy long-form replies.
+          maxAcceptableLatencyMs:
+              inferenceEngine is ConversationalInferenceEnginePort
+                  ? 180000
+                  : 8000,
         ),
         instanceName: 'localLlm',
       )

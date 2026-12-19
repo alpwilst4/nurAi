@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:core_domain/core_domain.dart';
 import 'package:guidance_data/guidance_data.dart';
+import 'package:guidance_domain/guidance_domain.dart';
 import 'package:http/http.dart' as http;
 
 /// Strictly loopback-only (`127.0.0.1` / `localhost` / `::1`) adapter for a local
@@ -87,8 +88,10 @@ final class LoopbackLlamaServerEngineAdapter
     required String systemInstruction,
     required String promptPayload,
     required int maxOutputTokens,
-    double temperature = 0.45,
+    double temperature = 0.5,
+    ReasoningEffort reasoningEffort = ReasoningEffort.medium,
   }) {
+    final effectiveTimeout = _timeoutForEffort(reasoningEffort);
     return _postCompletion(
       <String, Object?>{
         'model': modelName,
@@ -102,12 +105,24 @@ final class LoopbackLlamaServerEngineAdapter
           <String, String>{'role': 'user', 'content': promptPayload},
         ],
       },
+      requestTimeout: effectiveTimeout,
     );
   }
 
+  Duration _timeoutForEffort(ReasoningEffort effort) {
+    final target = switch (effort) {
+      ReasoningEffort.instant => const Duration(seconds: 45),
+      ReasoningEffort.medium => const Duration(seconds: 75),
+      ReasoningEffort.high => const Duration(seconds: 115),
+      ReasoningEffort.extraHigh => const Duration(seconds: 155),
+    };
+    return target > timeout ? target : timeout;
+  }
+
   Future<Result<String, DomainFailure>> _postCompletion(
-    Map<String, Object?> payload,
-  ) async {
+    Map<String, Object?> payload, {
+    Duration? requestTimeout,
+  }) async {
     try {
       final body = jsonEncode(payload);
 
@@ -120,7 +135,7 @@ final class LoopbackLlamaServerEngineAdapter
             },
             body: body,
           )
-          .timeout(timeout);
+          .timeout(requestTimeout ?? timeout);
 
       if (response.statusCode != 200) {
         return FailureResult<String, DomainFailure>(
