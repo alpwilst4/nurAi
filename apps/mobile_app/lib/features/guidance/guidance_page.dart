@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:core_domain/core_domain.dart';
 import 'package:corpus_domain/corpus_domain.dart';
 import 'package:feature_guidance/feature_guidance.dart';
@@ -65,6 +67,7 @@ class GuidancePage extends StatefulWidget {
     this.initialLocalModelInstalled = false,
     this.isCloudProxyConfigured = false,
     this.pendingPromptListenable,
+    this.isActiveTab = true,
   });
 
   final void Function({
@@ -86,12 +89,14 @@ class GuidancePage extends StatefulWidget {
   final bool initialLocalModelInstalled;
   final bool isCloudProxyConfigured;
   final ValueListenable<String?>? pendingPromptListenable;
+  final bool isActiveTab;
 
   @override
   State<GuidancePage> createState() => _GuidancePageState();
 }
 
-class _GuidancePageState extends State<GuidancePage> {
+class _GuidancePageState extends State<GuidancePage>
+    with WidgetsBindingObserver {
   static const List<({String title, String prompt, IconData icon})>
       _examplePrompts = <({String title, String prompt, IconData icon})>[
     (
@@ -137,12 +142,21 @@ class _GuidancePageState extends State<GuidancePage> {
 
   late DeviceRuntimeStatus _deviceStatus;
   int _voiceUiSessionId = 0;
-  bool _isListeningVoice = false;
+  VoiceInputPhase _voicePhase = VoiceInputPhase.idle;
   String? _voiceStatusMessage;
+  String _voiceBasePrefix = '';
+  double _voiceSoundLevel = 0.0;
+  int _voiceElapsedSeconds = 0;
+  Timer? _voiceElapsedTimer;
+  Timer? _voiceAutoDismissTimer;
   bool _connectingChatGpt = false;
   String? _chatGptConnectStatus;
   bool _chatGptConnectIsError = false;
   ChatModelTier _localModelTierFallback = ChatModelTier.medium;
+
+  bool get _isListeningVoice =>
+      _voicePhase == VoiceInputPhase.starting ||
+      _voicePhase == VoiceInputPhase.listening;
 
   bool get _showQuickChatGptConnect =>
       !widget.initialLocalModelInstalled &&
@@ -214,6 +228,8 @@ class _GuidancePageState extends State<GuidancePage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _inputFocusNode.addListener(_onInputFocusChanged);
     _deviceStatus = DeviceRuntimeStatus(
       tier: widget.initialLocalModelInstalled
           ? DeviceCapabilityTier.tier8GbStandardLlm
@@ -232,6 +248,11 @@ class _GuidancePageState extends State<GuidancePage> {
   @override
   void didUpdateWidget(covariant GuidancePage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.isActiveTab &&
+        !widget.isActiveTab &&
+        (_isListeningVoice || _voiceStatusMessage != null)) {
+      unawaited(_stopVoiceInput(clearStatus: true));
+    }
     if (oldWidget.pendingPromptListenable != widget.pendingPromptListenable) {
       oldWidget.pendingPromptListenable?.removeListener(_onPendingPromptChanged);
       widget.pendingPromptListenable?.addListener(_onPendingPromptChanged);
@@ -243,11 +264,32 @@ class _GuidancePageState extends State<GuidancePage> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_isListeningVoice &&
+        (state == AppLifecycleState.inactive ||
+            state == AppLifecycleState.paused ||
+            state == AppLifecycleState.hidden)) {
+      unawaited(_stopVoiceInput(clearStatus: true));
+    }
+  }
+
+  void _onInputFocusChanged() {
+    // If user taps the TextField to type/edit with keyboard while dictating,
+    // gracefully end voice listening while preserving the dictated text.
+    if (_inputFocusNode.hasFocus && _isListeningVoice) {
+      unawaited(_stopVoiceInput(clearStatus: true, revertText: false));
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _inputFocusNode.removeListener(_onInputFocusChanged);
     widget.aiProviderController?.removeListener(_onProviderChanged);
     widget.pendingPromptListenable?.removeListener(_onPendingPromptChanged);
     _voiceUiSessionId++;
-    _isListeningVoice = false;
+    _cancelVoiceTimers();
+    _voicePhase = VoiceInputPhase.idle;
     _voiceStatusMessage = null;
     widget.speechInputPort?.stopListening();
     _inputFocusNode.dispose();
@@ -301,13 +343,88 @@ class _GuidancePageState extends State<GuidancePage> {
     return _deviceStatus;
   }
 
-  Future<void> _stopVoiceInput({bool clearStatus = true}) async {
+  void _cancelVoiceTimers() {
+    _voiceElapsedTimer?.cancel();
+    _voiceElapsedTimer = null;
+    _voiceAutoDismissTimer?.cancel();
+    _voiceAutoDismissTimer = null;
+  }
+
+  void _startVoiceElapsedTimer(int sessionId) {
+    _voiceElapsedTimer?.cancel();
+    _voiceElapsedSeconds = 0;
+    _voiceElapsedTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted ||
+          sessionId != _voiceUiSessionId ||
+          !_isListeningVoice) {
+        _voiceElapsedTimer?.cancel();
+        _voiceElapsedTimer = null;
+        return;
+      }
+      setState(() => _voiceElapsedSeconds++);
+    });
+  }
+
+  void _scheduleVoiceAutoDismiss(int sessionId) {
+    _voiceAutoDismissTimer?.cancel();
+    _voiceAutoDismissTimer = Timer(const Duration(milliseconds: 2800), () {
+      if (!mounted || sessionId != _voiceUiSessionId) return;
+      if (_voicePhase == VoiceInputPhase.completed) {
+        setState(() {
+          _voicePhase = VoiceInputPhase.idle;
+          _voiceStatusMessage = null;
+        });
+      }
+    });
+  }
+
+  static String _formatVoiceElapsed(int totalSeconds) {
+    final mins = totalSeconds ~/ 60;
+    final secs = (totalSeconds % 60).toString().padLeft(2, '0');
+    return '$mins:$secs';
+  }
+
+  void _openSettingsSafely() {
+    if (_isListeningVoice || _voiceStatusMessage != null) {
+      unawaited(_stopVoiceInput(clearStatus: true));
+    }
+    widget.onOpenSettings?.call();
+  }
+
+  void _openReaderSafely({
+    required String workId,
+    PassageId? initialPassageId,
+    String? langCode,
+  }) {
+    if (_isListeningVoice || _voiceStatusMessage != null) {
+      unawaited(_stopVoiceInput(clearStatus: true));
+    }
+    widget.onOpenReader(
+      workId: workId,
+      initialPassageId: initialPassageId,
+      langCode: langCode,
+    );
+  }
+
+  Future<void> _stopVoiceInput({
+    bool clearStatus = true,
+    bool revertText = false,
+  }) async {
     _voiceUiSessionId++;
+    _cancelVoiceTimers();
     if (mounted) {
       setState(() {
-        _isListeningVoice = false;
+        _voicePhase = VoiceInputPhase.idle;
+        _voiceSoundLevel = 0.0;
+        _voiceElapsedSeconds = 0;
         if (clearStatus) {
           _voiceStatusMessage = null;
+        }
+        if (revertText) {
+          _inputController.text = _voiceBasePrefix;
+          _inputController.selection = TextSelection.fromPosition(
+            TextPosition(offset: _inputController.text.length),
+          );
         }
       });
     }
@@ -321,35 +438,100 @@ class _GuidancePageState extends State<GuidancePage> {
     final speech = widget.speechInputPort;
     if (speech == null) return;
 
-    if (_isListeningVoice || speech.isListening) {
-      await _stopVoiceInput(clearStatus: true);
+    if (_isListeningVoice) {
+      await _stopVoiceInput(clearStatus: true, revertText: false);
       return;
     }
 
     final mySession = ++_voiceUiSessionId;
+    _cancelVoiceTimers();
+    _voiceBasePrefix = _inputController.text.trimRight();
+    var receivedTypedPhase = false;
+
     setState(() {
-      _isListeningVoice = true;
+      _voicePhase = VoiceInputPhase.starting;
+      _voiceSoundLevel = 0.0;
+      _voiceElapsedSeconds = 0;
       _voiceStatusMessage = 'Cihaz içi mikrofon başlatılıyor...';
     });
 
     final err = await speech.startTurkishOnDeviceListening(
       onTranscript: (text) {
         if (!mounted || mySession != _voiceUiSessionId) return;
+        final combined =
+            _voiceBasePrefix.isEmpty ? text : '$_voiceBasePrefix $text';
         setState(() {
-          _inputController.text = text;
+          _inputController.text = combined;
           _inputController.selection = TextSelection.fromPosition(
             TextPosition(offset: _inputController.text.length),
           );
         });
       },
-      onStatus: (status) {
+      onPhaseChanged: (phase, message) {
         if (!mounted || mySession != _voiceUiSessionId) return;
+        receivedTypedPhase = true;
+        if (phase == VoiceInputPhase.listening) {
+          if (_voiceElapsedTimer == null) {
+            _startVoiceElapsedTimer(mySession);
+          }
+        } else if (phase != VoiceInputPhase.starting) {
+          _voiceElapsedTimer?.cancel();
+          _voiceElapsedTimer = null;
+        }
         setState(() {
-          _voiceStatusMessage = status;
-          if (!speech.isListening) {
-            _isListeningVoice = false;
+          _voicePhase = phase;
+          _voiceStatusMessage =
+              phase == VoiceInputPhase.idle ? null : message;
+          if (phase != VoiceInputPhase.listening) {
+            _voiceSoundLevel = 0.0;
           }
         });
+        if (phase == VoiceInputPhase.completed) {
+          _scheduleVoiceAutoDismiss(mySession);
+        }
+      },
+      onSoundLevel: (level) {
+        if (!mounted ||
+            mySession != _voiceUiSessionId ||
+            _voicePhase != VoiceInputPhase.listening) {
+          return;
+        }
+        if ((level - _voiceSoundLevel).abs() >= 0.04) {
+          setState(() => _voiceSoundLevel = level);
+        }
+      },
+      onStatus: (status) {
+        if (!mounted || mySession != _voiceUiSessionId || receivedTypedPhase) {
+          return;
+        }
+        final stillListening = speech.isListening;
+        if (stillListening) {
+          if (_voiceElapsedTimer == null) {
+            _startVoiceElapsedTimer(mySession);
+          }
+          setState(() {
+            _voicePhase = VoiceInputPhase.listening;
+            _voiceStatusMessage = status;
+          });
+        } else {
+          _voiceElapsedTimer?.cancel();
+          _voiceElapsedTimer = null;
+          final lower = status.toLowerCase();
+          final nextPhase = lower.contains('tamamlandı')
+              ? VoiceInputPhase.completed
+              : lower.contains('kapatıldı') && !lower.contains('algılanmadı')
+                  ? VoiceInputPhase.idle
+                  : VoiceInputPhase.error;
+          setState(() {
+            _voicePhase = nextPhase;
+            _voiceSoundLevel = 0.0;
+            _voiceStatusMessage =
+                nextPhase == VoiceInputPhase.idle ? null : status;
+          });
+          if (nextPhase == VoiceInputPhase.completed) {
+            _scheduleVoiceAutoDismiss(mySession);
+          }
+        }
       },
     );
 
@@ -362,8 +544,10 @@ class _GuidancePageState extends State<GuidancePage> {
 
     if (!mounted) return;
     if (err != null) {
+      _cancelVoiceTimers();
       setState(() {
-        _isListeningVoice = false;
+        _voicePhase = VoiceInputPhase.error;
+        _voiceSoundLevel = 0.0;
         _voiceStatusMessage = err;
       });
     }
@@ -391,6 +575,10 @@ class _GuidancePageState extends State<GuidancePage> {
     final port = widget.chatHistoryPort;
     if (port == null) return;
     _dismissKeyboard();
+    if (_isListeningVoice || _voiceStatusMessage != null) {
+      await _stopVoiceInput(clearStatus: true);
+    }
+    if (!mounted) return;
     final result = await showChatHistorySheet(
       context: context,
       chatHistoryPort: port,
@@ -663,7 +851,21 @@ class _GuidancePageState extends State<GuidancePage> {
     if (trimmed.isEmpty) return;
 
     _dismissKeyboard();
+    final hadVoiceActivity = _isListeningVoice ||
+        (widget.speechInputPort?.isListening ?? false) ||
+        _voiceStatusMessage != null;
+    if (hadVoiceActivity) {
+      _voiceUiSessionId++;
+      _cancelVoiceTimers();
+      widget.speechInputPort?.stopListening();
+    }
     setState(() {
+      if (hadVoiceActivity) {
+        _voicePhase = VoiceInputPhase.idle;
+        _voiceSoundLevel = 0.0;
+        _voiceElapsedSeconds = 0;
+        _voiceStatusMessage = null;
+      }
       _activeSessionId = null;
       _activeSessionCreatedAtUtc = null;
       _activeSessionTitle = null;
@@ -687,23 +889,29 @@ class _GuidancePageState extends State<GuidancePage> {
 
   void _submitMessage([String? overrideText, FollowUpIntent? explicitIntent]) {
     final text = (overrideText ?? _inputController.text).trim();
+    final hadVoiceActivity = _isListeningVoice ||
+        (widget.speechInputPort?.isListening ?? false) ||
+        _voiceStatusMessage != null;
     if (text.isEmpty) {
       _dismissKeyboard();
+      if (hadVoiceActivity) {
+        unawaited(_stopVoiceInput(clearStatus: true));
+      }
       return;
     }
 
     _dismissKeyboard();
-    final hadVoiceActivity = _isListeningVoice ||
-        (widget.speechInputPort?.isListening ?? false) ||
-        _voiceStatusMessage != null;
     if (hadVoiceActivity) {
       _voiceUiSessionId++;
+      _cancelVoiceTimers();
       widget.speechInputPort?.stopListening();
     }
     final useFollowUp = explicitIntent != null || _hasGroundedHistory;
     setState(() {
       if (hadVoiceActivity) {
-        _isListeningVoice = false;
+        _voicePhase = VoiceInputPhase.idle;
+        _voiceSoundLevel = 0.0;
+        _voiceElapsedSeconds = 0;
         _voiceStatusMessage = null;
       }
       _turns.add(_GuidanceTurn(question: text, isPending: true));
@@ -733,6 +941,7 @@ class _GuidancePageState extends State<GuidancePage> {
   void _resetChat() {
     _dismissKeyboard();
     _voiceUiSessionId++;
+    _cancelVoiceTimers();
     widget.speechInputPort?.stopListening();
     setState(() {
       _activeSessionId = null;
@@ -743,7 +952,9 @@ class _GuidancePageState extends State<GuidancePage> {
       _turns.clear();
       _expandedSourceTurns.clear();
       _inputController.clear();
-      _isListeningVoice = false;
+      _voicePhase = VoiceInputPhase.idle;
+      _voiceSoundLevel = 0.0;
+      _voiceElapsedSeconds = 0;
       _voiceStatusMessage = null;
     });
     context.read<GuidanceBloc>().add(const GuidanceSessionCleared());
@@ -1148,7 +1359,7 @@ class _GuidancePageState extends State<GuidancePage> {
                     ? const BoxConstraints(minWidth: 32, minHeight: 32)
                     : null,
                 padding: isCompactWidth ? EdgeInsets.zero : null,
-                onPressed: widget.onOpenSettings,
+                onPressed: _openSettingsSafely,
                 icon: Icon(
                   Icons.tune_rounded,
                   size: layout.isExtraCompact ? 20 : 21,
@@ -1225,7 +1436,7 @@ class _GuidancePageState extends State<GuidancePage> {
                           style: TextButton.styleFrom(
                             visualDensity: VisualDensity.compact,
                           ),
-                          onPressed: widget.onOpenSettings,
+                          onPressed: _openSettingsSafely,
                           child: const Text('API Anahtarı'),
                         ),
                     ],
@@ -2095,7 +2306,7 @@ class _GuidancePageState extends State<GuidancePage> {
                                       style: theme.textTheme.labelSmall,
                                     ),
                                   ),
-                                  onPressed: () => widget.onOpenReader(
+                                  onPressed: () => _openReaderSafely(
                                     workId: cit.passage.workId,
                                     initialPassageId: cit.passage.id,
                                     langCode:
@@ -2252,7 +2463,7 @@ class _GuidancePageState extends State<GuidancePage> {
                     style: TextButton.styleFrom(
                       visualDensity: VisualDensity.compact,
                     ),
-                    onPressed: () => widget.onOpenReader(
+                    onPressed: () => _openReaderSafely(
                       workId: passage.workId,
                       initialPassageId: passage.id,
                       langCode: _inferLangCode(passage.editionId),
@@ -2463,68 +2674,13 @@ class _GuidancePageState extends State<GuidancePage> {
         children: <Widget>[
           _buildModelTierSelector(theme, isProcessing: isProcessing),
           SizedBox(height: compactComposer ? 6 : 8),
-          if (_isListeningVoice || _voiceStatusMessage != null) ...<Widget>[
-            Container(
-              margin: const EdgeInsets.only(bottom: 6),
-              padding: const EdgeInsets.fromLTRB(10, 4, 4, 4),
-              decoration: BoxDecoration(
-                color: (_isListeningVoice
-                        ? theme.colorScheme.errorContainer
-                        : theme.colorScheme.secondaryContainer)
-                    .withValues(alpha: 0.45),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: (_isListeningVoice
-                          ? theme.colorScheme.error
-                          : theme.colorScheme.secondary)
-                      .withValues(alpha: 0.35),
-                ),
-              ),
-              child: Row(
-                children: <Widget>[
-                  Icon(
-                    _isListeningVoice
-                        ? Icons.graphic_eq_rounded
-                        : Icons.mic_none_rounded,
-                    size: 16,
-                    color: _isListeningVoice
-                        ? theme.colorScheme.error
-                        : theme.colorScheme.secondary,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      _voiceStatusMessage ??
-                          'Dinleniyor (yalnızca cihaz içi · buluta ses gitmez)...',
-                      key: const Key('guidance_voice_status_text'),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: _isListeningVoice
-                            ? theme.colorScheme.error
-                            : theme.colorScheme.secondary,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    key: const Key('guidance_voice_close_button'),
-                    tooltip: _isListeningVoice
-                        ? 'Sesli Yazmayı Durdur'
-                        : 'Kapat',
-                    visualDensity: VisualDensity.compact,
-                    constraints: const BoxConstraints(
-                      minWidth: 32,
-                      minHeight: 32,
-                    ),
-                    padding: EdgeInsets.zero,
-                    onPressed: () => _stopVoiceInput(clearStatus: true),
-                    icon: const Icon(Icons.close_rounded, size: 18),
-                  ),
-                ],
-              ),
+          if (_isListeningVoice || _voiceStatusMessage != null)
+            _buildVoicePanel(
+              theme,
+              layout: layout,
+              compactComposer: compactComposer,
+              isProcessing: isProcessing,
             ),
-          ],
           TapRegion(
             groupId: _composerTapRegionGroupId,
             child: Row(
@@ -2544,14 +2700,18 @@ class _GuidancePageState extends State<GuidancePage> {
                       tooltip: _isListeningVoice
                           ? 'Dinlemeyi Durdur'
                           : 'Sesle Anlat (Yerel)',
-                      onPressed: _toggleVoiceInput,
+                      onPressed: (isProcessing && !_isListeningVoice)
+                          ? null
+                          : _toggleVoiceInput,
                       icon: Icon(
                         _isListeningVoice
                             ? Icons.stop_circle_rounded
                             : Icons.mic_none_rounded,
-                        color: _isListeningVoice
-                            ? theme.colorScheme.error
-                            : theme.colorScheme.primary,
+                        color: (isProcessing && !_isListeningVoice)
+                            ? theme.disabledColor
+                            : _isListeningVoice
+                                ? theme.colorScheme.error
+                                : theme.colorScheme.primary,
                       ),
                     ),
                   ),
@@ -2570,14 +2730,30 @@ class _GuidancePageState extends State<GuidancePage> {
                     onTapOutside: (_) => _dismissKeyboard(),
                     onChanged: (_) {
                       if (!_isListeningVoice && _voiceStatusMessage != null) {
-                        setState(() => _voiceStatusMessage = null);
+                        _voiceAutoDismissTimer?.cancel();
+                        setState(() {
+                          _voicePhase = VoiceInputPhase.idle;
+                          _voiceStatusMessage = null;
+                        });
                       }
                     },
                     onSubmitted: isProcessing ? null : (_) => _submitMessage(),
                     decoration: InputDecoration(
-                      hintText: _turns.isEmpty
-                          ? 'İçini dök veya bir şey sor...'
-                          : 'Sohbete devam et...',
+                      hintText: _isListeningVoice
+                          ? 'Konuşabilirsin, sözlerin burada belirecek...'
+                          : _turns.isEmpty
+                              ? 'İçini dök veya bir şey sor...'
+                              : 'Sohbete devam et...',
+                      enabledBorder: _isListeningVoice
+                          ? OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(14),
+                              borderSide: BorderSide(
+                                color: theme.colorScheme.error
+                                    .withValues(alpha: 0.55),
+                                width: 1.4,
+                              ),
+                            )
+                          : null,
                       contentPadding: EdgeInsets.symmetric(
                         horizontal: layout.isExtraCompact ? 12 : 14,
                         vertical: compactComposer ? 10 : 12,
@@ -2598,6 +2774,245 @@ class _GuidancePageState extends State<GuidancePage> {
               ],
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildVoicePanel(
+    ThemeData theme, {
+    required AppResponsive layout,
+    required bool compactComposer,
+    required bool isProcessing,
+  }) {
+    if (_isListeningVoice) {
+      final isStarting = _voicePhase == VoiceInputPhase.starting;
+      final headline = isStarting
+          ? (_voiceStatusMessage ?? 'Cihaz içi mikrofon başlatılıyor...')
+          : 'Dinleniyor · ${_formatVoiceElapsed(_voiceElapsedSeconds)}';
+      final showSubline = !isStarting &&
+          !(layout.isExtraCompact && layout.isShortViewport);
+
+      return Container(
+        key: const Key('guidance_voice_active_panel'),
+        margin: const EdgeInsets.only(bottom: 8),
+        padding: EdgeInsets.fromLTRB(
+          layout.isExtraCompact ? 10 : 12,
+          compactComposer ? 6 : 8,
+          6,
+          compactComposer ? 6 : 8,
+        ),
+        decoration: BoxDecoration(
+          color: theme.colorScheme.errorContainer.withValues(alpha: 0.42),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: theme.colorScheme.error.withValues(alpha: 0.4),
+          ),
+        ),
+        child: Row(
+          children: <Widget>[
+            _VoiceLevelBars(
+              key: const Key('guidance_voice_level_bars'),
+              level: _voiceSoundLevel,
+              color: theme.colorScheme.error,
+              isStarting: isStarting,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    headline,
+                    key: (isStarting || !showSubline)
+                        ? const Key('guidance_voice_status_text')
+                        : null,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.error,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  if (showSubline)
+                    Text(
+                      _voiceStatusMessage ??
+                          'Yalnızca cihaz içi · buluta ses gitmez',
+                      key: const Key('guidance_voice_status_text'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: theme.colorScheme.onErrorContainer
+                            .withValues(alpha: 0.8),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 4),
+            IconButton(
+              key: const Key('guidance_voice_close_button'),
+              tooltip: 'İptal Et',
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints(
+                minWidth: 32,
+                minHeight: 32,
+              ),
+              padding: EdgeInsets.zero,
+              onPressed: () =>
+                  _stopVoiceInput(clearStatus: true, revertText: true),
+              icon: Icon(
+                Icons.close_rounded,
+                size: 18,
+                color: theme.colorScheme.onErrorContainer,
+              ),
+            ),
+            const SizedBox(width: 2),
+            TextButton(
+              key: const Key('guidance_voice_done_button'),
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                foregroundColor: theme.colorScheme.error,
+                backgroundColor:
+                    theme.colorScheme.surface.withValues(alpha: 0.78),
+                padding: EdgeInsets.symmetric(
+                  horizontal: layout.isExtraCompact ? 8 : 10,
+                  vertical: 4,
+                ),
+                minimumSize: const Size(0, 30),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              onPressed: () =>
+                  _stopVoiceInput(clearStatus: true, revertText: false),
+              child: const Text(
+                'Bitir',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final isError = _voicePhase == VoiceInputPhase.error;
+    final isCompleted = _voicePhase == VoiceInputPhase.completed;
+    final bgColor = isError
+        ? theme.colorScheme.errorContainer.withValues(alpha: 0.36)
+        : isCompleted
+            ? theme.colorScheme.primaryContainer.withValues(alpha: 0.42)
+            : theme.colorScheme.secondaryContainer.withValues(alpha: 0.45);
+    final accentColor = isError
+        ? theme.colorScheme.error
+        : isCompleted
+            ? theme.colorScheme.primary
+            : theme.colorScheme.secondary;
+    final iconData = isError
+        ? Icons.mic_off_rounded
+        : isCompleted
+            ? Icons.check_circle_outline_rounded
+            : Icons.mic_none_rounded;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: accentColor.withValues(alpha: 0.35),
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Icon(iconData, size: 17, color: accentColor),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: Text(
+                _voiceStatusMessage ?? '',
+                key: const Key('guidance_voice_status_text'),
+                softWrap: true,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: accentColor,
+                  fontWeight: FontWeight.w600,
+                  height: 1.35,
+                ),
+              ),
+            ),
+          ),
+          if (isError && !isProcessing && !layout.isExtraCompact)
+            TextButton(
+              key: const Key('guidance_voice_retry_button'),
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                foregroundColor: accentColor,
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                minimumSize: const Size(0, 30),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              onPressed: _toggleVoiceInput,
+              child: const Text('Tekrar'),
+            ),
+          IconButton(
+            key: const Key('guidance_voice_close_button'),
+            tooltip: 'Kapat',
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints(
+              minWidth: 32,
+              minHeight: 32,
+            ),
+            padding: EdgeInsets.zero,
+            onPressed: () =>
+                _stopVoiceInput(clearStatus: true, revertText: false),
+            icon: Icon(Icons.close_rounded, size: 18, color: accentColor),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _VoiceLevelBars extends StatelessWidget {
+  const _VoiceLevelBars({
+    super.key,
+    required this.level,
+    required this.color,
+    required this.isStarting,
+  });
+
+  final double level;
+  final Color color;
+  final bool isStarting;
+
+  static const List<double> _barWeights = <double>[0.45, 0.8, 1.0, 0.72, 0.4];
+
+  @override
+  Widget build(BuildContext context) {
+    final activeLevel = isStarting ? 0.18 : (0.18 + level * 0.82);
+    return SizedBox(
+      width: 24,
+      height: 18,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: <Widget>[
+          for (final w in _barWeights)
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 110),
+              curve: Curves.easeOut,
+              width: 3,
+              height: (4.0 + 14.0 * activeLevel * w).clamp(4.0, 18.0),
+              decoration: BoxDecoration(
+                color: color.withValues(alpha: isStarting ? 0.55 : 0.9),
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
         ],
       ),
     );

@@ -71,8 +71,16 @@ class _AppShellState extends State<AppShell> {
     AppResponsive.dismissKeyboard();
   }
 
+  void _stopVoiceIfActive() {
+    final speech = widget.locator<OnDeviceSpeechInputPort>();
+    if (speech.isListening) {
+      speech.stopListening();
+    }
+  }
+
   void _openPackManager() {
     _unfocusActiveInput();
+    _stopVoiceIfActive();
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => PackAndModelManagerPage(
@@ -84,6 +92,7 @@ class _AppShellState extends State<AppShell> {
 
   void _openSettings() {
     _unfocusActiveInput();
+    _stopVoiceIfActive();
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => SettingsPage(
@@ -111,6 +120,7 @@ class _AppShellState extends State<AppShell> {
     String? langCode,
   }) {
     _unfocusActiveInput();
+    _stopVoiceIfActive();
     final effectiveLang =
         langCode ?? widget.settingsController.value.selectedLangCode;
     Navigator.of(context).push(
@@ -143,6 +153,9 @@ class _AppShellState extends State<AppShell> {
 
   void _switchTab(int index) {
     _unfocusActiveInput();
+    if (_selectedIndex == 2 && index != 2) {
+      _stopVoiceIfActive();
+    }
     setState(() => _selectedIndex = index);
     if (index == 3) {
       _notifyVaultChanged();
@@ -192,6 +205,7 @@ class _AppShellState extends State<AppShell> {
         isCloudProxyConfigured:
             widget.locator<AppEndpointsConfig>().isCloudProxyConfigured,
         pendingPromptListenable: _pendingGuidancePrompt,
+        isActiveTab: _selectedIndex == 2,
       ),
       SavedPage(
         vaultPort: widget.locator<PersonalVaultPort>(),

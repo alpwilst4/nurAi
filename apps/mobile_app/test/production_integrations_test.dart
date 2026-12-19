@@ -32,11 +32,15 @@ final class _FakeOnDeviceSpeech implements OnDeviceSpeechInputPort {
   Future<String?> startTurkishOnDeviceListening({
     required void Function(String recognizedText) onTranscript,
     required void Function(String statusMessage) onStatus,
+    void Function(VoiceInputPhase phase, String message)? onPhaseChanged,
+    void Function(double normalizedLevel)? onSoundLevel,
   }) async {
     _listening = true;
     onTranscript('İşimi kaybettim, geçim korkusu ve umutsuzluk içindeyim.');
     _listening = false;
-    onStatus('Sesli aktarım tamamlandı (yalnızca cihaz içi).');
+    const msg = 'Sesli aktarım tamamlandı (yalnızca cihaz içi).';
+    onPhaseChanged?.call(VoiceInputPhase.completed, msg);
+    onStatus(msg);
     return null;
   }
 
@@ -52,6 +56,8 @@ final class _PersistentFakeSpeech implements OnDeviceSpeechInputPort {
   int stopCalls = 0;
   void Function(String recognizedText)? lastOnTranscript;
   void Function(String statusMessage)? lastOnStatus;
+  void Function(VoiceInputPhase phase, String message)? lastOnPhaseChanged;
+  void Function(double normalizedLevel)? lastOnSoundLevel;
 
   @override
   bool get isListening => _listening;
@@ -63,15 +69,21 @@ final class _PersistentFakeSpeech implements OnDeviceSpeechInputPort {
   Future<String?> startTurkishOnDeviceListening({
     required void Function(String recognizedText) onTranscript,
     required void Function(String statusMessage) onStatus,
+    void Function(VoiceInputPhase phase, String message)? onPhaseChanged,
+    void Function(double normalizedLevel)? onSoundLevel,
   }) async {
     lastOnTranscript = onTranscript;
     lastOnStatus = onStatus;
+    lastOnPhaseChanged = onPhaseChanged;
+    lastOnSoundLevel = onSoundLevel;
     _listening = true;
     if (startupCompleter != null) {
       await startupCompleter!.future;
       if (!_listening) return null;
     }
-    onStatus('Dinleniyor (yalnızca cihaz içi · buluta ses gitmez)...');
+    const msg = 'Dinleniyor (yalnızca cihaz içi · buluta ses gitmez)...';
+    onPhaseChanged?.call(VoiceInputPhase.listening, msg);
+    onStatus(msg);
     return null;
   }
 
@@ -486,6 +498,143 @@ void main() {
       await tester.pumpAndSettle();
       expect(racingSpeech.stopCalls, greaterThanOrEqualTo(2));
       expect(find.byKey(const Key('guidance_voice_status_text')), findsNothing);
+      expect(find.byIcon(Icons.mic_none_rounded), findsOneWidget);
+    },
+  );
+
+  test(
+    'SpeechToTextOnDeviceService.normalizeSoundLevel clamps iOS dB, Android RMS, and silence safely',
+    () {
+      expect(SpeechToTextOnDeviceService.normalizeSoundLevel(double.negativeInfinity), 0.0);
+      expect(SpeechToTextOnDeviceService.normalizeSoundLevel(double.nan), 0.0);
+      expect(SpeechToTextOnDeviceService.normalizeSoundLevel(-60.0), 0.0);
+      expect(SpeechToTextOnDeviceService.normalizeSoundLevel(-27.0), closeTo(0.5, 0.05));
+      expect(SpeechToTextOnDeviceService.normalizeSoundLevel(-2.0), 1.0);
+      expect(SpeechToTextOnDeviceService.normalizeSoundLevel(5.0), closeTo(0.5, 0.01));
+      expect(SpeechToTextOnDeviceService.normalizeSoundLevel(15.0), 1.0);
+    },
+  );
+
+  testWidgets(
+    'Voice UI appends to existing text, distinguishes Cancel vs Done, exits red state on finalResult/error, and stops on keyboard focus or tab switch',
+    (tester) async {
+      final speech = _PersistentFakeSpeech();
+      final locator = MobileBootstrap.createLocator(
+        speechInputOverride: speech,
+        telemetryOverride: const _FakeTelemetry(
+          DeviceTelemetrySnapshot(
+            totalRamMb: 8192,
+            availableRamMb: 3500,
+            isMemoryUnderPressure: false,
+            isThermallyThrottled: false,
+            batteryPercent: 85,
+            isLowBattery: false,
+            platform: 'ios',
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(RisaleNurAiApp(locator: locator));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Sor'));
+      await tester.pumpAndSettle();
+
+      // 1. Pre-typed text is preserved (appended, never overwritten) & Cancel reverts dictation
+      await tester.enterText(
+        find.byKey(const Key('guidance_narrative_input')),
+        'Sabır hakkında',
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('guidance_voice_input_button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('guidance_voice_active_panel')), findsOneWidget);
+      expect(find.byKey(const Key('guidance_voice_level_bars')), findsOneWidget);
+
+      speech.lastOnSoundLevel?.call(0.75);
+      speech.lastOnTranscript?.call('bir soru soracağım');
+      await tester.pumpAndSettle();
+      var input = tester.widget<TextField>(
+        find.byKey(const Key('guidance_narrative_input')),
+      );
+      expect(input.controller?.text, equals('Sabır hakkında bir soru soracağım'));
+
+      // Cancel (X) stops listening AND reverts session dictation back to base prefix
+      await tester.tap(find.byKey(const Key('guidance_voice_close_button')));
+      await tester.pumpAndSettle();
+      input = tester.widget<TextField>(
+        find.byKey(const Key('guidance_narrative_input')),
+      );
+      expect(input.controller?.text, equals('Sabır hakkında'));
+      expect(find.byKey(const Key('guidance_voice_active_panel')), findsNothing);
+
+      // 2. Done ("Bitir") stops listening AND preserves appended dictation
+      await tester.tap(find.byKey(const Key('guidance_voice_input_button')));
+      await tester.pumpAndSettle();
+      speech.lastOnTranscript?.call('detay verir misin');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('guidance_voice_done_button')));
+      await tester.pumpAndSettle();
+      input = tester.widget<TextField>(
+        find.byKey(const Key('guidance_narrative_input')),
+      );
+      expect(input.controller?.text, equals('Sabır hakkında detay verir misin'));
+      expect(find.byIcon(Icons.mic_none_rounded), findsOneWidget);
+
+      // 3. Typed completion phase immediately exits red recording UI even before native isListening clears
+      await tester.tap(find.byKey(const Key('guidance_voice_input_button')));
+      await tester.pumpAndSettle();
+      speech.lastOnPhaseChanged?.call(
+        VoiceInputPhase.completed,
+        'Sesli aktarım tamamlandı (yalnızca cihaz içi).',
+      );
+      await tester.pump();
+      expect(find.byKey(const Key('guidance_voice_active_panel')), findsNothing);
+      expect(find.byIcon(Icons.mic_none_rounded), findsOneWidget);
+      expect(
+        find.text('Sesli aktarım tamamlandı (yalnızca cihaz içi).'),
+        findsOneWidget,
+      );
+
+      // Auto-dismisses completion banner after 2.8s
+      await tester.pump(const Duration(seconds: 3));
+      expect(find.byKey(const Key('guidance_voice_status_text')), findsNothing);
+
+      // 4. Typed error phase immediately exits red recording UI and shows full unwrapped error message
+      await tester.tap(find.byKey(const Key('guidance_voice_input_button')));
+      await tester.pumpAndSettle();
+      const longErr =
+          'Cihaz içi çevrimdışı Türkçe ses paketi bulunamadı; gizlilik gereği buluta ses gönderilmedi.';
+      speech.lastOnPhaseChanged?.call(VoiceInputPhase.error, longErr);
+      await tester.pump();
+      expect(find.byKey(const Key('guidance_voice_active_panel')), findsNothing);
+      expect(find.byIcon(Icons.mic_none_rounded), findsOneWidget);
+      expect(find.text(longErr), findsOneWidget);
+
+      // Dismiss error bar
+      await tester.tap(find.byKey(const Key('guidance_voice_close_button')));
+      await tester.pumpAndSettle();
+      expect(find.text(longErr), findsNothing);
+
+      // 5. Focusing TextField while listening stops voice gracefully while keeping text
+      await tester.tap(find.byKey(const Key('guidance_voice_input_button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('guidance_voice_active_panel')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('guidance_narrative_input')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('guidance_voice_active_panel')), findsNothing);
+      expect(find.byIcon(Icons.mic_none_rounded), findsOneWidget);
+
+      // 6. Switching away from Sor tab in IndexedStack stops active voice listening cleanly
+      await tester.tap(find.byKey(const Key('guidance_voice_input_button')));
+      await tester.pumpAndSettle();
+      final stopsBeforeSwitch = speech.stopCalls;
+      await tester.tap(find.text('Kitaplar'));
+      await tester.pumpAndSettle();
+      expect(speech.stopCalls, greaterThan(stopsBeforeSwitch));
+      await tester.tap(find.text('Sor'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('guidance_voice_active_panel')), findsNothing);
       expect(find.byIcon(Icons.mic_none_rounded), findsOneWidget);
     },
   );
