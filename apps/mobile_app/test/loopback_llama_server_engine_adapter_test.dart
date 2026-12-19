@@ -128,4 +128,61 @@ void main() {
     expect(singleRes.isSuccess, isTrue);
     expect(sentModels.last, equals('nurai-local'));
   });
+
+  test('LoopbackLlamaServerEngineAdapter streams SSE choices delta chunks live', () async {
+    Map<String, Object?>? capturedPayload;
+    final mock = MockClient.streaming((request, bodyStream) async {
+      final bodyBytes = await bodyStream.toBytes();
+      if (request.url.path == '/v1/models') {
+        return http.StreamedResponse(
+          Stream<List<int>>.value(utf8.encode('{"data":[{"id":"nurai-instant"}]}')),
+          200,
+        );
+      }
+      capturedPayload =
+          jsonDecode(utf8.decode(bodyBytes)) as Map<String, Object?>;
+      final sseChunks = <List<int>>[
+        utf8.encode(
+          'data: {"choices":[{"delta":{"content":"{\\"reply\\":\\"Selam "}}]}\n\n',
+        ),
+        utf8.encode(
+          'data: {"choices":[{"delta":{"content":"dostum\\",\\"abstain\\":false}"}}]}\n\n',
+        ),
+        utf8.encode('data: [DONE]\n\n'),
+      ];
+      return http.StreamedResponse(
+        Stream<List<int>>.fromIterable(sseChunks),
+        200,
+        headers: const <String, String>{'content-type': 'text/event-stream'},
+      );
+    });
+
+    final adapter = LoopbackLlamaServerEngineAdapter(
+      baseUri: Uri.parse('http://127.0.0.1:8089/v1'),
+      modelNameProvider: () => 'nurai-instant',
+      client: mock,
+    );
+
+    final deltas = <String>[];
+    final res = await adapter.generateConversationalJsonStream(
+      systemInstruction: 'sys',
+      promptPayload: 'usr',
+      maxOutputTokens: 128,
+      onRawDelta: deltas.add,
+    );
+
+    expect(capturedPayload?['stream'], isTrue);
+    expect(
+      deltas,
+      equals(<String>[
+        '{"reply":"Selam ',
+        'dostum","abstain":false}',
+      ]),
+    );
+    expect(res.isSuccess, isTrue);
+    expect(
+      (res as Success<String, DomainFailure>).value,
+      equals('{"reply":"Selam dostum","abstain":false}'),
+    );
+  });
 }

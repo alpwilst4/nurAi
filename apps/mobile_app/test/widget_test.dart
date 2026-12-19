@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:core_domain/core_domain.dart';
@@ -10,6 +11,7 @@ import 'package:guidance_data/guidance_data.dart';
 import 'package:nurai_mobile/bootstrap.dart';
 import 'package:nurai_mobile/main.dart';
 import 'package:nurai_mobile/services/ai_provider_config.dart';
+import 'package:nurai_mobile/services/app_endpoints_config.dart';
 import 'package:nurai_mobile/services/native_device_runtime_bridge.dart';
 
 final class _FakeMultilingualCorpus implements CorpusReadPort {
@@ -550,6 +552,134 @@ void main() {
       expect(find.textContaining('Yeis ve Ümit Bölümü'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'GuidancePage renders live streaming assistant bubble with cursor before final verified lock-in',
+    (WidgetTester tester) async {
+      final chunk1Gate = Completer<void>();
+      final chunk2Gate = Completer<void>();
+      final finishGate = Completer<void>();
+
+      final engine = _ControlledStreamingEngine(
+        chunk1Gate: chunk1Gate,
+        chunk2Gate: chunk2Gate,
+        finishGate: finishGate,
+      );
+      final locator = MobileBootstrap.createLocator(
+        cloudProxyEngineOverride: engine,
+        endpointsConfig: AppEndpointsConfig(
+          cloudProxyBaseUri: Uri.parse('https://proxy.example.test'),
+        ),
+        isLocalReadyProvider: () => false,
+        telemetryOverride: const _HighRamTelemetry(),
+      );
+
+      await tester.pumpWidget(RisaleNurAiApp(locator: locator));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Sor'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const Key('guidance_narrative_input')),
+        'İşimi kaybettim, geçim korkusu ve umutsuzluk içindeyim.',
+      );
+      await tester.tap(find.byKey(const Key('guidance_submit_button')));
+      await tester.pump();
+      await tester.pump();
+
+      // Initially shows preparing indicator before first reply character arrives
+      expect(
+        find.text('Senin için külliyattan bakıp yanıt hazırlıyorum...'),
+        findsOneWidget,
+      );
+
+      // Release first chunk -> live streaming bubble + cursor appear immediately
+      chunk1Gate.complete();
+      await tester.pump();
+      await tester.pump();
+      expect(find.byKey(const Key('streaming_companion_bubble')), findsOneWidget);
+      expect(find.byKey(const Key('streaming_cursor')), findsOneWidget);
+      expect(find.text('Yazıyor…'), findsOneWidget);
+      expect(
+        find.textContaining('Yaşadığın bu darlığı içtenlikle anlıyorum.'),
+        findsOneWidget,
+      );
+
+      // Wait past 40ms Bloc throttle and release second chunk
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 55)),
+      );
+      chunk2Gate.complete();
+      await tester.pump();
+      await tester.pump();
+      expect(
+        find.textContaining('Bediüzzaman Said Nursî Hazretleri'),
+        findsOneWidget,
+      );
+
+      // Finish stream -> transitions seamlessly to verified companion bubble + source drawer
+      finishGate.complete();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('streaming_companion_bubble')), findsNothing);
+      expect(find.byKey(const Key('companion_bubble_0')), findsOneWidget);
+      expect(find.byKey(const Key('toggle_sources_0')), findsOneWidget);
+    },
+  );
+}
+
+final class _ControlledStreamingEngine
+    implements StreamingConversationalInferenceEnginePort {
+  _ControlledStreamingEngine({
+    required this.chunk1Gate,
+    required this.chunk2Gate,
+    required this.finishGate,
+  });
+
+  final Completer<void> chunk1Gate;
+  final Completer<void> chunk2Gate;
+  final Completer<void> finishGate;
+
+  @override
+  Future<Result<String, DomainFailure>> generateConstrainedJson({
+    required String systemInstruction,
+    required String promptPayload,
+    required String jsonGrammarSchema,
+    required int maxOutputTokens,
+  }) async =>
+      const Success<String, DomainFailure>('{"abstain":true}');
+
+  @override
+  Future<Result<String, DomainFailure>> generateConversationalJson({
+    required String systemInstruction,
+    required String promptPayload,
+    required int maxOutputTokens,
+    double temperature = 0.45,
+  }) async =>
+      const Success<String, DomainFailure>('{"abstain":true}');
+
+  @override
+  Future<Result<String, DomainFailure>> generateConversationalJsonStream({
+    required String systemInstruction,
+    required String promptPayload,
+    required int maxOutputTokens,
+    double temperature = 0.45,
+    required void Function(String rawDelta) onRawDelta,
+  }) async {
+    const c1 = '{"reply":"Yaşadığın bu darlığı içtenlikle anlıyorum. ';
+    const c2 =
+        'Bediüzzaman Said Nursî Hazretleri umutsuzluğa kapılmadan tevekküle sarılmayı öğütler.';
+    const c3 =
+        '","detected_theme_codes":["despair_and_hope"],"cited_passage_ids":["SYN-TR-YEIS-001"],"abstain":false}';
+
+    await chunk1Gate.future;
+    onRawDelta(c1);
+    await chunk2Gate.future;
+    onRawDelta(c2);
+    await finishGate.future;
+    onRawDelta(c3);
+    return const Success<String, DomainFailure>('$c1$c2$c3');
+  }
 }
 
 String _resolveSyntheticPackPath() {

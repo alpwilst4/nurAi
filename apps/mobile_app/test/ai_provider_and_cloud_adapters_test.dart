@@ -1206,4 +1206,179 @@ void main() {
       expect(modelsCalls, equals(2));
     },
   );
+
+  test(
+    'NurAiCloudProxyInferenceAdapter streams /v1/stream SSE deltas and falls back cleanly on 404 to /v1/generate',
+    () async {
+      final seenPaths = <String>[];
+      var simulateOldProxy404 = false;
+
+      final mock = MockClient.streaming((request, bodyStream) async {
+        await bodyStream.toBytes();
+        seenPaths.add(request.url.path);
+        if (request.url.path == '/v1/stream') {
+          if (simulateOldProxy404) {
+            return http.StreamedResponse(
+              Stream<List<int>>.value(utf8.encode('{"error":"not_found"}')),
+              404,
+            );
+          }
+          return http.StreamedResponse(
+            Stream<List<int>>.fromIterable(<List<int>>[
+              utf8.encode('data: {"delta":"{\\"reply\\":\\"Merhaba "}\n\n'),
+              utf8.encode('data: {"delta":"kardeşim\\",\\"abstain\\":false}"}\n\n'),
+              utf8.encode('data: {"done":true,"tier":"medium"}\n\n'),
+            ]),
+            200,
+            headers: const <String, String>{'content-type': 'text/event-stream'},
+          );
+        }
+        return http.StreamedResponse(
+          Stream<List<int>>.value(
+            utf8.encode(
+              jsonEncode(<String, Object?>{
+                'text': '{"reply":"Fallback cevap","abstain":false}',
+                'tier': 'medium',
+              }),
+            ),
+          ),
+          200,
+          headers: const <String, String>{'content-type': 'application/json'},
+        );
+      });
+
+      final adapter = NurAiCloudProxyInferenceAdapter(
+        baseUri: Uri.parse('https://nurai-ai-proxy.example.run.app'),
+        appToken: 'tok-stream',
+        tierProvider: () => ChatModelTier.medium,
+        deviceIdProvider: () async => 'dev-stream-001',
+        client: mock,
+      );
+
+      final deltas = <String>[];
+      final streamRes = await adapter.generateConversationalJsonStream(
+        systemInstruction: 'sys',
+        promptPayload: 'hello',
+        maxOutputTokens: 256,
+        onRawDelta: deltas.add,
+      );
+      expect(deltas, equals(<String>['{"reply":"Merhaba ', 'kardeşim","abstain":false}']));
+      expect(
+        (streamRes as Success<String, DomainFailure>).value,
+        equals('{"reply":"Merhaba kardeşim","abstain":false}'),
+      );
+
+      // Older proxy returning 404 on /v1/stream downgrades transparently to /v1/generate
+      simulateOldProxy404 = true;
+      final fallbackRes = await adapter.generateConversationalJsonStream(
+        systemInstruction: 'sys',
+        promptPayload: 'hello',
+        maxOutputTokens: 256,
+        onRawDelta: (_) {},
+      );
+      expect(
+        (fallbackRes as Success<String, DomainFailure>).value,
+        equals('{"reply":"Fallback cevap","abstain":false}'),
+      );
+      expect(seenPaths, equals(<String>['/v1/stream', '/v1/stream', '/v1/generate']));
+    },
+  );
+
+  test(
+    'OpenAiResponsesInferenceAdapter and SwitchableInferenceEngine stream SSE deltas live with pre-stream 429 fallback',
+    () async {
+      var failChatGptWith429 = false;
+      final mock = MockClient.streaming((request, bodyStream) async {
+        await bodyStream.toBytes();
+        if (request.url.path == '/v1/models') {
+          return http.StreamedResponse(
+            Stream<List<int>>.value(
+              utf8.encode(
+                jsonEncode(<String, Object?>{
+                  'models': <Map<String, Object?>>[
+                    <String, Object?>{'slug': 'gpt-6-luna', 'visibility': 'list'},
+                  ],
+                }),
+              ),
+            ),
+            200,
+          );
+        }
+        if (request.url.host == 'api.openai.com' &&
+            request.url.path == '/v1/responses') {
+          if (failChatGptWith429) {
+            return http.StreamedResponse(
+              Stream<List<int>>.value(
+                utf8.encode('{"error":{"message":"rate limit reached"}}'),
+              ),
+              429,
+            );
+          }
+          return http.StreamedResponse(
+            Stream<List<int>>.fromIterable(<List<int>>[
+              utf8.encode(
+                'data: {"type":"response.output_text.delta","delta":"{\\"reply\\":\\"Canlı "}\n\n',
+              ),
+              utf8.encode(
+                'data: {"type":"response.output_text.delta","delta":"ChatGPT akışı\\",\\"abstain\\":false}"}\n\n',
+              ),
+              utf8.encode('data: {"type":"response.completed","response":{}}\n\n'),
+            ]),
+            200,
+            headers: const <String, String>{'content-type': 'text/event-stream'},
+          );
+        }
+        if (request.url.path == '/v1/stream') {
+          return http.StreamedResponse(
+            Stream<List<int>>.fromIterable(<List<int>>[
+              utf8.encode('data: {"delta":"{\\"reply\\":\\"Yedek "}\n\n'),
+              utf8.encode('data: {"delta":"NurAI Bulut akışı\\",\\"abstain\\":false}"}\n\n'),
+              utf8.encode('data: {"done":true,"tier":"medium"}\n\n'),
+            ]),
+            200,
+            headers: const <String, String>{'content-type': 'text/event-stream'},
+          );
+        }
+        return http.StreamedResponse(Stream<List<int>>.value(utf8.encode('not found')), 404);
+      });
+
+      final controller = AiProviderController();
+      await controller.saveChatGptSession(accessToken: 'tok_stream_1');
+      final proxy = NurAiCloudProxyInferenceAdapter(
+        baseUri: Uri.parse('https://nurai-ai-proxy.example.run.app'),
+        appToken: 'tok',
+        tierProvider: () => controller.value.modelTier,
+        deviceIdProvider: () async => 'dev-1',
+        client: mock,
+      );
+      final router = SwitchableInferenceEngine(
+        localEngine: _LocalStubEngine(),
+        providerController: controller,
+        cloudProxyEngine: proxy,
+        httpClient: mock,
+      );
+
+      final chatDeltas = <String>[];
+      final res1 = await router.generateConversationalJsonStream(
+        systemInstruction: 'sys',
+        promptPayload: 'hi',
+        maxOutputTokens: 128,
+        onRawDelta: chatDeltas.add,
+      );
+      expect(chatDeltas.length, equals(2));
+      expect((res1 as Success<String, DomainFailure>).value, contains('Canlı ChatGPT akışı'));
+
+      // Pre-stream HTTP 429 on ChatGPT automatically falls back to streaming NurAI Bulut
+      failChatGptWith429 = true;
+      final fallbackDeltas = <String>[];
+      final res2 = await router.generateConversationalJsonStream(
+        systemInstruction: 'sys',
+        promptPayload: 'hi',
+        maxOutputTokens: 128,
+        onRawDelta: fallbackDeltas.add,
+      );
+      expect(fallbackDeltas.length, equals(2));
+      expect((res2 as Success<String, DomainFailure>).value, contains('Yedek NurAI Bulut akışı'));
+    },
+  );
 }
