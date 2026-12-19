@@ -57,11 +57,13 @@ class PlainTurkishExplanationBox extends StatelessWidget {
                 color: theme.colorScheme.secondary,
               ),
               const SizedBox(width: 6),
-              Text(
-                'Anlaşılır Türkçe Açıklama',
-                style: theme.textTheme.labelMedium?.copyWith(
-                  color: theme.colorScheme.secondary,
-                  fontWeight: FontWeight.w700,
+              Expanded(
+                child: Text(
+                  'Anlaşılır Türkçe Açıklama',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: theme.colorScheme.secondary,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
             ],
@@ -79,10 +81,12 @@ class PlainTurkishExplanationBox extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 8),
-                Text(
-                  'Günümüz Türkçesine sadeleştiriliyor...',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.outline,
+                Expanded(
+                  child: Text(
+                    'Günümüz Türkçesine sadeleştiriliyor...',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.outline,
+                    ),
                   ),
                 ),
               ],
@@ -106,26 +110,37 @@ class PlainTurkishExplanationBox extends StatelessWidget {
             ),
           if (!loading && terms.isNotEmpty) ...<Widget>[
             const SizedBox(height: 10),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: terms.map((entry) {
-                return ActionChip(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  label: Text(
-                    '${entry.headword}: ${_shorten(entry.shortGloss, 38)}',
-                    style: theme.textTheme.labelSmall,
-                  ),
-                  onPressed: () {
-                    if (onTapTerm != null) {
-                      onTapTerm!(entry);
-                    } else {
-                      _showGlossDialog(context, entry);
-                    }
-                  },
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final chipLabelMaxWidth =
+                    (constraints.maxWidth - 28).clamp(120.0, 420.0);
+                return Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: terms.map((entry) {
+                    return ActionChip(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      label: ConstrainedBox(
+                        constraints: BoxConstraints(maxWidth: chipLabelMaxWidth),
+                        child: Text(
+                          '${entry.headword}: ${_shorten(entry.shortGloss, 38)}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall,
+                        ),
+                      ),
+                      onPressed: () {
+                        if (onTapTerm != null) {
+                          onTapTerm!(entry);
+                        } else {
+                          _showGlossDialog(context, entry);
+                        }
+                      },
+                    );
+                  }).toList(growable: false),
                 );
-              }).toList(growable: false),
+              },
             ),
           ],
         ],

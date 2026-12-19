@@ -38,6 +38,7 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   final TextEditingController _searchController = TextEditingController();
+  final Object _searchTapRegionGroupId = Object();
   List<WorkSummary> _works = const <WorkSummary>[];
   List<VerifiedCitation> _searchHits = const <VerifiedCitation>[];
   bool _loadingWorks = true;
@@ -130,6 +131,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _runQuickSearch() async {
+    FocusManager.instance.primaryFocus?.unfocus();
     final q = _searchController.text.trim();
     if (q.isEmpty) {
       setState(() {
@@ -176,6 +178,7 @@ class _HomePageState extends State<HomePage> {
 
     return CalmContentFrame(
       child: ListView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         padding: const EdgeInsets.fromLTRB(20, 18, 20, 28),
         children: <Widget>[
           // Clean, minimal header
@@ -343,36 +346,43 @@ class _HomePageState extends State<HomePage> {
                     ),
                   ),
                   const SizedBox(height: 10),
-                  Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: TextField(
-                          key: const Key('home_quick_search_field'),
-                          controller: _searchController,
-                          textInputAction: TextInputAction.search,
-                          onSubmitted: (_) => _runQuickSearch(),
-                          decoration: InputDecoration(
-                            hintText: 'Kavram veya kelime ara (ör. tevekkül, sabır, yeis)',
-                            prefixIcon: const Icon(Icons.search_rounded),
-                            suffixIcon: _searchController.text.isNotEmpty
-                                ? IconButton(
-                                    icon: const Icon(Icons.close, size: 18),
-                                    onPressed: () {
-                                      _searchController.clear();
-                                      _runQuickSearch();
-                                    },
-                                  )
-                                : null,
+                  TapRegion(
+                    groupId: _searchTapRegionGroupId,
+                    child: Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: TextField(
+                            key: const Key('home_quick_search_field'),
+                            controller: _searchController,
+                            groupId: _searchTapRegionGroupId,
+                            autofocus: false,
+                            textInputAction: TextInputAction.search,
+                            onTapOutside: (_) =>
+                                FocusManager.instance.primaryFocus?.unfocus(),
+                            onSubmitted: (_) => _runQuickSearch(),
+                            decoration: InputDecoration(
+                              hintText: 'Kavram veya kelime ara (ör. tevekkül, sabır, yeis)',
+                              prefixIcon: const Icon(Icons.search_rounded),
+                              suffixIcon: _searchController.text.isNotEmpty
+                                  ? IconButton(
+                                      icon: const Icon(Icons.close, size: 18),
+                                      onPressed: () {
+                                        _searchController.clear();
+                                        _runQuickSearch();
+                                      },
+                                    )
+                                  : null,
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      FilledButton(
-                        key: const Key('home_quick_search_btn'),
-                        onPressed: _searching ? null : _runQuickSearch,
-                        child: const Text('Ara'),
-                      ),
-                    ],
+                        const SizedBox(width: 8),
+                        FilledButton(
+                          key: const Key('home_quick_search_btn'),
+                          onPressed: _searching ? null : _runQuickSearch,
+                          child: const Text('Ara'),
+                        ),
+                      ],
+                    ),
                   ),
                   if (_searching) ...<Widget>[
                     const SizedBox(height: 12),
@@ -446,10 +456,12 @@ class _HomePageState extends State<HomePage> {
                         size: 20,
                       ),
                       const SizedBox(width: 8),
-                      Text(
-                        'Bir Durum Anlat veya Soru Sor',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
+                      Expanded(
+                        child: Text(
+                          'Bir Durum Anlat veya Soru Sor',
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ),
                     ],

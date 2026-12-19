@@ -155,6 +155,7 @@ class _LibraryPageState extends State<LibraryPage> {
     return CalmContentFrame(
       maxWidth: 960,
       child: ListView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         padding: const EdgeInsets.fromLTRB(20, 18, 20, 28),
         children: <Widget>[
           Row(
@@ -218,6 +219,10 @@ class _LibraryPageState extends State<LibraryPage> {
           TextField(
             key: const Key('library_search_input'),
             controller: _searchController,
+            autofocus: false,
+            textInputAction: TextInputAction.search,
+            onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
+            onSubmitted: (_) => FocusManager.instance.primaryFocus?.unfocus(),
             onChanged: (v) => setState(() => _searchQuery = v),
             decoration: InputDecoration(
               hintText: 'Kitap adı ara (ör. Sözler, Hastalar, Mektubat)',
