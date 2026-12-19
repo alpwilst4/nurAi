@@ -39,7 +39,7 @@ final class SwitchableInferenceEngine
         }
         return OpenAiResponsesInferenceAdapter(
           tokenProvider: _resolveFreshChatGptToken,
-          modelResolver: _resolveChatGptModelSlug,
+          targetResolver: _resolveChatGptModelTarget,
           client: _httpClient,
         );
       case AiProviderMode.byokApiKey:
@@ -66,7 +66,9 @@ final class SwitchableInferenceEngine
     }
   }
 
-  Future<String> _resolveChatGptModelSlug(String accessToken) async {
+  Future<ChatGptModelTarget> _resolveChatGptModelTarget(
+    String accessToken,
+  ) async {
     final cfg = _providerController.value;
     var catalog = _cachedChatGptSlugs;
     if (catalog == null || catalog.isEmpty) {
@@ -78,22 +80,24 @@ final class SwitchableInferenceEngine
       }
     }
     if (catalog != null && catalog.isNotEmpty) {
-      final selected = AiProviderSettings.selectChatGptSlugForTier(
+      final selected = AiProviderSettings.selectChatGptTargetForTier(
         catalog,
         cfg.modelTier,
-        fallback: cfg.effectiveChatGptModel,
       );
       if (cfg.chatGptModel.trim().isEmpty) {
         await _providerController.saveChatGptSession(
           accessToken: accessToken,
-          model: selected,
+          model: selected.modelSlug,
           switchToChatGpt: false,
         );
       }
       return selected;
     }
-    final current = cfg.chatGptModel.trim();
-    return current.isNotEmpty ? current : 'gpt-5-mini';
+    return AiProviderSettings.selectChatGptTargetForTier(
+      const <String>[],
+      cfg.modelTier,
+      fallback: cfg.chatGptModel,
+    );
   }
 
   Future<String?> _resolveFreshChatGptToken() async {

@@ -387,7 +387,105 @@ void main() {
         equals('nurai-high'),
       );
 
-      // ChatGPT /v1/models tier selection
+      // UI label for High stays anonymous
+      expect(AiProviderSettings.tierLabel(ChatModelTier.high), equals('High'));
+
+      // ChatGPT /v1/models tier selection capped at gpt-6.2-sol (medium) for High
+      const solCatalog = <String>['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-luna'];
+      final instantSol = AiProviderSettings.selectChatGptTargetForTier(
+        solCatalog,
+        ChatModelTier.instant,
+      );
+      expect(instantSol.modelSlug, equals('gpt-6-luna'));
+      expect(instantSol.reasoningEffort, isNull);
+      final mediumSol = AiProviderSettings.selectChatGptTargetForTier(
+        solCatalog,
+        ChatModelTier.medium,
+      );
+      expect(mediumSol.modelSlug, equals('gpt-6.2-sol'));
+      expect(mediumSol.reasoningEffort, equals('low'));
+      final highSol = AiProviderSettings.selectChatGptTargetForTier(
+        solCatalog,
+        ChatModelTier.high,
+      );
+      expect(highSol.modelSlug, equals('gpt-6.2-sol'));
+      expect(highSol.reasoningEffort, equals('medium'));
+
+      // Catalog with intermediate gpt-6.2-sol-fast
+      const fastCatalog = <String>[
+        'gpt-6.2-astra',
+        'gpt-6.2-sol',
+        'gpt-6.2-sol-fast',
+        'gpt-6-luna',
+      ];
+      expect(
+        AiProviderSettings.selectChatGptTargetForTier(
+          fastCatalog,
+          ChatModelTier.instant,
+        ).modelSlug,
+        equals('gpt-6-luna'),
+      );
+      final midFast = AiProviderSettings.selectChatGptTargetForTier(
+        fastCatalog,
+        ChatModelTier.medium,
+      );
+      expect(midFast.modelSlug, equals('gpt-6.2-sol-fast'));
+      expect(midFast.reasoningEffort, equals('low'));
+      final highFast = AiProviderSettings.selectChatGptTargetForTier(
+        fastCatalog,
+        ChatModelTier.high,
+      );
+      expect(highFast.modelSlug, equals('gpt-6.2-sol'));
+      expect(highFast.reasoningEffort, equals('medium'));
+
+      // Catalog with nano + mini + sol + astra
+      const miniNanoCatalog = <String>[
+        'gpt-6.2-astra',
+        'gpt-6.2-sol',
+        'gpt-5.4-mini',
+        'gpt-5.4-nano',
+      ];
+      final instantNano = AiProviderSettings.selectChatGptTargetForTier(
+        miniNanoCatalog,
+        ChatModelTier.instant,
+      );
+      expect(instantNano.modelSlug, equals('gpt-5.4-nano'));
+      expect(instantNano.reasoningEffort, isNull);
+      final mediumMini = AiProviderSettings.selectChatGptTargetForTier(
+        miniNanoCatalog,
+        ChatModelTier.medium,
+      );
+      expect(mediumMini.modelSlug, equals('gpt-5.4-mini'));
+      expect(mediumMini.reasoningEffort, isNull);
+      final highMini = AiProviderSettings.selectChatGptTargetForTier(
+        miniNanoCatalog,
+        ChatModelTier.high,
+      );
+      expect(highMini.modelSlug, equals('gpt-6.2-sol'));
+      expect(highMini.reasoningEffort, equals('medium'));
+
+      // Single gpt-6.2-sol catalog never sends reasoning.effort="none"
+      const onlySol = <String>['gpt-6.2-sol'];
+      final instantOnlySol = AiProviderSettings.selectChatGptTargetForTier(
+        onlySol,
+        ChatModelTier.instant,
+      );
+      expect(instantOnlySol.modelSlug, equals('gpt-6.2-sol'));
+      expect(instantOnlySol.reasoningEffort, equals('low'));
+      final mediumOnlySol = AiProviderSettings.selectChatGptTargetForTier(
+        onlySol,
+        ChatModelTier.medium,
+      );
+      expect(mediumOnlySol.modelSlug, equals('gpt-6.2-sol'));
+      expect(mediumOnlySol.reasoningEffort, equals('low'));
+      final highOnlySol = AiProviderSettings.selectChatGptTargetForTier(
+        onlySol,
+        ChatModelTier.high,
+      );
+      expect(highOnlySol.modelSlug, equals('gpt-6.2-sol'));
+      expect(highOnlySol.reasoningEffort, equals('medium'));
+
+      // Legacy gpt-5 catalog caps out below pro flagships
       const catalog = <String>['gpt-5', 'gpt-5-mini', 'gpt-5-pro'];
       expect(
         AiProviderSettings.selectChatGptSlugForTier(catalog, ChatModelTier.instant),
@@ -399,8 +497,22 @@ void main() {
       );
       expect(
         AiProviderSettings.selectChatGptSlugForTier(catalog, ChatModelTier.high),
-        equals('gpt-5-pro'),
+        equals('gpt-5'),
       );
+
+      // Empty catalog defaults cleanly up to gpt-6.2-sol (medium)
+      final emptyHigh = AiProviderSettings.selectChatGptTargetForTier(
+        const <String>[],
+        ChatModelTier.high,
+      );
+      expect(emptyHigh.modelSlug, equals('gpt-6.2-sol'));
+      expect(emptyHigh.reasoningEffort, equals('medium'));
+      final emptyInstant = AiProviderSettings.selectChatGptTargetForTier(
+        const <String>[],
+        ChatModelTier.instant,
+      );
+      expect(emptyInstant.modelSlug, equals('gpt-6-luna'));
+      expect(emptyInstant.reasoningEffort, isNull);
 
       // BYOK auto-tiering when user has not entered a custom override
       await reloaded.saveByokConfig(vendor: ByokVendor.gemini, apiKey: 'AIza-x');
@@ -538,6 +650,98 @@ void main() {
             .message,
         contains('kapatıldı'),
       );
+    },
+  );
+
+  test(
+    'SwitchableInferenceEngine sends gpt-6.2-sol with reasoning.effort=medium on High, omits reasoning on Instant, and retries cleanly on HTTP 400 reasoning error',
+    () async {
+      final seenPayloads = <Map<String, Object?>>[];
+      var failFirstWithReasoningError = false;
+
+      final mockHttp = MockClient((req) async {
+        if (req.url.path == '/v1/models') {
+          return http.Response(
+            jsonEncode(<String, Object?>{
+              'models': <Map<String, Object?>>[
+                <String, Object?>{'slug': 'gpt-6.2-astra', 'visibility': 'list'},
+                <String, Object?>{'slug': 'gpt-6.2-sol', 'visibility': 'list'},
+                <String, Object?>{'slug': 'gpt-6-luna', 'visibility': 'list'},
+              ],
+            }),
+            200,
+          );
+        }
+        if (req.url.path == '/v1/responses') {
+          final body = jsonDecode(req.body) as Map<String, Object?>;
+          seenPayloads.add(body);
+          if (failFirstWithReasoningError && body.containsKey('reasoning')) {
+            failFirstWithReasoningError = false;
+            return http.Response(
+              jsonEncode(<String, Object?>{
+                'error': <String, Object?>{
+                  'code': 'unsupported_parameter',
+                  'message': 'reasoning.effort is not supported for this model',
+                },
+              }),
+              400,
+            );
+          }
+          return http.Response(
+            'data: {"type":"response.output_text.delta","delta":"{\\"reply\\":\\"ok\\"}"}\n\n',
+            200,
+            headers: const <String, String>{'content-type': 'text/event-stream'},
+          );
+        }
+        return http.Response('not found', 404);
+      });
+
+      final controller = AiProviderController();
+      await controller.saveChatGptSession(accessToken: 'tok_sol_test');
+      final router = SwitchableInferenceEngine(
+        localEngine: _LocalStubEngine(),
+        providerController: controller,
+        httpClient: mockHttp,
+      );
+
+      // 1. High -> gpt-6.2-sol + reasoning.effort = medium (astra excluded!)
+      await controller.setModelTier(ChatModelTier.high);
+      final highRes = await router.generateConversationalJson(
+        systemInstruction: 'sys',
+        promptPayload: 'hi',
+        maxOutputTokens: 64,
+      );
+      expect(highRes.isSuccess, isTrue);
+      expect(seenPayloads.last['model'], equals('gpt-6.2-sol'));
+      expect(
+        seenPayloads.last['reasoning'],
+        equals(<String, Object?>{'effort': 'medium'}),
+      );
+
+      // 2. Instant -> gpt-6-luna, reasoning omitted
+      await controller.setModelTier(ChatModelTier.instant);
+      final instRes = await router.generateConversationalJson(
+        systemInstruction: 'sys',
+        promptPayload: 'hi',
+        maxOutputTokens: 64,
+      );
+      expect(instRes.isSuccess, isTrue);
+      expect(seenPayloads.last['model'], equals('gpt-6-luna'));
+      expect(seenPayloads.last.containsKey('reasoning'), isFalse);
+
+      // 3. HTTP 400 mentioning reasoning.effort -> retries once without reasoning and succeeds
+      await controller.setModelTier(ChatModelTier.high);
+      failFirstWithReasoningError = true;
+      seenPayloads.clear();
+      final retryRes = await router.generateConversationalJson(
+        systemInstruction: 'sys',
+        promptPayload: 'hi',
+        maxOutputTokens: 64,
+      );
+      expect(retryRes.isSuccess, isTrue);
+      expect(seenPayloads.length, equals(2));
+      expect(seenPayloads.first['reasoning'], equals(<String, Object?>{'effort': 'medium'}));
+      expect(seenPayloads.last.containsKey('reasoning'), isFalse);
     },
   );
 }
