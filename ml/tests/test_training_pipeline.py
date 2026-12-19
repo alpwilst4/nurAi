@@ -489,6 +489,110 @@ class TrainingPipelineTests(unittest.TestCase):
         for cell in code_cells:
             ast.parse("".join(cell["source"]))
 
+    def test_compute_corpus_embeddings_reuses_unchanged_vectors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            v1_bundle = {
+                "rights": [{"edition_id": "ED-1", "allow_vector_index": True}],
+                "passages": [
+                    {
+                        "passage_id": "P-1",
+                        "edition_id": "ED-1",
+                        "chapter_path": "Sözler",
+                        "original_text": "Değişmeyen pasaj metni.",
+                    },
+                    {
+                        "passage_id": "P-2",
+                        "edition_id": "ED-1",
+                        "chapter_path": "Mektubat",
+                        "original_text": "Eski kısa metin.",
+                    },
+                ],
+            }
+            v1_bundle_path = tmp_path / "v1_bundle.json"
+            v1_emb_path = tmp_path / "v1_emb.json"
+            v1_bundle_path.write_text(json.dumps(v1_bundle, ensure_ascii=False), "utf-8")
+
+            subprocess.check_call(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts" / "compute_corpus_embeddings.py"),
+                    "--corpus-json",
+                    str(v1_bundle_path),
+                    "--out-json",
+                    str(v1_emb_path),
+                    "--model-rev",
+                    "test-rev-v1",
+                    "--dim",
+                    "32",
+                    "--mock",
+                ]
+            )
+            v1_emb = json.loads(v1_emb_path.read_text("utf-8"))
+            # Put a sentinel vector on P-1 and P-2 so we can prove reuse vs re-encode.
+            sentinel_p1 = "AQID" * 11
+            sentinel_p2 = "BAUG" * 11
+            v1_emb["vectors_b64"]["P-1"] = sentinel_p1
+            v1_emb["vectors_b64"]["P-2"] = sentinel_p2
+            v1_emb_path.write_text(json.dumps(v1_emb, ensure_ascii=False), "utf-8")
+
+            v2_bundle = {
+                "rights": [{"edition_id": "ED-1", "allow_vector_index": True}],
+                "passages": [
+                    {
+                        "passage_id": "P-1",
+                        "edition_id": "ED-1",
+                        "chapter_path": "Sözler",
+                        "original_text": "Değişmeyen pasaj metni.",
+                    },
+                    {
+                        "passage_id": "P-2",
+                        "edition_id": "ED-1",
+                        "chapter_path": "Mektubat",
+                        "original_text": "Güncellenmiş daha uzun metin.",
+                    },
+                    {
+                        "passage_id": "P-3",
+                        "edition_id": "ED-1",
+                        "chapter_path": "Cevşen",
+                        "original_text": "Yeni eklenen bâb.",
+                    },
+                ],
+            }
+            v2_bundle_path = tmp_path / "v2_bundle.json"
+            v2_emb_path = tmp_path / "v2_emb.json"
+            v2_bundle_path.write_text(json.dumps(v2_bundle, ensure_ascii=False), "utf-8")
+
+            stdout = subprocess.check_output(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts" / "compute_corpus_embeddings.py"),
+                    "--corpus-json",
+                    str(v2_bundle_path),
+                    "--out-json",
+                    str(v2_emb_path),
+                    "--reuse-bundle-json",
+                    str(v1_bundle_path),
+                    "--reuse-embeddings-json",
+                    str(v1_emb_path),
+                    "--model-rev",
+                    "test-rev-v1",
+                    "--dim",
+                    "32",
+                    "--mock",
+                ],
+                text=True,
+            )
+            rep = json.loads(stdout)
+            self.assertEqual(rep["passage_count"], 3)
+            self.assertEqual(rep["reused_count"], 1)
+            self.assertEqual(rep["encoded_count"], 2)
+
+            v2_emb = json.loads(v2_emb_path.read_text("utf-8"))
+            self.assertEqual(v2_emb["vectors_b64"]["P-1"], sentinel_p1)
+            self.assertNotEqual(v2_emb["vectors_b64"]["P-2"], sentinel_p2)
+            self.assertIn("P-3", v2_emb["vectors_b64"])
+
     def test_teacher_v2b_prompt_parity_think_strip_and_chat_template_fallback(self) -> None:
         from build_closed_world_dataset import MAX_PASSAGE_CONTEXT_CHARS
         from teacher_draft_generator import (  # type: ignore

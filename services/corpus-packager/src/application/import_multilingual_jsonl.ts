@@ -19,6 +19,7 @@ export interface ImportMultilingualJsonlParams {
   readonly allowAudioSynthesis?: boolean;
   readonly ontologyJsonPath?: string;
   readonly maxLinksPerTheme?: number;
+  readonly includeSupplemental?: boolean;
 }
 
 interface RawOntologyTheme {
@@ -59,6 +60,181 @@ interface RawTermAlignmentRow {
   readonly term_en?: string;
   readonly category?: string;
   readonly notes?: string;
+}
+
+interface RawTalikatRow {
+  readonly id?: string;
+  readonly lang?: string;
+  readonly book_slug?: string;
+  readonly book_title?: string;
+  readonly page_number?: number;
+  readonly is_fallback?: boolean;
+  readonly text?: string;
+}
+
+interface RawCevsenRow {
+  readonly id?: string;
+  readonly bab_number?: number;
+  readonly arabic_text?: string;
+  readonly turkish_text?: string;
+  readonly transliteration?: string;
+}
+
+interface RawEvradSupplementRow {
+  readonly id?: string;
+  readonly book_slug?: string;
+  readonly book_title?: string;
+  readonly page_number?: number;
+  readonly text?: string;
+}
+
+interface RawCompleteBookRow {
+  readonly id?: string;
+  readonly lang?: string;
+  readonly book_slug?: string;
+  readonly book_title?: string;
+  readonly section_index?: number;
+  readonly post_id?: number;
+  readonly section_title?: string;
+  readonly is_fallback?: boolean;
+  readonly text?: string;
+}
+
+const EN_COMPLETE_SLUG_MAP: Record<string, { slug: string; defaultTitle?: string }> = {
+  'al-mathnawi-al-nuri': { slug: 'mesnevi_i_nuriye' },
+  'emirdag-letters': { slug: 'emirdag_lahikasi' },
+  'official-biography': { slug: 'tarihce_i_hayat' },
+  'rational-arguments': { slug: 'muhakemat' },
+  'signs-of-miraculousness': { slug: 'i_sarat_ul_i_caz' },
+  'ramadan-frugality-thanksgiving': { slug: 'ramazan_i_ktisad_ve_sukur_risaleleri' },
+  'gleams-of-truth': {
+    slug: 'gleams_of_truth',
+    defaultTitle: 'Gleams of Truth (Hakikat Çekirdekleri / Lemaat)',
+  },
+  'the-damascus-sermon': { slug: 'hutbe_i_samiye' },
+  'a-guide-for-youth': { slug: 'genclik_rehberi' },
+  'staff-of-moses': { slug: 'asa_yi_musa' },
+  'comparisons-of-belief-and-disbelief': { slug: 'i_man_kufur_muvazeneleri' },
+};
+
+const AR_COMPLETE_SLUG_MAP: Record<string, { slug: string; defaultTitle?: string }> = {
+  mesnevi_al_arabi_al_nuri_ar: { slug: 'mesnevi_i_nuriye' },
+  melahik_lahikalar_ar: {
+    slug: 'melahik_lahikalar',
+    defaultTitle: 'الملاحق (Lâhikalar)',
+  },
+  sire_zatiye_ar: {
+    slug: 'sire_zatiye',
+    defaultTitle: 'سيرة ذاتية (Sîre-i Zâtiye)',
+  },
+  isarat_ul_icaz_ar: { slug: 'i_sarat_ul_i_caz' },
+  sire_bediuzzaman_ar: { slug: 'tarihce_i_hayat' },
+  saykal_ul_islam_ar: { slug: 'saykal_ul_i_slam' },
+  kelimat_sozler_ar: { slug: 'sozler' },
+  lemaat_lemalar_ar: { slug: 'lem_alar' },
+  mektubat_ar: { slug: 'mektubat' },
+  suaat_sualar_ar: { slug: 'sualar' },
+};
+
+function splitLongText(text: string, maxChars = 6000): string[] {
+  const cleaned = text.trim();
+  if (cleaned.length <= maxChars) return cleaned ? [cleaned] : [];
+
+  const chunks: string[] = [];
+  const paragraphs = cleaned.split(/\n{2,}/);
+  let current = '';
+
+  const flushCurrent = (): void => {
+    const trimmed = current.trim();
+    if (trimmed) chunks.push(trimmed);
+    current = '';
+  };
+
+  for (const rawPara of paragraphs) {
+    const para = rawPara.trim();
+    if (!para) continue;
+
+    if (para.length > maxChars) {
+      flushCurrent();
+      const lines = para.split('\n');
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        if (line.length > maxChars) {
+          flushCurrent();
+          for (let offset = 0; offset < line.length; offset += maxChars) {
+            const slice = line.slice(offset, offset + maxChars).trim();
+            if (slice) chunks.push(slice);
+          }
+        } else if (current.length + line.length + 1 > maxChars && current) {
+          flushCurrent();
+          current = line;
+        } else {
+          current = current ? `${current}\n${line}` : line;
+        }
+      }
+      flushCurrent();
+      continue;
+    }
+
+    if (current.length + para.length + 2 > maxChars && current) {
+      flushCurrent();
+      current = para;
+    } else {
+      current = current ? `${current}\n\n${para}` : para;
+    }
+  }
+  flushCurrent();
+  return chunks;
+}
+
+function mergeSupplementalByCharThreshold(
+  targetRows: RawSectionRow[],
+  supplementalBySlug: Map<string, RawSectionRow[]>,
+  allSlugsSet: Set<string>,
+  bookTitleBySlug: Map<string, string>,
+  lang: string,
+  titleBySlug: Map<string, string>,
+): RawSectionRow[] {
+  if (supplementalBySlug.size === 0) return targetRows;
+
+  const existingCharsBySlug = new Map<string, number>();
+  for (const row of targetRows) {
+    const slug = (row.book_slug ?? row.book ?? '').trim();
+    if (!slug) continue;
+    existingCharsBySlug.set(
+      slug,
+      (existingCharsBySlug.get(slug) ?? 0) + (row.text ?? '').length,
+    );
+  }
+
+  const replaceSlugs = new Set<string>();
+  const addRows: RawSectionRow[] = [];
+
+  for (const [slug, suppRows] of supplementalBySlug.entries()) {
+    if (suppRows.length === 0) continue;
+    const suppChars = suppRows.reduce((acc, r) => acc + (r.text ?? '').length, 0);
+    const existingChars = existingCharsBySlug.get(slug) ?? 0;
+
+    if (existingChars === 0 || suppChars > existingChars * 1.5) {
+      if (existingChars > 0) {
+        replaceSlugs.add(slug);
+      }
+      addRows.push(...suppRows);
+      allSlugsSet.add(slug);
+      const suppTitle = (titleBySlug.get(slug) ?? '').trim();
+      if (suppTitle && (lang === 'tr' || !bookTitleBySlug.has(slug))) {
+        bookTitleBySlug.set(slug, suppTitle);
+      }
+    }
+  }
+
+  if (replaceSlugs.size === 0 && addRows.length === 0) return targetRows;
+  const kept = targetRows.filter((row) => {
+    const slug = (row.book_slug ?? row.book ?? '').trim();
+    return !replaceSlugs.has(slug);
+  });
+  return [...kept, ...addRows];
 }
 
 function readJsonlLines<T>(filePath: string): T[] {
@@ -138,6 +314,246 @@ export function importMultilingualJsonlToBundle(
     sectionsByLang.set(lang, cleanRows);
   }
 
+  if (params.includeSupplemental === true) {
+    const langSet = new Set(langs);
+    const trRows = sectionsByLang.get('tr') ?? [];
+    const arRows = sectionsByLang.get('ar') ?? [];
+    const enRows = sectionsByLang.get('en') ?? [];
+    const suppTrBySlug = new Map<string, RawSectionRow[]>();
+    const suppTrTitles = new Map<string, string>();
+    const suppArBySlug = new Map<string, RawSectionRow[]>();
+    const suppArTitles = new Map<string, string>();
+    const suppEnBySlug = new Map<string, RawSectionRow[]>();
+    const suppEnTitles = new Map<string, string>();
+
+    const pushSupp = (
+      map: Map<string, RawSectionRow[]>,
+      titleMap: Map<string, string>,
+      slug: string,
+      title: string,
+      row: RawSectionRow,
+    ): void => {
+      let list = map.get(slug);
+      if (!list) {
+        list = [];
+        map.set(slug, list);
+      }
+      list.push(row);
+      if (title && !titleMap.has(slug)) {
+        titleMap.set(slug, title);
+      }
+    };
+
+    // 1. Turkish Ta'likat (tr/talikat/talikat_tr.jsonl)
+    if (langSet.has('tr')) {
+      const talikatPath = join(params.inputDir, 'tr', 'talikat', 'talikat_tr.jsonl');
+      if (existsSync(talikatPath)) {
+        const talikatTitle = "Ta'lîkât (Bir Mantık Şaheseri)";
+        for (const row of readJsonlLines<RawTalikatRow>(talikatPath)) {
+          if (row.is_fallback === true) continue;
+          const text = (row.text ?? '').trim();
+          if (!text) continue;
+          const pageNo = row.page_number ?? 0;
+          const title = (row.book_title ?? talikatTitle).trim() || talikatTitle;
+          pushSupp(suppTrBySlug, suppTrTitles, 'talikat', title, {
+            id: row.id ?? `talikat::p${pageNo}`,
+            book_slug: 'talikat',
+            book_title: title,
+            unit: "Ta'lîkât",
+            section_index: pageNo,
+            section_title: pageNo > 0 ? `Sayfa ${pageNo}` : 'Giriş',
+            section_id: pageNo > 0 ? `Sayfa ${pageNo}` : undefined,
+            lang: 'tr',
+            is_fallback: false,
+            text,
+          });
+        }
+      }
+    }
+
+    // 2. Buyuk Cevsen (evrad/cevsen.jsonl) -> TR + AR aligned by bab_number
+    const cevsenPath = join(params.inputDir, 'evrad', 'cevsen.jsonl');
+    if (existsSync(cevsenPath) && (langSet.has('tr') || langSet.has('ar'))) {
+      const cevsenTitle = "Büyük Cevşenü'l-Kebîr";
+      for (const row of readJsonlLines<RawCevsenRow>(cevsenPath)) {
+        const babNo = row.bab_number ?? 0;
+        const alignKey = `buyuk_cevsen::bab_${babNo}`;
+        if (langSet.has('tr')) {
+          const translit = (row.transliteration ?? '').trim();
+          const trMean = (row.turkish_text ?? '').trim();
+          const trCombined = [translit, trMean].filter(Boolean).join('\n\n');
+          if (trCombined) {
+            pushSupp(suppTrBySlug, suppTrTitles, 'buyuk_cevsen', cevsenTitle, {
+              id: `${row.id ?? alignKey}::tr`,
+              book_slug: 'buyuk_cevsen',
+              book_title: cevsenTitle,
+              unit: 'Büyük Cevşen',
+              section_index: babNo,
+              section_title: `${babNo}. Bâb`,
+              section_id: `${babNo}. Bâb`,
+              align_key: alignKey,
+              lang: 'tr',
+              is_fallback: false,
+              text: trCombined,
+            });
+          }
+        }
+        if (langSet.has('ar')) {
+          const arText = (row.arabic_text ?? '').trim();
+          if (arText) {
+            pushSupp(suppArBySlug, suppArTitles, 'buyuk_cevsen', cevsenTitle, {
+              id: `${row.id ?? alignKey}::ar`,
+              book_slug: 'buyuk_cevsen',
+              book_title: cevsenTitle,
+              unit: 'الجوشن الكبير',
+              section_index: babNo,
+              section_title: `الباب ${babNo}`,
+              section_id: `الباب ${babNo}`,
+              align_key: alignKey,
+              lang: 'ar',
+              is_fallback: false,
+              text: arText,
+            });
+          }
+        }
+      }
+    }
+
+    // 3. Buyuk Cevsen Ekleri (evrad/buyuk_cevsen_ekleri.jsonl) -> 10 prayer works (TR)
+    const eklerPath = join(params.inputDir, 'evrad', 'buyuk_cevsen_ekleri.jsonl');
+    if (langSet.has('tr') && existsSync(eklerPath)) {
+      for (const row of readJsonlLines<RawEvradSupplementRow>(eklerPath)) {
+        const slug = (row.book_slug ?? '').trim();
+        const text = (row.text ?? '').trim();
+        if (!slug || !text) continue;
+        const title = (row.book_title ?? slug).trim() || slug;
+        const pageNo = row.page_number ?? 0;
+        pushSupp(suppTrBySlug, suppTrTitles, slug, title, {
+          id: row.id ?? `${slug}::p${pageNo}`,
+          book_slug: slug,
+          book_title: title,
+          unit: title,
+          section_index: pageNo,
+          section_title: pageNo > 0 ? `Sayfa ${pageNo}` : 'Giriş',
+          section_id: pageNo > 0 ? `Sayfa ${pageNo}` : undefined,
+          lang: 'tr',
+          is_fallback: false,
+          text,
+        });
+      }
+    }
+
+    // 4. English complete books (en/complete_books.jsonl)
+    const enCompletePath = join(params.inputDir, 'en', 'complete_books.jsonl');
+    if (langSet.has('en') && existsSync(enCompletePath)) {
+      const seqBySlug = new Map<string, number>();
+      for (const row of readJsonlLines<RawCompleteBookRow>(enCompletePath)) {
+        if (row.is_fallback === true) continue;
+        const rawSlug = (row.book_slug ?? '').trim();
+        const rawText = (row.text ?? '').trim();
+        if (!rawSlug || !rawText) continue;
+        const mapped = EN_COMPLETE_SLUG_MAP[rawSlug] ?? { slug: rawSlug };
+        const slug = mapped.slug;
+        const title = (mapped.defaultTitle ?? row.book_title ?? slug).trim() || slug;
+        const baseTitle = (row.section_title ?? '').trim() || 'Section';
+        const parts = splitLongText(rawText, 6000);
+        for (let partIdx = 0; partIdx < parts.length; partIdx++) {
+          const nextSeq = (seqBySlug.get(slug) ?? 0) + 1;
+          seqBySlug.set(slug, nextSeq);
+          const partSuffix = parts.length > 1 ? ` (Part ${partIdx + 1})` : '';
+          const sectionTitle = `${baseTitle}${partSuffix}`;
+          pushSupp(suppEnBySlug, suppEnTitles, slug, title, {
+            id: parts.length > 1 ? `${row.id ?? slug}::part_${partIdx + 1}` : row.id,
+            book_slug: slug,
+            book_title: title,
+            unit: title,
+            section_index: nextSeq,
+            section_title: sectionTitle,
+            section_id: sectionTitle,
+            lang: 'en',
+            is_fallback: false,
+            text: parts[partIdx],
+          });
+        }
+      }
+    }
+
+    // 5. Arabic complete books (ar/complete_rasaelalnour.jsonl)
+    const arCompletePath = join(params.inputDir, 'ar', 'complete_rasaelalnour.jsonl');
+    if (langSet.has('ar') && existsSync(arCompletePath)) {
+      const seqBySlug = new Map<string, number>();
+      for (const row of readJsonlLines<RawCompleteBookRow>(arCompletePath)) {
+        if (row.is_fallback === true) continue;
+        const rawSlug = (row.book_slug ?? '').trim();
+        const rawText = (row.text ?? '').trim();
+        if (!rawSlug || !rawText) continue;
+        const mapped = AR_COMPLETE_SLUG_MAP[rawSlug] ?? { slug: rawSlug };
+        const slug = mapped.slug;
+        const title = (mapped.defaultTitle ?? row.book_title ?? slug).trim() || slug;
+        const baseTitle = (row.section_title ?? '').trim() || 'قسم';
+        const parts = splitLongText(rawText, 6000);
+        for (let partIdx = 0; partIdx < parts.length; partIdx++) {
+          const nextSeq = (seqBySlug.get(slug) ?? 0) + 1;
+          seqBySlug.set(slug, nextSeq);
+          const partSuffix = parts.length > 1 ? ` (${partIdx + 1})` : '';
+          const sectionTitle = `${baseTitle}${partSuffix}`;
+          pushSupp(suppArBySlug, suppArTitles, slug, title, {
+            id: parts.length > 1 ? `${row.id ?? slug}::part_${partIdx + 1}` : row.id,
+            book_slug: slug,
+            book_title: title,
+            unit: title,
+            section_index: nextSeq,
+            section_title: sectionTitle,
+            section_id: sectionTitle,
+            lang: 'ar',
+            is_fallback: false,
+            text: parts[partIdx],
+          });
+        }
+      }
+    }
+
+    if (langSet.has('tr')) {
+      sectionsByLang.set(
+        'tr',
+        mergeSupplementalByCharThreshold(
+          trRows,
+          suppTrBySlug,
+          allSlugsSet,
+          bookTitleBySlug,
+          'tr',
+          suppTrTitles,
+        ),
+      );
+    }
+    if (langSet.has('ar')) {
+      sectionsByLang.set(
+        'ar',
+        mergeSupplementalByCharThreshold(
+          arRows,
+          suppArBySlug,
+          allSlugsSet,
+          bookTitleBySlug,
+          'ar',
+          suppArTitles,
+        ),
+      );
+    }
+    if (langSet.has('en')) {
+      sectionsByLang.set(
+        'en',
+        mergeSupplementalByCharThreshold(
+          enRows,
+          suppEnBySlug,
+          allSlugsSet,
+          bookTitleBySlug,
+          'en',
+          suppEnTitles,
+        ),
+      );
+    }
+  }
+
   let selectedSlugs = Array.from(allSlugsSet).sort((a, b) => a.localeCompare(b));
   if (params.maxBooks !== undefined && params.maxBooks > 0) {
     selectedSlugs = selectedSlugs.slice(0, params.maxBooks);
@@ -149,15 +565,41 @@ export function importMultilingualJsonlToBundle(
   const rights: Array<CorpusSourceBundle['rights'][number]> = [];
   const passages: Array<CorpusSourceBundle['passages'][number]> = [];
 
+  const langsBySlug = new Map<string, Set<string>>();
+  for (const [lang, rows] of sectionsByLang.entries()) {
+    for (const row of rows) {
+      const slug = (row.book_slug ?? row.book ?? '').trim();
+      if (!slug) continue;
+      let set = langsBySlug.get(slug);
+      if (!set) {
+        set = new Set<string>();
+        langsBySlug.set(slug, set);
+      }
+      set.add(lang);
+    }
+  }
+
   const slugToUpper = new Map<string, string>();
   selectedSlugs.forEach((slug, idx) => {
     const upper = toUpperSlug(slug, idx);
     slugToUpper.set(slug, upper);
+    const availableLangs = langsBySlug.get(slug);
+    let originalLang = 'tr';
+    let originalScript = 'Latn';
+    if (availableLangs && !availableLangs.has('tr')) {
+      if (availableLangs.has('ar')) {
+        originalLang = 'ar';
+        originalScript = 'Arab';
+      } else if (availableLangs.has('en')) {
+        originalLang = 'en';
+        originalScript = 'Latn';
+      }
+    }
     works.push({
       work_id: `WORK-${upper}`,
       canonical_title: bookTitleBySlug.get(slug) ?? slug,
-      original_lang: 'tr',
-      original_script: 'Latn',
+      original_lang: originalLang,
+      original_script: originalScript,
       author_name: authorName,
       sort_order: idx + 1,
     });
@@ -390,10 +832,29 @@ export function importMultilingualJsonlToBundle(
       'WORK-DIVAN-I-HARB-I-ORFI',
       'WORK-ASAR-I-BEDIIYE',
     ]);
+    const supplementalWorkIds = new Set([
+      'WORK-BUYUK-CEVSEN',
+      'WORK-TALIKAT',
+      'WORK-CELCELUTIYE',
+      'WORK-DELAILUL-NUR',
+      'WORK-EVRAD-I-KUDSIYE',
+      'WORK-HULASATUL-HULASA',
+      'WORK-ISMI-AZAM-DUASI',
+      'WORK-MUNACATUL-KURAN-DUASI',
+      'WORK-SEKINE-DUASI',
+      'WORK-TAHMIDIYE-DUASI',
+      'WORK-TERCUMANI-ISMI-AZAM-DUASI',
+      'WORK-VEYSEL-KARANI-MUNACATI',
+    ]);
     const trPassages = passages
       .filter((p) => p.edition_id.startsWith('ED-TR-'))
       .map((p) => {
         const normText = normalizeForSearch(p.original_text);
+        const workWeight = supplementalWorkIds.has(p.work_id)
+          ? 0.65
+          : chronicleWorkIds.has(p.work_id)
+            ? 0.72
+            : 1.25;
         return {
           passage_id: p.passage_id,
           work_id: p.work_id,
@@ -402,7 +863,7 @@ export function importMultilingualJsonlToBundle(
           normChapter: normalizeForSearch(p.chapter_path),
           normText,
           fingerprint: normText.slice(0, 160),
-          workWeight: chronicleWorkIds.has(p.work_id) ? 0.72 : 1.25,
+          workWeight,
         };
       });
 

@@ -145,6 +145,7 @@ if (importMultilingualDir) {
     validUntilUtc: getArg(args, '--valid-until') ?? '2035-01-01T00:00:00.000Z',
     allowModelTraining: args.includes('--allow-training'),
     allowAudioSynthesis: args.includes('--allow-audio'),
+    includeSupplemental: args.includes('--include-supplemental'),
   });
 } else if (importDir) {
   bundle = importRawTextDirectoryToBundle({
