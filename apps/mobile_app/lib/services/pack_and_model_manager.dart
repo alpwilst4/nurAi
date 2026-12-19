@@ -68,9 +68,21 @@ final class PackAndModelManager {
     return telemetryPort.readTelemetry();
   }
 
-  Future<NativeRuntimeCapabilities> inspectRuntimeCapabilities() {
-    return runtimeCapabilitiesPort.readCapabilities();
+  Future<NativeRuntimeCapabilities> inspectRuntimeCapabilities() async {
+    final native = await runtimeCapabilitiesPort.readCapabilities();
+    if (endpoints.localLlamaBaseUri != null && !native.llamaNativeLinked) {
+      return NativeRuntimeCapabilities(
+        llamaNativeLinked: true,
+        liteRtNativeLinked: native.liteRtNativeLinked,
+        embedderNativeLinked: native.embedderNativeLinked,
+        platform: '${native.platform} (yerel llama-server)',
+      );
+    }
+    return native;
   }
+
+  bool get isLocalModelReady =>
+      endpoints.localLlamaBaseUri != null || listInstalledModels().isNotEmpty;
 
   List<InstalledModelSummary> listInstalledModels() {
     if (!modelsDirectory.existsSync()) return const <InstalledModelSummary>[];
@@ -136,6 +148,71 @@ final class PackAndModelManager {
         return dlRes.fold(
           onSuccess: (_) => Success<String, DomainFailure>(
             'Yeni imzalı paket (${outcome.manifest!.packId} v${outcome.manifest!.manifestVersion}) atomik olarak doğrulandı ve kuruldu.',
+          ),
+          onFailure: FailureResult<String, DomainFailure>.new,
+        );
+      },
+      onFailure: FailureResult<String, DomainFailure>.new,
+    );
+  }
+
+  Future<Result<String, DomainFailure>> checkAndDownloadModelUpdate({
+    ChunkProgressCallback? onProgress,
+  }) async {
+    final api = manifestApiClient;
+    final downloader = packDownloader;
+    final cdnBase = endpoints.cdnBaseUri;
+    if (api == null ||
+        downloader == null ||
+        cdnBase == null ||
+        endpoints.embeddedManifestPublicKeyPem.isEmpty) {
+      return const Success<String, DomainFailure>(
+        'Çevrimdışı mod: Model güncelleme sunucusu yapılandırılmadı.',
+      );
+    }
+
+    final fetchRes = await api.fetchVerifiedModelManifest(
+      channel: endpoints.releaseChannel,
+      langCode: activePackSummary.langCode,
+      embeddedPublicKeyPem: endpoints.embeddedManifestPublicKeyPem,
+      currentInstalledVersion: 0,
+    );
+
+    return fetchRes.fold(
+      onSuccess: (outcome) async {
+        final manifest = outcome.manifest;
+        if (outcome.notModified || manifest == null) {
+          return const Success<String, DomainFailure>(
+            'Yerel AI modeliniz zaten güncel.',
+          );
+        }
+
+        final targetFile = File(
+          '${modelsDirectory.path}${Platform.pathSeparator}${manifest.packId}.gguf',
+        );
+        if (targetFile.existsSync()) {
+          final expectedTotalBytes = manifest.chunks.fold<int>(
+            0,
+            (sum, c) => sum + c.sizeBytes,
+          );
+          if (targetFile.lengthSync() == expectedTotalBytes) {
+            return Success<String, DomainFailure>(
+              'İmzalı AI modeli doğrulandı (Ed25519 · ${manifest.packId} v${manifest.manifestVersion}) ve cihazda hazır.',
+            );
+          }
+        }
+
+        final dlRes = await downloader.downloadVerifiedBinaryArtifact(
+          baseCdnUri: cdnBase,
+          chunks: manifest.chunks,
+          expectedFullSha256: manifest.fullArtifactSha256,
+          stagingDir: stagingDirectory,
+          finalDestinationFile: targetFile,
+          onProgress: onProgress,
+        );
+        return dlRes.fold(
+          onSuccess: (_) => Success<String, DomainFailure>(
+            'İmzalı AI modeli (${manifest.packId} v${manifest.manifestVersion}) SHA-256 doğrulamasıyla kuruldu.',
           ),
           onFailure: FailureResult<String, DomainFailure>.new,
         );

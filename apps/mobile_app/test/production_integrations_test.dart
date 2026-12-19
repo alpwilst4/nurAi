@@ -183,6 +183,16 @@ void main() {
         await tester.tap(deleteBtn);
         await tester.pumpAndSettle();
         expect(fakeGguf.existsSync(), isFalse);
+
+        final modelUpdateBtn = find.byKey(const Key('check_model_update_button'));
+        await tester.ensureVisible(modelUpdateBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(modelUpdateBtn);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('model_manager_status_text')),
+          findsOneWidget,
+        );
       } finally {
         tempDir.deleteSync(recursive: true);
       }

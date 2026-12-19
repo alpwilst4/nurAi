@@ -1,3 +1,5 @@
+import 'loopback_llama_server_engine_adapter.dart';
+
 /// Optional compile-time Cloudflare Worker & R2 CDN endpoints supplied via `--dart-define`.
 /// Empty values keep the app 100% offline with zero external network calls by default.
 final class AppEndpointsConfig {
@@ -6,6 +8,7 @@ final class AppEndpointsConfig {
     this.cdnBaseUri,
     this.feedbackBaseUri,
     this.e2eeSyncBaseUri,
+    this.localLlamaBaseUri,
     this.embeddedManifestPublicKeyPem = '',
     this.releaseChannel = 'stable',
   });
@@ -15,6 +18,7 @@ final class AppEndpointsConfig {
     const cdnRaw = String.fromEnvironment('NURAI_CDN_BASE_URL');
     const feedbackRaw = String.fromEnvironment('NURAI_FEEDBACK_URL');
     const syncRaw = String.fromEnvironment('NURAI_SYNC_URL');
+    const localLlamaRaw = String.fromEnvironment('NURAI_LOCAL_LLAMA_URL');
     const pubKey = String.fromEnvironment('NURAI_MANIFEST_PUBKEY_PEM');
     const channel = String.fromEnvironment(
       'NURAI_RELEASE_CHANNEL',
@@ -32,6 +36,7 @@ final class AppEndpointsConfig {
       cdnBaseUri: parseOrNull(cdnRaw),
       feedbackBaseUri: parseOrNull(feedbackRaw),
       e2eeSyncBaseUri: parseOrNull(syncRaw),
+      localLlamaBaseUri: parseOrNull(localLlamaRaw),
       embeddedManifestPublicKeyPem: pubKey.trim(),
       releaseChannel: channel,
     );
@@ -41,6 +46,7 @@ final class AppEndpointsConfig {
   final Uri? cdnBaseUri;
   final Uri? feedbackBaseUri;
   final Uri? e2eeSyncBaseUri;
+  final Uri? localLlamaBaseUri;
   final String embeddedManifestPublicKeyPem;
   final String releaseChannel;
 
@@ -83,6 +89,13 @@ final class AppEndpointsConfig {
           'NURAI_MANIFEST_PUBKEY_PEM must contain a valid SPKI PEM public key.',
         );
       }
+    }
+
+    if (localLlamaBaseUri != null &&
+        !LoopbackLlamaServerEngineAdapter.isLoopbackUri(localLlamaBaseUri!)) {
+      errors.add(
+        'NURAI_LOCAL_LLAMA_URL must strictly point to localhost/127.0.0.1/::1.',
+      );
     }
 
     return errors;

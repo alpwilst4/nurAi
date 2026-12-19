@@ -116,6 +116,8 @@ class _AppShellState extends State<AppShell> {
         telemetryPort: widget.locator<DeviceTelemetryPort>(),
         feedbackClient: widget.locator<ZeroPiiFeedbackClientPort>(),
         onOpenPackManager: _openPackManager,
+        initialLocalModelInstalled:
+            widget.locator<PackAndModelManager>().isLocalModelReady,
       ),
       SavedPage(
         vaultPort: widget.locator<PersonalVaultPort>(),

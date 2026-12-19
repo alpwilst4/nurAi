@@ -31,4 +31,19 @@ void main() {
     final errors = bad.validateProductionConfig();
     expect(errors.length, greaterThanOrEqualTo(4));
   });
+
+  test('localLlamaBaseUri accepts loopback only and rejects remote hosts', () {
+    final ok = AppEndpointsConfig(
+      localLlamaBaseUri: Uri.parse('http://127.0.0.1:8089/v1'),
+    );
+    expect(ok.validateProductionConfig(), isEmpty);
+
+    final remoteBad = AppEndpointsConfig(
+      localLlamaBaseUri: Uri.parse('https://api.openai.com/v1'),
+    );
+    expect(
+      remoteBad.validateProductionConfig(),
+      contains(contains('NURAI_LOCAL_LLAMA_URL')),
+    );
+  });
 }
