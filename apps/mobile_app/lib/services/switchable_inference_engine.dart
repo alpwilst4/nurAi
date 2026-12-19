@@ -1,0 +1,147 @@
+import 'package:core_domain/core_domain.dart';
+import 'package:guidance_data/guidance_data.dart';
+import 'package:http/http.dart' as http;
+
+import 'ai_provider_config.dart';
+import 'chatgpt_oauth_service.dart';
+import 'cloud_inference_adapters.dart';
+
+/// Dynamic router implementing [ConversationalInferenceEnginePort] that switches live
+/// between on-device local inference, official ChatGPT OAuth PKCE, and BYOK APIs
+/// whenever the user changes their selection in Settings.
+final class SwitchableInferenceEngine
+    implements ConversationalInferenceEnginePort {
+  SwitchableInferenceEngine({
+    required LocalInferenceEnginePort localEngine,
+    required AiProviderController providerController,
+    ChatGptOAuthService? chatGptOAuthService,
+    http.Client? httpClient,
+  })  : _localEngine = localEngine,
+        _providerController = providerController,
+        _chatGptOAuthService = chatGptOAuthService ?? ChatGptOAuthService(),
+        _httpClient = httpClient;
+
+  final LocalInferenceEnginePort _localEngine;
+  final AiProviderController _providerController;
+  final ChatGptOAuthService _chatGptOAuthService;
+  final http.Client? _httpClient;
+
+  LocalInferenceEnginePort _resolveActiveEngine() {
+    final cfg = _providerController.value;
+    switch (cfg.mode) {
+      case AiProviderMode.localOnDevice:
+        return _localEngine;
+      case AiProviderMode.chatGptOAuth:
+        return OpenAiCompatibleInferenceAdapter(
+          tokenProvider: _resolveFreshChatGptToken,
+          model: cfg.effectiveChatGptModel,
+          client: _httpClient,
+        );
+      case AiProviderMode.byokApiKey:
+        return switch (cfg.byokVendor) {
+          ByokVendor.gemini => GeminiApiInferenceAdapter(
+              apiKey: cfg.byokApiKey,
+              model: cfg.effectiveByokModel,
+              client: _httpClient,
+            ),
+          ByokVendor.openAi => OpenAiCompatibleInferenceAdapter(
+              tokenProvider: () async => cfg.byokApiKey,
+              model: cfg.effectiveByokModel,
+              client: _httpClient,
+            ),
+          ByokVendor.claude => ClaudeApiInferenceAdapter(
+              apiKey: cfg.byokApiKey,
+              model: cfg.effectiveByokModel,
+              client: _httpClient,
+            ),
+        };
+    }
+  }
+
+  Future<String?> _resolveFreshChatGptToken() async {
+    final cfg = _providerController.value;
+    if (!cfg.isChatGptConnected) return null;
+    if (!cfg.isChatGptTokenExpired) return cfg.chatGptAccessToken;
+    if (cfg.chatGptRefreshToken.trim().isEmpty ||
+        cfg.openAiOAuthClientId.trim().isEmpty) {
+      return cfg.chatGptAccessToken;
+    }
+
+    final refreshed = await _chatGptOAuthService.refreshAccessToken(
+      clientId: cfg.openAiOAuthClientId,
+      refreshToken: cfg.chatGptRefreshToken,
+    );
+    if (refreshed case Success<ChatGptOAuthSession, DomainFailure>(:final value)) {
+      await _providerController.saveChatGptSession(
+        accessToken: value.accessToken,
+        refreshToken: value.refreshToken,
+        expiresAtUtc: value.expiresAtUtc,
+        accountLabel: value.accountLabel,
+        switchToChatGpt: false,
+      );
+      return value.accessToken;
+    }
+    return cfg.chatGptAccessToken;
+  }
+
+  @override
+  Future<Result<String, DomainFailure>> generateConstrainedJson({
+    required String systemInstruction,
+    required String promptPayload,
+    required String jsonGrammarSchema,
+    required int maxOutputTokens,
+  }) {
+    final active = _resolveActiveEngine();
+    return active.generateConstrainedJson(
+      systemInstruction: systemInstruction,
+      promptPayload: promptPayload,
+      jsonGrammarSchema: jsonGrammarSchema,
+      maxOutputTokens: maxOutputTokens,
+    );
+  }
+
+  @override
+  Future<Result<String, DomainFailure>> generateConversationalJson({
+    required String systemInstruction,
+    required String promptPayload,
+    required int maxOutputTokens,
+    double temperature = 0.45,
+  }) {
+    final active = _resolveActiveEngine();
+    if (active is ConversationalInferenceEnginePort) {
+      return active.generateConversationalJson(
+        systemInstruction: systemInstruction,
+        promptPayload: promptPayload,
+        maxOutputTokens: maxOutputTokens,
+        temperature: temperature,
+      );
+    }
+    // Graceful fallback when local engine only implements strict GBNF LocalInferenceEnginePort.
+    return active.generateConstrainedJson(
+      systemInstruction: systemInstruction,
+      promptPayload: promptPayload,
+      jsonGrammarSchema:
+          'root ::= "{" ws "\\"reply\\"" ws ":" ws safe-string ws "}"\n'
+          'safe-string ::= "\\"" [^"\\\\\\n\\r]{20,650} "\\""\n'
+          'ws ::= [ \\t\\n]*\n',
+      maxOutputTokens: maxOutputTokens,
+    );
+  }
+
+  /// Lightweight connection test for the Settings "Bağlantıyı Test Et" button.
+  Future<Result<String, DomainFailure>> testActiveConnection() async {
+    final res = await generateConversationalJson(
+      systemInstruction:
+          'Yalnızca şu geçerli JSON nesnesini döndür: {"ok":true,"message":"Bağlantı başarılı"}',
+      promptPayload: 'Bağlantıyı test et.',
+      maxOutputTokens: 48,
+      temperature: 0.0,
+    );
+    return res.fold(
+      onSuccess: (_) => const Success<String, DomainFailure>(
+        'Bağlantı başarılı! Seçili sohbet motoru yanıt verdi.',
+      ),
+      onFailure: FailureResult<String, DomainFailure>.new,
+    );
+  }
+}

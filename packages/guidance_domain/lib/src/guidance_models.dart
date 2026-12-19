@@ -123,13 +123,14 @@ sealed class GroundedAnswer {
   const GroundedAnswer();
 }
 
-/// High-capability (6 GB+) response: SHA-256 verbatim quotes + strictly verified short AI bridge.
+/// High-capability (6 GB+) response: SHA-256 verbatim quotes + warm verified companion reply / claims.
 final class VerifiedBridgeAnswer extends GroundedAnswer {
   const VerifiedBridgeAnswer({
     required this.detectedThemeCodes,
     required this.verifiedCitations,
     required this.verifiedClaims,
     required this.editorCards,
+    this.companionReply,
     this.boundaryNotice,
     this.droppedClaimCount = 0,
     this.responseIntent = FollowUpIntent.standard,
@@ -139,6 +140,10 @@ final class VerifiedBridgeAnswer extends GroundedAnswer {
   final List<VerifiedCitation> verifiedCitations;
   final List<VerifiedClaim> verifiedClaims;
   final List<VerifiedBridgeCard> editorCards;
+
+  /// Optional warm, empathetic multi-paragraph Turkish companion reply strictly verified
+  /// against retrieved citations and [ClosedWorldEntailmentGate].
+  final String? companionReply;
   final String? boundaryNotice;
   final int droppedClaimCount;
   final FollowUpIntent responseIntent;

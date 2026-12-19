@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:guidance_domain/guidance_domain.dart';
 
+import '../../services/ai_provider_config.dart';
 import '../../services/edge_worker_http_clients.dart';
 import '../../services/native_device_runtime_bridge.dart';
 import '../../services/on_device_speech_service.dart';
@@ -51,6 +52,7 @@ class GuidancePage extends StatefulWidget {
     this.feedbackClient,
     this.explainer,
     this.lexiconPort,
+    this.aiProviderController,
     this.onOpenSettings,
     this.onOpenPackManager,
     this.initialLocalModelInstalled = false,
@@ -67,6 +69,7 @@ class GuidancePage extends StatefulWidget {
   final ZeroPiiFeedbackClientPort? feedbackClient;
   final PassagePlainTurkishExplainer? explainer;
   final LexiconLookupPort? lexiconPort;
+  final AiProviderController? aiProviderController;
   final VoidCallback? onOpenSettings;
   final VoidCallback? onOpenPackManager;
   final bool initialLocalModelInstalled;
@@ -81,7 +84,7 @@ class _GuidancePageState extends State<GuidancePage> {
       _examplePrompts = <({String title, String prompt, IconData icon})>[
     (
       title: 'Hastalık ve sabır',
-      prompt: 'Hastalığım yüzünden sabrım tükeniyor, nasıl bakmalıyım?',
+      prompt: 'Hastalığım yüzünden sabrım tükeniyor, kendimi çok yorgun hissediyorum.',
       icon: Icons.healing_outlined,
     ),
     (
@@ -95,8 +98,8 @@ class _GuidancePageState extends State<GuidancePage> {
       icon: Icons.favorite_border_rounded,
     ),
     (
-      title: 'Kavram sorusu: Tevekkül',
-      prompt: 'Risale-i Nur\'da tevekkül kavramı ne demektir?',
+      title: 'Kavram sohbeti: Tevekkül',
+      prompt: 'Risale-i Nur\'da tevekkül kavramı ne demektir, hayatıma nasıl taşıyabilirim?',
       icon: Icons.auto_stories_outlined,
     ),
   ];
@@ -105,6 +108,7 @@ class _GuidancePageState extends State<GuidancePage> {
   final ScrollController _scrollController = ScrollController();
 
   final List<_GuidanceTurn> _turns = <_GuidanceTurn>[];
+  final Set<int> _expandedSourceTurns = <int>{};
   final Map<String, PlainTurkishExplanation> _explanations =
       <String, PlainTurkishExplanation>{};
   final Set<String> _loadingExplanations = <String>{};
@@ -124,6 +128,7 @@ class _GuidancePageState extends State<GuidancePage> {
       isLocalModelInstalled: widget.initialLocalModelInstalled,
     );
     _loadHardwareTelemetry();
+    widget.aiProviderController?.addListener(_onProviderChanged);
     widget.pendingPromptListenable?.addListener(_onPendingPromptChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _consumePendingPrompt();
@@ -137,15 +142,24 @@ class _GuidancePageState extends State<GuidancePage> {
       oldWidget.pendingPromptListenable?.removeListener(_onPendingPromptChanged);
       widget.pendingPromptListenable?.addListener(_onPendingPromptChanged);
     }
+    if (oldWidget.aiProviderController != widget.aiProviderController) {
+      oldWidget.aiProviderController?.removeListener(_onProviderChanged);
+      widget.aiProviderController?.addListener(_onProviderChanged);
+    }
   }
 
   @override
   void dispose() {
+    widget.aiProviderController?.removeListener(_onProviderChanged);
     widget.pendingPromptListenable?.removeListener(_onPendingPromptChanged);
     widget.speechInputPort?.stopListening();
     _inputController.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  void _onProviderChanged() {
+    if (mounted) setState(() {});
   }
 
   void _onPendingPromptChanged() {
@@ -174,6 +188,18 @@ class _GuidancePageState extends State<GuidancePage> {
         isLocalModelInstalled: widget.initialLocalModelInstalled,
       );
     });
+  }
+
+  DeviceRuntimeStatus get _effectiveDeviceStatus {
+    final cloudReady =
+        widget.aiProviderController?.value.isCloudActiveAndReady == true;
+    if (cloudReady) {
+      return const DeviceRuntimeStatus(
+        tier: DeviceCapabilityTier.tier12GbExtendedLlm,
+        isLocalModelInstalled: true,
+      );
+    }
+    return _deviceStatus;
   }
 
   Future<void> _toggleVoiceInput() async {
@@ -239,13 +265,14 @@ class _GuidancePageState extends State<GuidancePage> {
       _turns
         ..clear()
         ..add(_GuidanceTurn(question: trimmed, isPending: true));
+      _expandedSourceTurns.clear();
       _inputController.clear();
     });
 
     context.read<GuidanceBloc>().add(
           NarrativeSubmitted(
             userText: trimmed,
-            deviceStatus: _deviceStatus,
+            deviceStatus: _effectiveDeviceStatus,
           ),
         );
     _scrollToBottom();
@@ -266,7 +293,7 @@ class _GuidancePageState extends State<GuidancePage> {
       bloc.add(
         FollowUpSubmitted(
           followUpText: text,
-          deviceStatus: _deviceStatus,
+          deviceStatus: _effectiveDeviceStatus,
           explicitIntent: explicitIntent,
         ),
       );
@@ -274,7 +301,7 @@ class _GuidancePageState extends State<GuidancePage> {
       bloc.add(
         NarrativeSubmitted(
           userText: text,
-          deviceStatus: _deviceStatus,
+          deviceStatus: _effectiveDeviceStatus,
         ),
       );
     }
@@ -284,6 +311,7 @@ class _GuidancePageState extends State<GuidancePage> {
   void _resetChat() {
     setState(() {
       _turns.clear();
+      _expandedSourceTurns.clear();
       _inputController.clear();
       _voiceStatusMessage = null;
     });
@@ -305,25 +333,46 @@ class _GuidancePageState extends State<GuidancePage> {
     switch (state) {
       case GuidanceIdle():
         if (_turns.isNotEmpty) {
-          setState(() => _turns.clear());
+          setState(() {
+            _turns.clear();
+            _expandedSourceTurns.clear();
+          });
         }
       case GuidanceProcessing():
         break;
       case GuidanceAnswered(:final answer):
+        late int resolvedTurnIndex;
         setState(() {
           if (_turns.isNotEmpty && _turns.last.isPending) {
-            _turns[_turns.length - 1] = _turns.last.copyWith(
+            resolvedTurnIndex = _turns.length - 1;
+            _turns[resolvedTurnIndex] = _turns.last.copyWith(
               answer: answer,
               isPending: false,
             );
           } else {
+            resolvedTurnIndex = _turns.length;
             _turns.add(_GuidanceTurn(question: '', answer: answer));
+          }
+          // When there is no companion reply or editor card (e.g. pure offline fallback),
+          // open sources automatically so the user immediately sees the passages.
+          final hasBubbleProse = switch (answer) {
+            VerifiedBridgeAnswer(:final companionReply, :final verifiedClaims, :final editorCards) =>
+              (companionReply != null && companionReply.isNotEmpty) ||
+                  verifiedClaims.isNotEmpty ||
+                  editorCards.isNotEmpty,
+            EditorCardOnlyAnswer(:final editorCards) => editorCards.isNotEmpty,
+            _ => true,
+          };
+          if (!hasBubbleProse) {
+            _expandedSourceTurns.add(resolvedTurnIndex);
           }
         });
         _scrollToBottom();
-        final citations = _extractCitations(answer);
-        if (citations.isNotEmpty) {
-          _autoExplainCitations(citations, answer: answer);
+        if (_expandedSourceTurns.contains(resolvedTurnIndex)) {
+          final citations = _extractCitations(answer);
+          if (citations.isNotEmpty) {
+            _explainExpandedCitations(citations, answer: answer);
+          }
         }
       case GuidanceError(:final message):
         setState(() {
@@ -348,21 +397,35 @@ class _GuidancePageState extends State<GuidancePage> {
     };
   }
 
-  Future<void> _autoExplainCitations(
+  void _toggleSourcesDrawer(int turnIndex, GroundedAnswer answer) {
+    final willExpand = !_expandedSourceTurns.contains(turnIndex);
+    setState(() {
+      if (willExpand) {
+        _expandedSourceTurns.add(turnIndex);
+      } else {
+        _expandedSourceTurns.remove(turnIndex);
+      }
+    });
+    if (willExpand) {
+      final citations = _extractCitations(answer);
+      if (citations.isNotEmpty) {
+        _explainExpandedCitations(citations, answer: answer);
+      }
+    }
+  }
+
+  Future<void> _explainExpandedCitations(
     List<VerifiedCitation> citations, {
     GroundedAnswer? answer,
   }) async {
     final explainer = widget.explainer;
     if (explainer == null) return;
 
-    // On decomposed elaboration/moreSources/simplify turns, each top passage already
-    // carries a verified per-passage summary claim — reuse it immediately with offline
-    // lexicon glosses to avoid redundant sequential local LLM calls.
     final prefilledByPassageId = <String, String>{};
     if (answer case VerifiedBridgeAnswer(
       :final verifiedClaims,
-      :final responseIntent,
-    ) when responseIntent != FollowUpIntent.standard) {
+      :final companionReply,
+    ) when companionReply == null) {
       for (final claim in verifiedClaims) {
         if (claim.citedPassageIds.length == 1) {
           prefilledByPassageId.putIfAbsent(
@@ -387,18 +450,14 @@ class _GuidancePageState extends State<GuidancePage> {
       }
     }
 
-    final useAi = _deviceStatus.canRunLocalLlm;
-    // Automatically explain top 2 remaining passages with local AI (keeps Metal response fast),
-    // or all passages when running instant offline lexicon mode.
+    final useAi = _effectiveDeviceStatus.canRunLocalLlm;
     final remaining = citations
         .where((c) => !prefilledByPassageId.containsKey(c.passage.id.value))
         .toList(growable: false);
     if (remaining.isEmpty) return;
 
     final autoCount = useAi
-        ? (prefilledByPassageId.isNotEmpty
-            ? 0
-            : (remaining.length < 2 ? remaining.length : 2))
+        ? (remaining.length < 2 ? remaining.length : 2)
         : remaining.length;
 
     for (var i = 0; i < autoCount; i++) {
@@ -412,7 +471,7 @@ class _GuidancePageState extends State<GuidancePage> {
     if (explainer == null) return;
 
     final idKey = passage.id.value;
-    final useAi = _deviceStatus.canRunLocalLlm;
+    final useAi = _effectiveDeviceStatus.canRunLocalLlm;
     final cached = _explanations[idKey] ?? explainer.peekCached(passage.id);
     if (cached != null && (cached.isFromLocalAi || !useAi)) {
       if (_explanations[idKey] == null && mounted) {
@@ -475,6 +534,8 @@ class _GuidancePageState extends State<GuidancePage> {
   }
 
   Widget _buildHeader(BuildContext context, ThemeData theme) {
+    final subtitle = widget.aiProviderController?.value.statusSubtitleTr ??
+        '%100 cihaz içi · Yalnızca doğrulanmış Risale-i Nur kaynakları';
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 12, 12, 8),
       child: Row(
@@ -484,14 +545,15 @@ class _GuidancePageState extends State<GuidancePage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 Text(
-                  'Risale-i Nur\'a Sor',
+                  'Risale-i Nur Sohbeti',
                   style: theme.textTheme.headlineSmall?.copyWith(
                     fontWeight: FontWeight.w700,
                   ),
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '%100 cihaz içi · yalnızca doğrulanmış kaynaklar',
+                  subtitle,
+                  key: const Key('guidance_provider_status_subtitle'),
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: theme.colorScheme.outline,
                   ),
@@ -508,7 +570,7 @@ class _GuidancePageState extends State<GuidancePage> {
             ),
           if (widget.onOpenSettings != null)
             IconButton(
-              tooltip: 'Ayarlar',
+              tooltip: 'Sohbet Motoru ve Ayarlar',
               onPressed: widget.onOpenSettings,
               icon: const Icon(Icons.tune_rounded),
             ),
@@ -523,32 +585,37 @@ class _GuidancePageState extends State<GuidancePage> {
       children: <Widget>[
         Card(
           child: Padding(
-            padding: const EdgeInsets.all(18),
+            padding: const EdgeInsets.all(20),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 Row(
                   children: <Widget>[
-                    Icon(
-                      Icons.auto_awesome_rounded,
-                      color: theme.colorScheme.primary,
-                      size: 20,
+                    CircleAvatar(
+                      radius: 16,
+                      backgroundColor: theme.colorScheme.primaryContainer,
+                      child: Icon(
+                        Icons.auto_awesome_rounded,
+                        color: theme.colorScheme.primary,
+                        size: 18,
+                      ),
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 10),
                     Text(
-                      'Nasıl çalışır?',
-                      style: theme.textTheme.titleSmall?.copyWith(
+                      'Hoş geldin, içini dökebilirsin',
+                      style: theme.textTheme.titleMedium?.copyWith(
                         fontWeight: FontWeight.w700,
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
                 Text(
-                  'Yaşadığınız bir durumu veya merak ettiğiniz bir kavramı sade dille yazın. '
-                  'Külliyattan ilgili pasajlar bulunur; her pasajın altında anlaşılır günümüz Türkçesi '
-                  'açıklaması ve önemli kavramların anlamları gösterilir.',
-                  style: theme.textTheme.bodyMedium?.copyWith(height: 1.55),
+                  'Yaşadığın bir sıkıntıyı, kafanı kurcalayan bir duyguyu veya merak ettiğin bir kavramı '
+                  'bir dostuna anlatır gibi yaz. Bediüzzaman Said Nursî Hazretleri\'nin doğrulanmış '
+                  'Risale-i Nur metinlerine dayanarak seninle sade ve samimi bir dille paylaşayım; '
+                  'dilediğin an altındaki kaynak pasajları da açıp inceleyebilirsin.',
+                  style: theme.textTheme.bodyMedium?.copyWith(height: 1.6),
                 ),
               ],
             ),
@@ -556,7 +623,7 @@ class _GuidancePageState extends State<GuidancePage> {
         ),
         const SizedBox(height: 16),
         Text(
-          'Örnek sorular',
+          'Örnek sohbet başlangıçları',
           style: theme.textTheme.titleSmall?.copyWith(
             fontWeight: FontWeight.w700,
             color: theme.colorScheme.outline,
@@ -627,7 +694,7 @@ class _GuidancePageState extends State<GuidancePage> {
       controller: _scrollController,
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
       itemCount: _turns.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 18),
+      separatorBuilder: (_, __) => const SizedBox(height: 20),
       itemBuilder: (context, index) {
         final turn = _turns[index];
         final isLatestTurn = index == _turns.length - 1;
@@ -638,18 +705,18 @@ class _GuidancePageState extends State<GuidancePage> {
               Align(
                 alignment: Alignment.centerRight,
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 640),
+                  constraints: const BoxConstraints(maxWidth: 620),
                   child: Container(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 11,
+                      horizontal: 15,
+                      vertical: 12,
                     ),
                     decoration: BoxDecoration(
                       color: theme.colorScheme.primaryContainer,
                       borderRadius: const BorderRadius.only(
-                        topLeft: Radius.circular(16),
-                        topRight: Radius.circular(16),
-                        bottomLeft: Radius.circular(16),
+                        topLeft: Radius.circular(18),
+                        topRight: Radius.circular(18),
+                        bottomLeft: Radius.circular(18),
                         bottomRight: Radius.circular(4),
                       ),
                     ),
@@ -657,7 +724,7 @@ class _GuidancePageState extends State<GuidancePage> {
                       turn.question,
                       style: theme.textTheme.bodyMedium?.copyWith(
                         color: theme.colorScheme.onPrimaryContainer,
-                        height: 1.48,
+                        height: 1.5,
                       ),
                     ),
                   ),
@@ -666,24 +733,39 @@ class _GuidancePageState extends State<GuidancePage> {
               const SizedBox(height: 12),
             ],
             if (turn.isPending)
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Row(
-                    children: <Widget>[
-                      const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2.2),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Text(
-                          'İlgili pasajlar bulunuyor ve cevap hazırlanıyor...',
-                          style: theme.textTheme.bodyMedium,
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Card(
+                  shape: const RoundedRectangleBorder(
+                    borderRadius: BorderRadius.only(
+                      topLeft: Radius.circular(4),
+                      topRight: Radius.circular(18),
+                      bottomLeft: Radius.circular(18),
+                      bottomRight: Radius.circular(18),
+                    ),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 14,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
                         ),
-                      ),
-                    ],
+                        const SizedBox(width: 12),
+                        Flexible(
+                          child: Text(
+                            'Senin için külliyattan bakıp yanıt hazırlıyorum...',
+                            style: theme.textTheme.bodyMedium,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               )
@@ -711,6 +793,7 @@ class _GuidancePageState extends State<GuidancePage> {
                 context,
                 theme,
                 turn.answer!,
+                turnIndex: index,
                 showQuickFollowUps: isLatestTurn && !isProcessing,
               ),
           ],
@@ -723,6 +806,7 @@ class _GuidancePageState extends State<GuidancePage> {
     BuildContext context,
     ThemeData theme,
     GroundedAnswer answer, {
+    required int turnIndex,
     required bool showQuickFollowUps,
   }) {
     return switch (answer) {
@@ -880,13 +964,17 @@ class _GuidancePageState extends State<GuidancePage> {
         :final verifiedCitations,
         :final verifiedClaims,
         :final editorCards,
+        :final companionReply,
         :final boundaryNotice,
         :final responseIntent,
       ) =>
-        _buildGroundedSections(
+        _buildCompanionChatTurn(
           context: context,
           theme: theme,
+          answer: answer,
+          turnIndex: turnIndex,
           boundaryNotice: boundaryNotice,
+          companionReply: companionReply,
           claims: verifiedClaims,
           editorCards: editorCards,
           citations: verifiedCitations,
@@ -899,10 +987,13 @@ class _GuidancePageState extends State<GuidancePage> {
         :final boundaryNotice,
         :final responseIntent,
       ) =>
-        _buildGroundedSections(
+        _buildCompanionChatTurn(
           context: context,
           theme: theme,
+          answer: answer,
+          turnIndex: turnIndex,
           boundaryNotice: boundaryNotice,
+          companionReply: null,
           claims: const <VerifiedClaim>[],
           editorCards: editorCards,
           citations: verifiedCitations,
@@ -912,31 +1003,49 @@ class _GuidancePageState extends State<GuidancePage> {
     };
   }
 
-  Widget _buildGroundedSections({
+  Widget _buildCompanionChatTurn({
     required BuildContext context,
     required ThemeData theme,
+    required GroundedAnswer answer,
+    required int turnIndex,
     required String? boundaryNotice,
+    required String? companionReply,
     required List<VerifiedClaim> claims,
     required List<VerifiedBridgeCard> editorCards,
     required List<VerifiedCitation> citations,
     required FollowUpIntent responseIntent,
     required bool showQuickFollowUps,
   }) {
-    final passageById = <String, Passage>{
-      for (final c in citations) c.passage.id.value: c.passage,
+    final isSourcesExpanded = _expandedSourceTurns.contains(turnIndex);
+    final modeTag = switch (responseIntent) {
+      FollowUpIntent.elaborate => 'Devam · Derinleştirme',
+      FollowUpIntent.moreSources => 'Farklı Kaynaklar',
+      FollowUpIntent.simplify => 'Sade Anlatım',
+      FollowUpIntent.standard => null,
     };
-    final summaryHeading = switch (responseIntent) {
-      FollowUpIntent.elaborate => 'Detaylı Açıklama',
-      FollowUpIntent.moreSources => 'Farklı Kaynaklardan Ek Pasajlar',
-      FollowUpIntent.simplify => 'Daha Sade Anlatım',
-      FollowUpIntent.standard =>
-        claims.isNotEmpty ? 'Kısa Cevap' : 'Konu Özeti',
-    };
-    final citationsHeading = switch (responseIntent) {
-      FollowUpIntent.elaborate => 'Devam ve Ek Pasajlar (${citations.length})',
-      FollowUpIntent.moreSources => 'Yeni Kaynak Pasajlar (${citations.length})',
-      _ => 'Kaynak Pasajlar (${citations.length})',
-    };
+
+    // Prepare warm readable paragraphs for the chat bubble.
+    final paragraphs = <String>[];
+    if (companionReply != null && companionReply.trim().isNotEmpty) {
+      paragraphs.addAll(
+        companionReply
+            .split(RegExp(r'\n\s*\n'))
+            .map((p) => p.trim())
+            .where((p) => p.isNotEmpty),
+      );
+    } else if (claims.isNotEmpty) {
+      for (final c in claims) {
+        paragraphs.add(c.text.trim());
+      }
+    } else if (editorCards.isNotEmpty) {
+      for (final card in editorCards) {
+        paragraphs.add('${card.titleTr}\n${card.summaryStrictTr}');
+      }
+    } else if (citations.isNotEmpty) {
+      paragraphs.add(
+        'Bu konuda Bediüzzaman Said Nursî Hazretleri\'nin Risale-i Nur\'daki şu ilgili bölümlerini senin için çıkardım:',
+      );
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -969,134 +1078,147 @@ class _GuidancePageState extends State<GuidancePage> {
           const SizedBox(height: 10),
         ],
 
-        // 1. Direct, clear modern Turkish answer / topic summary
-        if (claims.isNotEmpty || editorCards.isNotEmpty) ...<Widget>[
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Row(
-                    children: <Widget>[
-                      Icon(
+        // 1. Warm Human-Like Chat Bubble (Primary surface — NOT a search-engine dump)
+        Card(
+          key: Key('companion_bubble_$turnIndex'),
+          shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.only(
+              topLeft: Radius.circular(4),
+              topRight: Radius.circular(18),
+              bottomLeft: Radius.circular(18),
+              bottomRight: Radius.circular(18),
+            ),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    CircleAvatar(
+                      radius: 13,
+                      backgroundColor: theme.colorScheme.primaryContainer,
+                      child: Icon(
                         Icons.auto_awesome_rounded,
-                        size: 18,
+                        size: 15,
                         color: theme.colorScheme.primary,
                       ),
-                      const SizedBox(width: 6),
-                      Text(
-                        summaryHeading,
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          color: theme.colorScheme.primary,
-                          fontWeight: FontWeight.w700,
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      'NurAI',
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: theme.colorScheme.primary,
+                      ),
+                    ),
+                    if (modeTag != null) ...<Widget>[
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.secondaryContainer
+                              .withValues(alpha: 0.5),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          modeTag,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: theme.colorScheme.secondary,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 12),
+                for (var i = 0; i < paragraphs.length; i++) ...<Widget>[
+                  Text(
+                    paragraphs[i],
+                    style: theme.textTheme.bodyLarge?.copyWith(height: 1.66),
+                  ),
+                  if (i < paragraphs.length - 1) const SizedBox(height: 10),
+                ],
+
+                // Compact source pills + expandable Sources Drawer toggle right inside the bubble footer
+                if (citations.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 14),
+                  Divider(
+                    height: 1,
+                    color: theme.colorScheme.outlineVariant
+                        .withValues(alpha: 0.55),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: <Widget>[
+                      ...citations.take(2).map(
+                            (cit) => ActionChip(
+                              visualDensity: VisualDensity.compact,
+                              avatar: Icon(
+                                Icons.menu_book_outlined,
+                                size: 14,
+                                color: theme.colorScheme.primary,
+                              ),
+                              label: Text(
+                                '${cit.passage.workTitle} · ${_shorten(cit.passage.chapterPath, 26)}',
+                                style: theme.textTheme.labelSmall,
+                              ),
+                              onPressed: () => widget.onOpenReader(
+                                workId: cit.passage.workId,
+                                initialPassageId: cit.passage.id,
+                                langCode: _inferLangCode(cit.passage.editionId),
+                              ),
+                            ),
+                          ),
+                      TextButton.icon(
+                        key: Key('toggle_sources_$turnIndex'),
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                        ),
+                        onPressed: () => _toggleSourcesDrawer(turnIndex, answer),
+                        icon: Icon(
+                          isSourcesExpanded
+                              ? Icons.expand_less_rounded
+                              : Icons.library_books_outlined,
+                          size: 16,
+                        ),
+                        label: Text(
+                          isSourcesExpanded
+                              ? 'Kaynakları Gizle'
+                              : 'Dayanak Kaynakları Gör (${citations.length})',
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 10),
-                  if (claims.isNotEmpty)
-                    ...claims.map(
-                      (claim) => Padding(
-                        padding: const EdgeInsets.only(bottom: 10),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Text(
-                              claim.text,
-                              style: theme.textTheme.bodyLarge?.copyWith(
-                                height: 1.58,
-                              ),
-                            ),
-                            if (claim.citedPassageIds.isNotEmpty) ...<Widget>[
-                              const SizedBox(height: 6),
-                              Wrap(
-                                spacing: 6,
-                                runSpacing: 6,
-                                children: claim.citedPassageIds.map((id) {
-                                  final cited = passageById[id.value];
-                                  final label = cited != null
-                                      ? '${cited.workTitle} · ${cited.chapterPath}'
-                                      : id.value;
-                                  return ActionChip(
-                                    visualDensity: VisualDensity.compact,
-                                    avatar: const Icon(
-                                      Icons.menu_book_outlined,
-                                      size: 14,
-                                    ),
-                                    label: Text(
-                                      label,
-                                      style: theme.textTheme.labelSmall,
-                                    ),
-                                    onPressed: cited == null
-                                        ? null
-                                        : () => widget.onOpenReader(
-                                              workId: cited.workId,
-                                              initialPassageId: cited.id,
-                                              langCode: _inferLangCode(
-                                                cited.editionId,
-                                              ),
-                                            ),
-                                  );
-                                }).toList(growable: false),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ),
-                  if (editorCards.isNotEmpty) ...<Widget>[
-                    if (claims.isNotEmpty) const Divider(height: 20),
-                    ...editorCards.map(
-                      (card) => Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Text(
-                              card.titleTr,
-                              style: theme.textTheme.titleSmall?.copyWith(
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              card.summaryStrictTr,
-                              style: theme.textTheme.bodyMedium?.copyWith(
-                                height: 1.55,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
                 ],
-              ),
+              ],
             ),
           ),
-          const SizedBox(height: 12),
-        ],
+        ),
 
-        // 2. Verbatim Risale-i Nur citations + Plain Modern Turkish explanation right below each
-        if (citations.isNotEmpty) ...<Widget>[
-          Padding(
-            padding: const EdgeInsets.only(left: 2, bottom: 8),
-            child: Text(
-              citationsHeading,
-              style: theme.textTheme.labelLarge?.copyWith(
-                color: theme.colorScheme.outline,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
+        // 2. Collapsible Verified Risale-i Nur Source Cards + Plain Turkish Explanations
+        if (citations.isNotEmpty && isSourcesExpanded) ...<Widget>[
+          const SizedBox(height: 10),
           ...citations.map(
             (citation) => _buildCitationCard(context, theme, citation),
           ),
         ],
 
+        // 3. One-tap conversational follow-up suggestions
         if (showQuickFollowUps) ...<Widget>[
-          const SizedBox(height: 4),
+          const SizedBox(height: 10),
           Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -1121,9 +1243,9 @@ class _GuidancePageState extends State<GuidancePage> {
                   size: 16,
                   color: theme.colorScheme.primary,
                 ),
-                label: const Text('Başka pasajlar göster'),
+                label: const Text('Başka ne diyor?'),
                 onPressed: () => _submitMessage(
-                  'Başka pasajlar gösterir misin?',
+                  'Başka pasajlarda ne diyor?',
                   FollowUpIntent.moreSources,
                 ),
               ),
@@ -1166,14 +1288,13 @@ class _GuidancePageState extends State<GuidancePage> {
         : fullText;
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.only(bottom: 10),
       child: Card(
         child: Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(15),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              // Clean work + chapter header + Open in Book button
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
@@ -1212,9 +1333,7 @@ class _GuidancePageState extends State<GuidancePage> {
                   ),
                 ],
               ),
-              const SizedBox(height: 10),
-
-              // Verbatim Risale-i Nur quote (never mutated)
+              const SizedBox(height: 8),
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
@@ -1234,7 +1353,7 @@ class _GuidancePageState extends State<GuidancePage> {
                   children: <Widget>[
                     Text(
                       displayedText,
-                      style: theme.textTheme.bodyLarge?.copyWith(height: 1.62),
+                      style: theme.textTheme.bodyMedium?.copyWith(height: 1.62),
                     ),
                     if (isLong) ...<Widget>[
                       const SizedBox(height: 4),
@@ -1259,10 +1378,8 @@ class _GuidancePageState extends State<GuidancePage> {
                   ],
                 ),
               ),
-
-              // Immediately below the original passage: Plain Modern Turkish explanation
               if (widget.explainer != null) ...<Widget>[
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 if (isLoadingExplanation ||
                     (explanation != null && explanation.hasAnyContent))
                   PlainTurkishExplanationBox(
@@ -1277,8 +1394,7 @@ class _GuidancePageState extends State<GuidancePage> {
                     label: const Text('Anlaşılır Türkçe Açıklamayı Göster'),
                   ),
               ],
-
-              const SizedBox(height: 6),
+              const SizedBox(height: 4),
               Align(
                 alignment: Alignment.centerRight,
                 child: TextButton.icon(
@@ -1300,6 +1416,12 @@ class _GuidancePageState extends State<GuidancePage> {
         ),
       ),
     );
+  }
+
+  static String _shorten(String text, int maxChars) {
+    final clean = text.trim();
+    if (clean.length <= maxChars) return clean;
+    return '${clean.substring(0, maxChars - 1).trimRight()}…';
   }
 
   Widget _buildBottomComposer(
@@ -1366,8 +1488,8 @@ class _GuidancePageState extends State<GuidancePage> {
                   onSubmitted: isProcessing ? null : (_) => _submitMessage(),
                   decoration: InputDecoration(
                     hintText: _turns.isEmpty
-                        ? 'Bir durum anlatın veya soru sorun...'
-                        : 'Devam sorusu yazın...',
+                        ? 'İçini dök veya bir şey sor...'
+                        : 'Sohbete devam et...',
                     contentPadding: const EdgeInsets.symmetric(
                       horizontal: 14,
                       vertical: 12,

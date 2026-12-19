@@ -14,7 +14,9 @@ import 'package:updater_data/updater_data.dart';
 import 'package:vault_data/vault_data.dart';
 import 'package:vault_domain/vault_domain.dart';
 
+import 'services/ai_provider_config.dart';
 import 'services/app_endpoints_config.dart';
+import 'services/chatgpt_oauth_service.dart';
 import 'services/edge_worker_http_clients.dart';
 import 'services/just_audio_platform_driver.dart';
 import 'services/loopback_llama_server_engine_adapter.dart';
@@ -22,6 +24,7 @@ import 'services/native_device_runtime_bridge.dart';
 import 'services/on_device_speech_service.dart';
 import 'services/pack_and_model_manager.dart';
 import 'services/passage_plain_turkish_explainer.dart';
+import 'services/switchable_inference_engine.dart';
 
 /// Default placeholder engine when no 2B/4B weights are downloaded yet.
 /// Cleanly signals unavailability so AnswerNarrativeUseCase uses LSP EditorCardOnlyResponder.
@@ -67,6 +70,8 @@ final class MobileBootstrap {
     ZeroPiiFeedbackClientPort? feedbackClientOverride,
     E2eeSyncClientPort? e2eeSyncClientOverride,
     PackAndModelManager? packManagerOverride,
+    AiProviderController? aiProviderControllerOverride,
+    ChatGptOAuthService? chatGptOAuthServiceOverride,
     AppEndpointsConfig? endpointsConfig,
   }) {
     final locator = GetIt.asNewInstance();
@@ -74,11 +79,25 @@ final class MobileBootstrap {
     final telemetry =
         telemetryOverride ?? const MethodChannelDeviceTelemetryBridge();
 
-    final resolvedEngine = inferenceEngine ?? const UninstalledLocalLlmEngine();
+    final providerController = aiProviderControllerOverride ??
+        AiProviderController(
+          initial: AiProviderSettings(
+            openAiOAuthClientId: endpoints.openAiOAuthClientId,
+          ),
+        );
+    final oauthService =
+        chatGptOAuthServiceOverride ?? ChatGptOAuthService();
+    final baseLocalEngine =
+        inferenceEngine ?? const UninstalledLocalLlmEngine();
+    final switchableEngine = SwitchableInferenceEngine(
+      localEngine: baseLocalEngine,
+      providerController: providerController,
+      chatGptOAuthService: oauthService,
+    );
 
     AppDiContainer.registerGuidanceModule(
       locator: locator,
-      inferenceEngine: resolvedEngine,
+      inferenceEngine: switchableEngine,
       corpusReadOverride: corpusReadOverride,
       hybridSearchOverride: hybridSearchOverride,
       situationGraphOverride: situationGraphOverride,
@@ -92,9 +111,12 @@ final class MobileBootstrap {
 
     locator
       ..registerSingleton<AppEndpointsConfig>(endpoints)
+      ..registerSingleton<AiProviderController>(providerController)
+      ..registerSingleton<ChatGptOAuthService>(oauthService)
+      ..registerSingleton<SwitchableInferenceEngine>(switchableEngine)
       ..registerSingleton<PassagePlainTurkishExplainer>(
         PassagePlainTurkishExplainer(
-          inferenceEngine: resolvedEngine,
+          inferenceEngine: switchableEngine,
           lexiconPort: locator<LexiconLookupPort>(),
         ),
       )
@@ -249,9 +271,18 @@ final class MobileBootstrap {
       packDownloader: packDownloader,
     );
 
+    final providerPrefsFile = File(
+      '${File(vaultSqlitePath).parent.path}${Platform.pathSeparator}ai_provider_prefs.json',
+    );
+    final providerController = await AiProviderController.loadFromFile(
+      storageFile: providerPrefsFile,
+      defaultOpenAiOAuthClientId: endpoints.openAiOAuthClientId,
+    );
+
     return createLocator(
       endpointsConfig: endpoints,
       inferenceEngine: autoEngine,
+      aiProviderControllerOverride: providerController,
       corpusReadOverride: corpusRepo,
       hybridSearchOverride: corpusRepo,
       situationGraphOverride: corpusRepo,

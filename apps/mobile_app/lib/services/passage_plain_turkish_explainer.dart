@@ -134,16 +134,33 @@ ws ::= [ \\t\\n]*
 
     if (useLocalAi) {
       final excerpt = _truncate(passage.originalText);
-      final payload =
-          'KULLANICI_ANLATIMI:\nBu pasajı günümüzün sade, kolay anlaşılır Türkçesiyle kısaca açıkla.\n\n'
-          'IZINLI_PASAJLAR:\n[${passage.id.value}] (${passage.workTitle} / ${passage.chapterPath}): $excerpt';
+      final engine = _engine;
+      final Result<String, DomainFailure> rawRes;
+      if (engine is ConversationalInferenceEnginePort) {
+        final convPayload =
+            'ESER: ${passage.workTitle} · ${passage.chapterPath}\n\nPASAJ:\n$excerpt';
+        rawRes = await engine.generateConversationalJson(
+          systemInstruction:
+              'Sen verilen Risale-i Nur pasajını günümüzün çok sade, akıcı ve kolay anlaşılır '
+              'Türkçesiyle 2 ila 3 kısa cümlede açıklayan kapalı-dünya bir yardımcısin. '
+              'Asla pasaj dışından psikoloji, terapi, başka kitap veya kişisel fetva ekleme. '
+              'Yalnızca şu geçerli JSON nesnesini döndür: {"plain_turkish":"anlaşılır Türkçe açıklama"}.',
+          promptPayload: convPayload,
+          maxOutputTokens: 280,
+          temperature: 0.25,
+        );
+      } else {
+        final payload =
+            'KULLANICI_ANLATIMI:\nBu pasajı günümüzün sade, kolay anlaşılır Türkçesiyle kısaca açıkla.\n\n'
+            'IZINLI_PASAJLAR:\n[${passage.id.value}] (${passage.workTitle} / ${passage.chapterPath}): $excerpt';
 
-      final rawRes = await _engine.generateConstrainedJson(
-        systemInstruction: _systemPrompt,
-        promptPayload: payload,
-        jsonGrammarSchema: _buildSinglePassageSummaryGbnf(passage.id),
-        maxOutputTokens: 260,
-      );
+        rawRes = await _engine.generateConstrainedJson(
+          systemInstruction: _systemPrompt,
+          promptPayload: payload,
+          jsonGrammarSchema: _buildSinglePassageSummaryGbnf(passage.id),
+          maxOutputTokens: 260,
+        );
+      }
 
       if (rawRes case Success<String, DomainFailure>(:final value)) {
         final extracted = _parseSummary(value);
@@ -166,7 +183,13 @@ ws ::= [ \\t\\n]*
 
   String? _parseSummary(String rawJson) {
     try {
-      final decoded = jsonDecode(rawJson);
+      var clean = rawJson.trim();
+      final start = clean.indexOf('{');
+      final end = clean.lastIndexOf('}');
+      if (start >= 0 && end > start) {
+        clean = clean.substring(start, end + 1);
+      }
+      final decoded = jsonDecode(clean);
       if (decoded is! Map<String, Object?>) return null;
 
       // Primary in-distribution format: {"claims":[{"claim_type":"passage_summary","text":"..."}]}
