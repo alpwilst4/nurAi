@@ -141,3 +141,151 @@ test('worker /health endpoint returns 200 ok JSON', async () => {
   assert.equal(body.status, 'ok');
   assert.equal(body.service, 'catalog-manifest-worker');
 });
+
+test('worker serves /v1/models/:channel/:lang with 200 and 304 ETag caching', async () => {
+  const modelManifest = {
+    ...sampleManifest('2027-06-16T00:00:00Z'),
+    pack_id: 'qwen25-3b-risale-v2b-q4km',
+    chunks: [
+      {
+        index: 0,
+        relative_url: 'models/qwen25-3b-risale-v2b-q4km/chunk-000.bin',
+        size_bytes: 16,
+        sha256: 'c'.repeat(64),
+      },
+    ],
+  };
+
+  const env = {
+    CORPUS_PACKS_R2: {
+      get: async (key: string) => {
+        if (key === 'manifests/models/stable/tr/manifest.json') {
+          return {
+            httpEtag: '"model-v2b"',
+            json: async () => modelManifest,
+          };
+        }
+        return null;
+      },
+    },
+  };
+
+  const res200 = await worker.fetch(
+    new Request('https://manifest.nurai.app/v1/models/stable/tr'),
+    env,
+  );
+  assert.equal(res200.status, 200);
+  assert.equal(res200.headers.get('etag'), '"model-v2b"');
+  const parsed = (await res200.json()) as SignedPackManifest;
+  assert.equal(parsed.pack_id, 'qwen25-3b-risale-v2b-q4km');
+
+  const res304 = await worker.fetch(
+    new Request('https://manifest.nurai.app/v1/models/stable/tr', {
+      headers: { 'if-none-match': '"model-v2b"' },
+    }),
+    env,
+  );
+  assert.equal(res304.status, 304);
+});
+
+test('worker streams /models/:id/:file with HEAD, Range 206, 416, If-Match 412 and blocks raw manifests', async () => {
+  const payload = new TextEncoder().encode('GGUF-TEST-PAYLOAD-BYTES');
+  const toStream = (slice: Uint8Array) =>
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(slice);
+        controller.close();
+      },
+    });
+
+  const env = {
+    CORPUS_PACKS_R2: {
+      head: async (key: string) => {
+        if (key === 'models/qwen25-3b/chunk-000.bin') {
+          return { httpEtag: '"chunk0"', size: payload.byteLength };
+        }
+        return null;
+      },
+      get: async (key: string, opts?: { range?: Headers; onlyIf?: Headers }) => {
+        if (key !== 'models/qwen25-3b/chunk-000.bin') return null;
+        const ifMatch = opts?.onlyIf?.get('if-match');
+        if (ifMatch && ifMatch !== '"chunk0"') {
+          return { httpEtag: '"chunk0"', size: payload.byteLength };
+        }
+        const rangeHeader = opts?.range?.get('range');
+        if (rangeHeader === 'bytes=0-3') {
+          return {
+            httpEtag: '"chunk0"',
+            size: payload.byteLength,
+            range: { offset: 0, length: 4 },
+            body: toStream(payload.subarray(0, 4)),
+          };
+        }
+        if (rangeHeader === 'bytes=9999-') {
+          throw new Error('The requested range is not satisfiable (10039)');
+        }
+        return {
+          httpEtag: '"chunk0"',
+          size: payload.byteLength,
+          body: toStream(payload),
+        };
+      },
+    },
+  };
+
+  const headRes = await worker.fetch(
+    new Request('https://manifest.nurai.app/models/qwen25-3b/chunk-000.bin', {
+      method: 'HEAD',
+    }),
+    env,
+  );
+  assert.equal(headRes.status, 200);
+  assert.equal(headRes.headers.get('content-length'), String(payload.byteLength));
+  assert.equal(headRes.headers.get('accept-ranges'), 'bytes');
+  assert.match(headRes.headers.get('cache-control') ?? '', /immutable/);
+
+  const rangeRes = await worker.fetch(
+    new Request('https://manifest.nurai.app/models/qwen25-3b/chunk-000.bin', {
+      headers: { range: 'bytes=0-3' },
+    }),
+    env,
+  );
+  assert.equal(rangeRes.status, 206);
+  assert.equal(
+    rangeRes.headers.get('content-range'),
+    `bytes 0-3/${payload.byteLength}`,
+  );
+  assert.equal(await rangeRes.text(), 'GGUF');
+
+  const precondRes = await worker.fetch(
+    new Request('https://manifest.nurai.app/models/qwen25-3b/chunk-000.bin', {
+      headers: { 'if-match': '"stale"' },
+    }),
+    env,
+  );
+  assert.equal(precondRes.status, 412);
+
+  const oobRangeRes = await worker.fetch(
+    new Request('https://manifest.nurai.app/models/qwen25-3b/chunk-000.bin', {
+      headers: { range: 'bytes=9999-' },
+    }),
+    env,
+  );
+  assert.equal(oobRangeRes.status, 416);
+  assert.equal(
+    oobRangeRes.headers.get('content-range'),
+    `bytes */${payload.byteLength}`,
+  );
+
+  const rawManifestRes = await worker.fetch(
+    new Request('https://manifest.nurai.app/manifests/models/stable/tr/manifest.json'),
+    env,
+  );
+  assert.equal(rawManifestRes.status, 404);
+
+  const traversalRes = await worker.fetch(
+    new Request('https://manifest.nurai.app/models/..evil/chunk-000.bin'),
+    env,
+  );
+  assert.equal(traversalRes.status, 400);
+});

@@ -56,9 +56,44 @@ final class ManifestApiClient {
     required int currentInstalledVersion,
     String? cachedEtag,
     DateTime? nowUtc,
+  }) {
+    return _fetchSignedManifestAtPath(
+      path: '/v1/manifest/$channel/$langCode',
+      embeddedPublicKeyPem: embeddedPublicKeyPem,
+      currentInstalledVersion: currentInstalledVersion,
+      cachedEtag: cachedEtag,
+      nowUtc: nowUtc,
+    );
+  }
+
+  Future<Result<ManifestFetchOutcome, DomainFailure>>
+      fetchVerifiedModelManifest({
+    required String channel,
+    required String langCode,
+    required String embeddedPublicKeyPem,
+    required int currentInstalledVersion,
+    String? cachedEtag,
+    DateTime? nowUtc,
+  }) {
+    return _fetchSignedManifestAtPath(
+      path: '/v1/models/$channel/$langCode',
+      embeddedPublicKeyPem: embeddedPublicKeyPem,
+      currentInstalledVersion: currentInstalledVersion,
+      cachedEtag: cachedEtag,
+      nowUtc: nowUtc,
+    );
+  }
+
+  Future<Result<ManifestFetchOutcome, DomainFailure>>
+      _fetchSignedManifestAtPath({
+    required String path,
+    required String embeddedPublicKeyPem,
+    required int currentInstalledVersion,
+    String? cachedEtag,
+    DateTime? nowUtc,
   }) async {
     try {
-      final url = manifestBaseUri.resolve('/v1/manifest/$channel/$langCode');
+      final url = manifestBaseUri.resolve(path);
       final headers = <String, String>{
         HttpHeaders.acceptHeader: 'application/json',
       };
