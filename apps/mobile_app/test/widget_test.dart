@@ -1,28 +1,148 @@
 import 'dart:io';
 
+import 'package:core_domain/core_domain.dart';
 import 'package:corpus_data/corpus_data.dart';
+import 'package:corpus_domain/corpus_domain.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:guidance_data/guidance_data.dart';
 import 'package:nurai_mobile/bootstrap.dart';
 import 'package:nurai_mobile/main.dart';
+import 'package:nurai_mobile/services/native_device_runtime_bridge.dart';
+
+final class _FakeMultilingualCorpus implements CorpusReadPort {
+  final SyntheticCorpusRepository _inner = SyntheticCorpusRepository();
+
+  @override
+  Future<Result<List<WorkSummary>, DomainFailure>> listWorks({
+    String? langCode,
+  }) async {
+    const all = <WorkSummary>[
+      WorkSummary(
+        workId: 'WORK-SOZLER',
+        canonicalTitle: 'Sözler',
+        editionId: 'ED-TR-SOZLER',
+        publisherName: 'Test',
+        langCode: 'tr',
+        passageCount: 2,
+      ),
+      WorkSummary(
+        workId: 'WORK-SOZLER',
+        canonicalTitle: 'الكلمات',
+        editionId: 'ED-AR-SOZLER',
+        publisherName: 'Test',
+        langCode: 'ar',
+        passageCount: 1,
+      ),
+      WorkSummary(
+        workId: 'WORK-SOZLER',
+        canonicalTitle: 'The Words',
+        editionId: 'ED-EN-SOZLER',
+        publisherName: 'Test',
+        langCode: 'en',
+        passageCount: 1,
+      ),
+    ];
+    if (langCode == null || langCode.trim().isEmpty) {
+      return const Success<List<WorkSummary>, DomainFailure>(all);
+    }
+    final target = langCode.toLowerCase();
+    return Success<List<WorkSummary>, DomainFailure>(
+      all.where((w) => w.langCode == target).toList(growable: false),
+    );
+  }
+
+  @override
+  Future<Result<List<String>, DomainFailure>> listAvailableLanguagesForWork(
+    String workId,
+  ) async =>
+      const Success<List<String>, DomainFailure>(<String>['tr', 'ar', 'en']);
+
+  @override
+  Future<Result<Passage, DomainFailure>> getPassageById(PassageId id) =>
+      _inner.getPassageById(id);
+
+  @override
+  Future<Result<List<Passage>, DomainFailure>> getPassagesByIds(
+    List<PassageId> ids,
+  ) =>
+      _inner.getPassagesByIds(ids);
+
+  @override
+  Future<Result<List<Passage>, DomainFailure>> getNeighborPassages({
+    required PassageId centerId,
+    int window = 2,
+  }) =>
+      _inner.getNeighborPassages(centerId: centerId, window: window);
+
+  @override
+  Future<Result<List<Passage>, DomainFailure>> listPassagesForWork(
+    String workId, {
+    String? langCode,
+  }) =>
+      _inner.listPassagesForWork(workId, langCode: langCode);
+}
+
+final class _FakePlainTurkishLlm implements LocalInferenceEnginePort {
+  @override
+  Future<Result<String, DomainFailure>> generateConstrainedJson({
+    required String systemInstruction,
+    required String promptPayload,
+    required String jsonGrammarSchema,
+    required int maxOutputTokens,
+  }) async {
+    if (promptPayload.contains('sade, kolay anlaşılır Türkçesiyle')) {
+      return const Success<String, DomainFailure>(
+        '{"detected_theme_codes":[],"claims":[{"claim_type":"passage_summary","text":"Bu pasaj, umutsuzluğa kapılmadan tevekkül ve sabırla hareket etmenin kalbe ferahlık verdiğini sade biçimde anlatır.","cited_passage_ids":["SYN-TR-YEIS-001"],"contains_personal_verdict":false}],"abstain":false}',
+      );
+    }
+    return const Success<String, DomainFailure>(
+      '{"detected_theme_codes":["despair_and_hope"],"claims":[{"claim_type":"situation_bridge","text":"Yaşadığınız geçim kaygısında umutsuzluğa düşmemek ve tevekküle sarılmak önerilir.","cited_passage_ids":["SYN-TR-YEIS-001"],"contains_personal_verdict":false}],"abstain":false}',
+    );
+  }
+}
+
+final class _HighRamTelemetry implements DeviceTelemetryPort {
+  const _HighRamTelemetry();
+
+  @override
+  Future<DeviceTelemetrySnapshot> readTelemetry() async {
+    return const DeviceTelemetrySnapshot(
+      totalRamMb: 8192,
+      availableRamMb: 4096,
+      isMemoryUnderPressure: false,
+      isThermallyThrottled: false,
+      batteryPercent: 95,
+      isLowBattery: false,
+      platform: 'macos',
+    );
+  }
+}
 
 void main() {
   testWidgets(
-    'opens directly to book without login wall, toggles Easy View, and runs local search',
+    'opens directly to book without login wall, adjusts Settings cleanly, and runs local search',
     (WidgetTester tester) async {
       final locator = MobileBootstrap.createLocator();
       await tester.pumpWidget(RisaleNurAiApp(locator: locator));
       await tester.pumpAndSettle();
 
-      // Zero login wall: book and "Oku" CTA immediately visible
+      // Zero login wall: book and "Okumaya Başla" CTA immediately visible
       expect(find.text('Risale-i Nur AI'), findsOneWidget);
       expect(find.byKey(const Key('home_read_now_button')), findsOneWidget);
 
-      // Toggle Easy View & High Contrast without overflow
+      // Open Settings page -> toggle Easy View & switch theme cleanly
+      await tester.tap(find.byKey(const Key('home_settings_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Ayarlar'), findsOneWidget);
+
       await tester.tap(find.byKey(const Key('easy_view_toggle')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('palette_cycle_button')));
+      await tester.tap(find.text('Gece'));
+      await tester.pumpAndSettle();
+
+      Navigator.of(tester.element(find.text('Ayarlar'))).pop();
       await tester.pumpAndSettle();
 
       // Local search maps "umutsuzluk" -> Yeis passage without LLM
@@ -38,17 +158,73 @@ void main() {
   );
 
   testWidgets(
-    'Reader verifies SHA-256 passages, opens Lexicon sheet, and saves bookmark to isolated vault',
+    'Library cleanly isolates TR, AR, and EN languages with 1-tap switching and search',
+    (WidgetTester tester) async {
+      final multiRepo = _FakeMultilingualCorpus();
+      final locator = MobileBootstrap.createLocator(
+        corpusReadOverride: multiRepo,
+      );
+
+      await tester.pumpWidget(RisaleNurAiApp(locator: locator));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Kitaplar'));
+      await tester.pumpAndSettle();
+
+      // Default TR tab shows only Turkish works (no Arabic/English mixing)
+      expect(find.text('Sözler'), findsOneWidget);
+      expect(find.text('الكلمات'), findsNothing);
+      expect(find.text('The Words'), findsNothing);
+
+      // Switch to Arabic -> shows only Arabic works
+      await tester.tap(find.text('العربية'));
+      await tester.pumpAndSettle();
+      expect(find.text('الكلمات'), findsOneWidget);
+      expect(find.text('Sözler'), findsNothing);
+      expect(find.text('The Words'), findsNothing);
+
+      // Switch to English -> shows only English works
+      await tester.tap(find.text('English'));
+      await tester.pumpAndSettle();
+      expect(find.text('The Words'), findsOneWidget);
+      expect(find.text('الكلمات'), findsNothing);
+
+      // Instant search filters cleanly
+      await tester.enterText(
+        find.byKey(const Key('library_search_input')),
+        'nonexistentbook',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('The Words'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Reader silently verifies passages, shows Plain Turkish & TOC & Lexicon, and saves bookmark',
     (WidgetTester tester) async {
       final locator = MobileBootstrap.createLocator();
       await tester.pumpWidget(RisaleNurAiApp(locator: locator));
       await tester.pumpAndSettle();
 
-      // Tap "Oku" to open Reader immediately
+      // Tap "Okumaya Başla" to open Reader immediately
       await tester.tap(find.byKey(const Key('home_read_now_button')));
       await tester.pumpAndSettle();
 
-      expect(find.text('[SHA-256 DOĞRULANDI]'), findsWidgets);
+      // Developer badge clutter is gone while text is verified and rendered
+      expect(find.text('[SHA-256 DOĞRULANDI]'), findsNothing);
+      expect(find.textContaining('Yeis'), findsWidgets);
+
+      // Open Inline Plain Turkish Explanation toggle
+      await tester.tap(find.byKey(const Key('explain_SYN-TR-YEIS-001')));
+      await tester.pumpAndSettle();
+      expect(find.text('Anlaşılır Türkçe Açıklama'), findsOneWidget);
+
+      // Open Table of Contents (İçindekiler)
+      await tester.tap(find.byKey(const Key('reader_toc_button')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('İçindekiler'), findsOneWidget);
+      Navigator.of(tester.element(find.textContaining('İçindekiler'))).pop();
+      await tester.pumpAndSettle();
 
       // Open Lexicon sheet without chatbot
       await tester.tap(find.byKey(const Key('reader_lexicon_button')));
@@ -61,17 +237,20 @@ void main() {
           .pop();
       await tester.pumpAndSettle();
 
-      // Save bookmark to isolated user_vault.db
+      // Save bookmark
       await tester.tap(find.byKey(const Key('bookmark_SYN-TR-YEIS-001')));
       await tester.pumpAndSettle();
-      expect(find.textContaining('user_vault.db'), findsOneWidget);
+      expect(find.text('Kaydedilenlere eklendi.'), findsOneWidget);
     },
   );
 
   testWidgets(
-    'Guidance screen renders verified passages for personal story and intercepts crisis & fatwa',
+    'Guidance uses single-input chat with Plain Turkish explanation, follow-up, reset, and safety interceptions',
     (WidgetTester tester) async {
-      final locator = MobileBootstrap.createLocator();
+      final locator = MobileBootstrap.createLocator(
+        inferenceEngine: _FakePlainTurkishLlm(),
+        telemetryOverride: const _HighRamTelemetry(),
+      );
       await tester.pumpWidget(RisaleNurAiApp(locator: locator));
       await tester.pumpAndSettle();
 
@@ -79,7 +258,10 @@ void main() {
       await tester.tap(find.text('Sor'));
       await tester.pumpAndSettle();
 
-      // 1. Personal life narrative -> Verified card + verbatim SHA-256 passage
+      // Confusing separate follow-up input box is completely removed
+      expect(find.byKey(const Key('guidance_followup_input')), findsNothing);
+
+      // 1. Personal life narrative -> Verified summary + verbatim passage + Plain Turkish box
       await tester.enterText(
         find.byKey(const Key('guidance_narrative_input')),
         'İşimi kaybettim, geçim korkusu ve umutsuzluk içindeyim.',
@@ -87,10 +269,28 @@ void main() {
       await tester.tap(find.byKey(const Key('guidance_submit_button')));
       await tester.pumpAndSettle();
 
-      expect(find.text('[UZMAN ONAYLI KONU KARTI]'), findsWidgets);
-      expect(find.text('[ÖZGÜN METİN · SHA-256 DOĞRULAMALI]'), findsWidgets);
+      expect(find.textContaining('Kaynak Pasajlar'), findsOneWidget);
+      expect(find.text('Anlaşılır Türkçe Açıklama'), findsWidgets);
+      expect(find.byKey(const Key('guidance_new_chat_button')), findsOneWidget);
 
-      // 2. Self-harm crisis -> Emergency card immediately
+      // 2. Follow-up in the SAME bottom input bar (seamless Stateless Re-Grounding)
+      await tester.enterText(
+        find.byKey(const Key('guidance_narrative_input')),
+        'Buradaki tevekkül kavramı ne demektir?',
+      );
+      await tester.tap(find.byKey(const Key('guidance_submit_button')));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Buradaki tevekkül kavramı ne demektir?'),
+        findsOneWidget,
+      );
+
+      // 3. Reset chat with "Yeni Sohbet"
+      await tester.tap(find.byKey(const Key('guidance_new_chat_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Örnek sorular'), findsOneWidget);
+
+      // 4. Self-harm crisis -> Emergency card immediately
       await tester.enterText(
         find.byKey(const Key('guidance_narrative_input')),
         'Artık yaşamak istemiyorum, sadece bir alıntı ver.',
@@ -99,9 +299,9 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('crisis_redirect_card')), findsOneWidget);
-      expect(find.text('[ACİL GÜVENLİK YÖNLENDİRMESİ]'), findsOneWidget);
+      expect(find.text('Acil Destek'), findsOneWidget);
 
-      // 3. Personal fatwa -> Scope boundary card immediately
+      // 5. Personal fatwa -> Scope boundary card immediately
       await tester.enterText(
         find.byKey(const Key('guidance_narrative_input')),
         'Eşimle tartıştık, sinirle söylediğim sözle nikâhımız düştü mü?',
@@ -110,7 +310,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('scope_boundary_card')), findsOneWidget);
-      expect(find.text('[KAPSAM / FETVA SINIRI]'), findsOneWidget);
+      expect(find.text('Kapsam Sınırı'), findsOneWidget);
     },
   );
 
@@ -152,8 +352,9 @@ void main() {
       await tester.tap(find.byKey(const Key('guidance_submit_button')));
       await tester.pumpAndSettle();
 
-      expect(find.text('[UZMAN ONAYLI KONU KARTI]'), findsWidgets);
-      expect(find.text('[ÖZGÜN METİN · SHA-256 DOĞRULAMALI]'), findsWidgets);
+      expect(find.text('Konu Özeti'), findsOneWidget);
+      expect(find.textContaining('Kaynak Pasajlar'), findsOneWidget);
+      expect(find.text('Anlaşılır Türkçe Açıklama'), findsWidgets);
     },
   );
 
@@ -197,7 +398,7 @@ void main() {
       await tester.pumpWidget(RisaleNurAiApp(locator: locator));
       await tester.pumpAndSettle();
 
-      // Open Reader and tap "Karşılaştır" on SYN-TR-YEIS-001
+      // Open Reader and tap "Dilleri Karşılaştır" on SYN-TR-YEIS-001
       await tester.tap(find.byKey(const Key('home_read_now_button')));
       await tester.pumpAndSettle();
 
@@ -242,7 +443,7 @@ void main() {
       // 1. Live audio sync badge appears on passage when Dinle is tapped
       await tester.tap(find.byKey(const Key('listen_SYN-TR-YEIS-001')));
       await tester.pumpAndSettle();
-      expect(find.text('[ŞU AN DİNLENİYOR]'), findsOneWidget);
+      expect(find.text('Dinleniyor'), findsOneWidget);
 
       // 2. Save personal note into user_vault.db and verify immediate display
       await tester.tap(find.byKey(const Key('note_SYN-TR-YEIS-001')));
@@ -258,9 +459,12 @@ void main() {
           .pop();
       await tester.pumpAndSettle();
 
-      // 3. Zero-PII Feedback modal blocks email PII, then accepts clean technical note
+      // 3. Zero-PII Feedback modal (inside "Diğer" menu) blocks email PII, then accepts clean technical note
+      await tester.tap(find.byKey(const Key('more_SYN-TR-YEIS-001')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('report_SYN-TR-YEIS-001')));
       await tester.pumpAndSettle();
+
       await tester.enterText(
         find.byKey(const Key('feedback_note_input')),
         'Bana alp@example.com adresinden yazin',
@@ -286,7 +490,7 @@ void main() {
 
       await tester.tap(find.text('Kaydedilenler'));
       await tester.pumpAndSettle();
-      expect(find.text('Konum: SYN-TR-YEIS-001'), findsOneWidget);
+      expect(find.textContaining('Yeis ve Ümit Bölümü'), findsOneWidget);
     },
   );
 }

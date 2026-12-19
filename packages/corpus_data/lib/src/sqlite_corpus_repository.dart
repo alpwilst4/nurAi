@@ -41,6 +41,7 @@ final class SqliteCorpusRepository
   final Database _db;
   final TurkishTextNormalizer _normalizer;
   final QueryEmbedderPort? _queryEmbedder;
+  List<({String normHeadword, LexiconEntry entry})>? _lexiconIndexCache;
 
   void close() => _db.dispose();
 
@@ -69,9 +70,16 @@ final class SqliteCorpusRepository
   }
 
   @override
-  Future<Result<List<WorkSummary>, DomainFailure>> listWorks() async {
+  Future<Result<List<WorkSummary>, DomainFailure>> listWorks({
+    String? langCode,
+  }) async {
     try {
-      final rows = _db.select('''
+      final hasLang = langCode != null && langCode.trim().isNotEmpty;
+      final langClause = hasLang ? 'AND e.lang_code = ?' : '';
+      final args = hasLang ? <Object?>[langCode.trim().toLowerCase()] : const <Object?>[];
+
+      final rows = _db.select(
+        '''
         SELECT
           w.work_id,
           w.canonical_title,
@@ -85,10 +93,12 @@ final class SqliteCorpusRepository
         JOIN passages p ON p.work_id = w.work_id
         JOIN editions e ON e.edition_id = p.edition_id
         JOIN rights_matrix r ON r.edition_id = e.edition_id
-        WHERE r.allow_display = 1 AND e.is_canonical = 1
+        WHERE r.allow_display = 1 AND e.is_canonical = 1 $langClause
         GROUP BY w.work_id, e.edition_id
         ORDER BY w.sort_order ASC, w.canonical_title ASC
-      ''');
+        ''',
+        args,
+      );
 
       final list = rows
           .map(
@@ -114,10 +124,57 @@ final class SqliteCorpusRepository
   }
 
   @override
-  Future<Result<List<Passage>, DomainFailure>> listPassagesForWork(
+  Future<Result<List<String>, DomainFailure>> listAvailableLanguagesForWork(
     String workId,
   ) async {
     try {
+      final rows = _db.select(
+        '''
+        SELECT DISTINCT e.lang_code
+        FROM editions e
+        JOIN rights_matrix r ON r.edition_id = e.edition_id
+        JOIN passages p ON p.edition_id = e.edition_id
+        WHERE e.work_id = ? AND e.is_canonical = 1 AND r.allow_display = 1
+        ''',
+        <Object?>[workId],
+      );
+      const preferredOrder = <String>['tr', 'ar', 'en'];
+      final found = rows
+          .map((r) => (r['lang_code'] as String).toLowerCase())
+          .toSet();
+      final ordered = <String>[
+        for (final lang in preferredOrder)
+          if (found.contains(lang)) lang,
+        ...found.where((l) => !preferredOrder.contains(l)).toList()..sort(),
+      ];
+      return Success<List<String>, DomainFailure>(ordered);
+    } catch (e) {
+      return FailureResult<List<String>, DomainFailure>(
+        CorpusNotFoundFailure('Failed to list languages for $workId: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<Result<List<Passage>, DomainFailure>> listPassagesForWork(
+    String workId, {
+    String? langCode,
+  }) async {
+    try {
+      var effectiveLang = langCode?.trim().toLowerCase();
+      if (effectiveLang == null || effectiveLang.isEmpty) {
+        final langsRes = await listAvailableLanguagesForWork(workId);
+        if (langsRes case Success<List<String>, DomainFailure>(:final value)) {
+          if (value.isNotEmpty) {
+            effectiveLang = value.first;
+          }
+        }
+      }
+
+      final hasLang = effectiveLang != null && effectiveLang.isNotEmpty;
+      final langClause = hasLang ? 'AND e.lang_code = ?' : '';
+      final args = hasLang ? <Object?>[workId, effectiveLang] : <Object?>[workId];
+
       final rows = _db.select(
         '''
         SELECT
@@ -128,10 +185,10 @@ final class SqliteCorpusRepository
         JOIN works w ON w.work_id = p.work_id
         JOIN editions e ON e.edition_id = p.edition_id
         JOIN rights_matrix r ON r.edition_id = e.edition_id
-        WHERE p.work_id = ? AND r.allow_display = 1
+        WHERE p.work_id = ? AND e.is_canonical = 1 AND r.allow_display = 1 $langClause
         ORDER BY p.seq_no ASC
         ''',
-        <Object?>[workId],
+        args,
       );
       return Success<List<Passage>, DomainFailure>(
         rows.map(_mapPassage).toList(growable: false),
@@ -256,8 +313,13 @@ final class SqliteCorpusRepository
     required String query,
     required List<String> themeCodes,
     int limit = 5,
+    String? langCode,
   }) async {
     try {
+      final hasLang = langCode != null && langCode.trim().isNotEmpty;
+      final langNorm = hasLang ? langCode.trim().toLowerCase() : null;
+      final langClause = hasLang ? 'AND e.lang_code = ?' : '';
+
       // Reciprocal Rank Fusion (k = 60) across Situation-Graph + FTS5/BM25 (with lexicon expansion).
       const rrfK = 60.0;
       final rrfScores = <String, double>{};
@@ -282,10 +344,11 @@ final class SqliteCorpusRepository
           WHERE spl.theme_code IN ($placeholders)
             AND e.is_canonical = 1
             AND r.allow_display = 1
+            $langClause
           ORDER BY spl.relevance_rank ASC
           LIMIT 30
           ''',
-          themeCodes,
+          <Object?>[...themeCodes, if (hasLang) langNorm],
         );
         for (var i = 0; i < themeRows.length; i++) {
           final passage = _mapPassage(themeRows[i]);
@@ -316,10 +379,11 @@ final class SqliteCorpusRepository
             AND e.is_canonical = 1
             AND r.allow_display = 1
             AND r.allow_fts_index = 1
+            $langClause
           ORDER BY rank_score ASC
           LIMIT 30
           ''',
-          <Object?>[ftsExpr],
+          <Object?>[ftsExpr, if (hasLang) langNorm],
         );
 
         for (var i = 0; i < ftsRows.length; i++) {
@@ -353,8 +417,13 @@ final class SqliteCorpusRepository
             AND e.is_canonical = 1
             AND r.allow_display = 1
             AND r.allow_vector_index = 1
+            $langClause
           ''',
-          <Object?>[embedder.modelRevision, embedder.dimensions],
+          <Object?>[
+            embedder.modelRevision,
+            embedder.dimensions,
+            if (hasLang) langNorm,
+          ],
         );
 
         final vecScored = <({Passage passage, double sim})>[];
@@ -530,6 +599,56 @@ final class SqliteCorpusRepository
     } catch (e) {
       return FailureResult<List<LexiconEntry>, DomainFailure>(
         CorpusNotFoundFailure('Lexicon lookup failed: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<Result<List<LexiconEntry>, DomainFailure>> findTermsInText(
+    String text, {
+    int limit = 10,
+  }) async {
+    final normText = _normalizer.normalize(text);
+    if (normText.isEmpty) {
+      return const Success<List<LexiconEntry>, DomainFailure>(<LexiconEntry>[]);
+    }
+    try {
+      _lexiconIndexCache ??= _db.select('SELECT * FROM lexicon_entries').map(
+        (row) {
+          final entry = LexiconEntry(
+            entryId: row['entry_id'] as String,
+            headword: row['headword'] as String,
+            shortGloss: row['short_gloss'] as String,
+            sourceLicense: row['source_license'] as String,
+            ottomanScript: row['ottoman_script'] as String?,
+            rootOrigin: row['root_origin'] as String?,
+            contextualNote: row['contextual_note'] as String?,
+          );
+          final normHw = (row['normalized_headword'] as String?) ??
+              _normalizer.normalize(entry.headword);
+          return (normHeadword: normHw, entry: entry);
+        },
+      ).where((item) => item.normHeadword.length >= 3).toList(growable: false);
+
+      final stemmedTokens = _normalizer.tokenizeWithStems(text);
+      final matched = <LexiconEntry>[];
+      final seenHeadwords = <String>{};
+      for (final item in _lexiconIndexCache!) {
+        if (seenHeadwords.contains(item.normHeadword)) continue;
+        if (_normalizer.matchesNormalizedKeyword(
+          normalizedText: normText,
+          stemmedTokens: stemmedTokens,
+          normalizedKeyword: item.normHeadword,
+        )) {
+          seenHeadwords.add(item.normHeadword);
+          matched.add(item.entry);
+          if (matched.length >= limit) break;
+        }
+      }
+      return Success<List<LexiconEntry>, DomainFailure>(matched);
+    } catch (e) {
+      return FailureResult<List<LexiconEntry>, DomainFailure>(
+        CorpusNotFoundFailure('Lexicon text scan failed: $e'),
       );
     }
   }

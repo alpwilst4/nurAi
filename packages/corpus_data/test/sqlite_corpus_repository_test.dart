@@ -121,6 +121,32 @@ void main() {
     expect(en.isRtl, isFalse);
     expect(ar.targetText, contains('اليأس'));
   });
+
+  test('language isolation separates TR/AR/EN works and passages and scans lexicon terms', () async {
+    final trWorksRes = await repo.listWorks(langCode: 'tr');
+    final trWorks = (trWorksRes as Success<List<WorkSummary>, DomainFailure>).value;
+    expect(trWorks, isNotEmpty);
+    expect(trWorks.every((w) => w.langCode == 'tr'), isTrue);
+
+    final workId = trWorks.first.workId;
+    final langsRes = await repo.listAvailableLanguagesForWork(workId);
+    final langs = (langsRes as Success<List<String>, DomainFailure>).value;
+    expect(langs, contains('tr'));
+
+    // Passing langCode: 'tr' strictly isolates Turkish passages; default (null) also never mixes languages
+    final trPassagesRes = await repo.listPassagesForWork(workId, langCode: 'tr');
+    final trPassages = (trPassagesRes as Success<List<Passage>, DomainFailure>).value;
+    final defaultPassagesRes = await repo.listPassagesForWork(workId);
+    final defaultPassages = (defaultPassagesRes as Success<List<Passage>, DomainFailure>).value;
+    expect(trPassages, isNotEmpty);
+    expect(defaultPassages.length, equals(trPassages.length));
+
+    final termsRes = await repo.findTermsInText(
+      "Ye's ve ümitsizlik yerine tevekkül ile sabır göstermek esastır.",
+    );
+    final terms = (termsRes as Success<List<LexiconEntry>, DomainFailure>).value;
+    expect(terms.map((t) => t.headword.toLowerCase()), contains("ye's"));
+  });
 }
 
 String _resolveSyntheticPackPath() {

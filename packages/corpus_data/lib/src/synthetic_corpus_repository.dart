@@ -268,7 +268,14 @@ final class SyntheticCorpusRepository
   }
 
   @override
-  Future<Result<List<WorkSummary>, DomainFailure>> listWorks() async {
+  Future<Result<List<WorkSummary>, DomainFailure>> listWorks({
+    String? langCode,
+  }) async {
+    if (langCode != null &&
+        langCode.trim().isNotEmpty &&
+        langCode.trim().toLowerCase() != 'tr') {
+      return const Success<List<WorkSummary>, DomainFailure>(<WorkSummary>[]);
+    }
     final grouped = <String, List<Passage>>{};
     for (final p in _passages) {
       grouped.putIfAbsent(p.workId, () => <Passage>[]).add(p);
@@ -290,9 +297,25 @@ final class SyntheticCorpusRepository
   }
 
   @override
-  Future<Result<List<Passage>, DomainFailure>> listPassagesForWork(
+  Future<Result<List<String>, DomainFailure>> listAvailableLanguagesForWork(
     String workId,
   ) async {
+    final hasAny = _passages.any((p) => p.workId == workId);
+    return Success<List<String>, DomainFailure>(
+      hasAny ? const <String>['tr'] : const <String>[],
+    );
+  }
+
+  @override
+  Future<Result<List<Passage>, DomainFailure>> listPassagesForWork(
+    String workId, {
+    String? langCode,
+  }) async {
+    if (langCode != null &&
+        langCode.trim().isNotEmpty &&
+        langCode.trim().toLowerCase() != 'tr') {
+      return const Success<List<Passage>, DomainFailure>(<Passage>[]);
+    }
     final matched = _passages
         .where((p) => p.workId == workId)
         .toList(growable: false)
@@ -349,6 +372,7 @@ final class SyntheticCorpusRepository
     required String query,
     required List<String> themeCodes,
     int limit = 5,
+    String? langCode,
   }) async {
     final queryTokens = _normalizer.tokenize(query);
     final expandedTokens = <String>{...queryTokens};
@@ -462,6 +486,28 @@ final class SyntheticCorpusRepository
               _normalizer.normalize(entry.shortGloss).contains(norm),
         )
         .toList(growable: false);
+    return Success<List<LexiconEntry>, DomainFailure>(matched);
+  }
+
+  @override
+  Future<Result<List<LexiconEntry>, DomainFailure>> findTermsInText(
+    String text, {
+    int limit = 10,
+  }) async {
+    final normText = _normalizer.normalize(text);
+    final stemmedTokens = _normalizer.tokenizeWithStems(text);
+    final matched = <LexiconEntry>[];
+    for (final entry in _lexicon) {
+      final normHw = _normalizer.normalize(entry.headword);
+      if (_normalizer.matchesNormalizedKeyword(
+        normalizedText: normText,
+        stemmedTokens: stemmedTokens,
+        normalizedKeyword: normHw,
+      )) {
+        matched.add(entry);
+        if (matched.length >= limit) break;
+      }
+    }
     return Success<List<LexiconEntry>, DomainFailure>(matched);
   }
 }

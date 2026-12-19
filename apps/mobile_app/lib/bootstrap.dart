@@ -21,6 +21,7 @@ import 'services/loopback_llama_server_engine_adapter.dart';
 import 'services/native_device_runtime_bridge.dart';
 import 'services/on_device_speech_service.dart';
 import 'services/pack_and_model_manager.dart';
+import 'services/passage_plain_turkish_explainer.dart';
 
 /// Default placeholder engine when no 2B/4B weights are downloaded yet.
 /// Cleanly signals unavailability so AnswerNarrativeUseCase uses LSP EditorCardOnlyResponder.
@@ -73,9 +74,11 @@ final class MobileBootstrap {
     final telemetry =
         telemetryOverride ?? const MethodChannelDeviceTelemetryBridge();
 
+    final resolvedEngine = inferenceEngine ?? const UninstalledLocalLlmEngine();
+
     AppDiContainer.registerGuidanceModule(
       locator: locator,
-      inferenceEngine: inferenceEngine ?? const UninstalledLocalLlmEngine(),
+      inferenceEngine: resolvedEngine,
       corpusReadOverride: corpusReadOverride,
       hybridSearchOverride: hybridSearchOverride,
       situationGraphOverride: situationGraphOverride,
@@ -89,6 +92,12 @@ final class MobileBootstrap {
 
     locator
       ..registerSingleton<AppEndpointsConfig>(endpoints)
+      ..registerSingleton<PassagePlainTurkishExplainer>(
+        PassagePlainTurkishExplainer(
+          inferenceEngine: resolvedEngine,
+          lexiconPort: locator<LexiconLookupPort>(),
+        ),
+      )
       ..registerSingleton<DeviceTelemetryPort>(telemetry)
       ..registerSingleton<OnDeviceSpeechInputPort>(
         speechInputOverride ?? SpeechToTextOnDeviceService(),

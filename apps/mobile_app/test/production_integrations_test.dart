@@ -111,10 +111,8 @@ void main() {
       await tester.tap(find.byKey(const Key('guidance_submit_button')));
       await tester.pumpAndSettle();
 
-      expect(
-        find.text('[ÖZGÜN METİN · SHA-256 DOĞRULAMALI]'),
-        findsAtLeastNWidgets(1),
-      );
+      expect(find.textContaining('Kaynak Pasajlar'), findsOneWidget);
+      expect(find.text('Anlaşılır Türkçe Açıklama'), findsWidgets);
     },
   );
 
@@ -163,7 +161,17 @@ void main() {
         await tester.pumpWidget(RisaleNurAiApp(locator: locator));
         await tester.pumpAndSettle();
 
-        await tester.tap(find.byKey(const Key('home_pack_manager_button')));
+        await tester.tap(find.byKey(const Key('home_settings_button')));
+        await tester.pumpAndSettle();
+
+        final packBtn = find.byKey(const Key('home_pack_manager_button'));
+        await tester.scrollUntilVisible(
+          packBtn,
+          200,
+          scrollable: find.byType(Scrollable).last,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(packBtn);
         await tester.pumpAndSettle();
 
         expect(find.textContaining('synthetic-tr-test-v1'), findsOneWidget);
