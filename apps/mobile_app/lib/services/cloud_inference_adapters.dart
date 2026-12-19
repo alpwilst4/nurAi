@@ -16,19 +16,52 @@ final class OpenAiResponsesInferenceAdapter
     required Future<String?> Function() tokenProvider,
     required Future<ChatGptModelTarget> Function(String accessToken)
         targetResolver,
+    Future<ChatGptModelTarget?> Function(
+      String accessToken,
+      String failedModelSlug,
+      int statusCode,
+      String errorDetail,
+    )? fallbackTargetResolver,
     Uri? endpoint,
     this.timeout = const Duration(seconds: 90),
     http.Client? client,
   })  : _tokenProvider = tokenProvider,
         _targetResolver = targetResolver,
+        _fallbackTargetResolver = fallbackTargetResolver,
         _endpoint = endpoint ?? Uri.parse('https://api.openai.com/v1/responses'),
         _client = client ?? http.Client();
 
   final Future<String?> Function() _tokenProvider;
   final Future<ChatGptModelTarget> Function(String accessToken) _targetResolver;
+  final Future<ChatGptModelTarget?> Function(
+    String accessToken,
+    String failedModelSlug,
+    int statusCode,
+    String errorDetail,
+  )? _fallbackTargetResolver;
   final Uri _endpoint;
   final Duration timeout;
   final http.Client _client;
+
+  static bool _shouldStepDownChatGptModel(int statusCode, String detail) {
+    if (statusCode == 403 || statusCode == 404 || statusCode == 429) {
+      return true;
+    }
+    if (statusCode == 400) {
+      final l = detail.toLowerCase();
+      return l.contains('model') ||
+          l.contains('not_found') ||
+          l.contains('unsupported') ||
+          l.contains('quota') ||
+          l.contains('plan') ||
+          l.contains('tier') ||
+          l.contains('limit') ||
+          l.contains('eligible') ||
+          l.contains('access') ||
+          l.contains('permission');
+    }
+    return false;
+  }
 
   @override
   Future<Result<String, DomainFailure>> generateConstrainedJson({
@@ -60,57 +93,84 @@ final class OpenAiResponsesInferenceAdapter
     }
 
     try {
-      final target = await _targetResolver(token);
-      final resolvedModel = target.modelSlug.trim();
-      final modelSlug =
-          resolvedModel.isNotEmpty ? resolvedModel : 'gpt-6.2-sol';
-      final effort = target.reasoningEffort?.trim();
+      const maxStepDownAttempts = 2;
+      var activeTarget = await _targetResolver(token);
+      var attempts = 0;
 
-      Future<http.Response> sendPost({required bool includeReasoning}) {
-        final payload = <String, Object?>{
-          'model': modelSlug,
-          'instructions': systemInstruction,
-          'input': <Map<String, Object?>>[
-            <String, Object?>{
-              'type': 'message',
-              'role': 'user',
-              'content': <Map<String, String>>[
-                <String, String>{
-                  'type': 'input_text',
-                  'text': promptPayload,
-                },
-              ],
-            },
-          ],
-          if (includeReasoning && effort != null && effort.isNotEmpty)
-            'reasoning': <String, String>{'effort': effort},
-          'store': false,
-          'stream': true,
-        };
-        return _client
-            .post(
-              _endpoint,
-              headers: <String, String>{
-                'authorization': 'Bearer $token',
-                'content-type': 'application/json',
-                'accept': 'text/event-stream, application/json',
+      while (true) {
+        final resolvedModel = activeTarget.modelSlug.trim();
+        final modelSlug =
+            resolvedModel.isNotEmpty ? resolvedModel : 'gpt-6-luna';
+        final effort = activeTarget.reasoningEffort?.trim();
+
+        Future<http.Response> sendPost({required bool includeReasoning}) {
+          final payload = <String, Object?>{
+            'model': modelSlug,
+            'instructions': systemInstruction,
+            'input': <Map<String, Object?>>[
+              <String, Object?>{
+                'type': 'message',
+                'role': 'user',
+                'content': <Map<String, String>>[
+                  <String, String>{
+                    'type': 'input_text',
+                    'text': promptPayload,
+                  },
+                ],
               },
-              body: jsonEncode(payload),
-            )
-            .timeout(timeout);
-      }
-
-      var resp = await sendPost(includeReasoning: true);
-      if (resp.statusCode == 400 && effort != null && effort.isNotEmpty) {
-        final detailLower = _extractApiErrorDetail(resp.bodyBytes).toLowerCase();
-        if (detailLower.contains('reasoning') ||
-            detailLower.contains('effort')) {
-          resp = await sendPost(includeReasoning: false);
+            ],
+            if (includeReasoning && effort != null && effort.isNotEmpty)
+              'reasoning': <String, String>{'effort': effort},
+            'store': false,
+            'stream': true,
+          };
+          return _client
+              .post(
+                _endpoint,
+                headers: <String, String>{
+                  'authorization': 'Bearer $token',
+                  'content-type': 'application/json',
+                  'accept': 'text/event-stream, application/json',
+                },
+                body: jsonEncode(payload),
+              )
+              .timeout(timeout);
         }
-      }
 
-      if (resp.statusCode != 200) {
+        var resp = await sendPost(includeReasoning: true);
+        if (resp.statusCode == 400 && effort != null && effort.isNotEmpty) {
+          final detailLower = _extractApiErrorDetail(resp.bodyBytes).toLowerCase();
+          if (detailLower.contains('reasoning') ||
+              detailLower.contains('effort')) {
+            resp = await sendPost(includeReasoning: false);
+          }
+        }
+
+        if (resp.statusCode == 200) {
+          final bodyText = utf8.decode(resp.bodyBytes, allowMalformed: true);
+          return _parseResponsesPayload(bodyText);
+        }
+
         final detail = _extractApiErrorDetail(resp.bodyBytes);
+        if (_shouldStepDownChatGptModel(resp.statusCode, detail) &&
+            _fallbackTargetResolver != null &&
+            attempts < maxStepDownAttempts) {
+          final nextTarget = await _fallbackTargetResolver(
+            token,
+            modelSlug,
+            resp.statusCode,
+            detail,
+          );
+          if (nextTarget != null &&
+              nextTarget.modelSlug.trim().isNotEmpty &&
+              nextTarget.modelSlug.trim().toLowerCase() !=
+                  modelSlug.toLowerCase()) {
+            activeTarget = nextTarget;
+            attempts++;
+            continue;
+          }
+        }
+
         return FailureResult<String, DomainFailure>(
           InferenceUnavailableFailure(
             detail.isNotEmpty
@@ -119,9 +179,6 @@ final class OpenAiResponsesInferenceAdapter
           ),
         );
       }
-
-      final bodyText = utf8.decode(resp.bodyBytes, allowMalformed: true);
-      return _parseResponsesPayload(bodyText);
     } catch (e) {
       return FailureResult<String, DomainFailure>(
         InferenceUnavailableFailure('ChatGPT bağlantı hatası: $e'),

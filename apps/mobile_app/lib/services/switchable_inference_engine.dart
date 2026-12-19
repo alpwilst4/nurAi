@@ -32,12 +32,60 @@ final class SwitchableInferenceEngine
   final LocalInferenceEnginePort? _cloudProxyEngine;
   final bool Function()? _isLocalReadyProvider;
   final http.Client? _httpClient;
+  String? _cachedChatGptToken;
   List<String>? _cachedChatGptSlugs;
+  final Map<String, DateTime> _blockedChatGptSlugsUntil = <String, DateTime>{};
+  DateTime? _chatGptDirectBlockedUntil;
+
+  void _syncChatGptTokenCache(String accessToken) {
+    final clean = accessToken.trim();
+    if (clean != _cachedChatGptToken) {
+      _cachedChatGptToken = clean;
+      _cachedChatGptSlugs = null;
+      _blockedChatGptSlugsUntil.clear();
+      _chatGptDirectBlockedUntil = null;
+    }
+  }
+
+  Set<String> _activeBlockedSlugs() {
+    final now = DateTime.now().toUtc();
+    _blockedChatGptSlugsUntil.removeWhere((_, until) => !now.isBefore(until));
+    return _blockedChatGptSlugsUntil.keys.toSet();
+  }
+
+  static bool _isChatGptPlanOrQuotaFailure(String message) {
+    final l = message.toLowerCase();
+    return l.contains('http 403') ||
+        l.contains('http 404') ||
+        l.contains('http 429') ||
+        l.contains('http 402') ||
+        l.contains('quota') ||
+        l.contains('rate_limit') ||
+        l.contains('rate limit') ||
+        l.contains('usage_limit') ||
+        l.contains('limit') ||
+        l.contains('model_not_found') ||
+        l.contains('unsupported_model') ||
+        l.contains('plan') ||
+        l.contains('subscription') ||
+        l.contains('ineligible') ||
+        l.contains('not allowed') ||
+        l.contains('access denied');
+  }
 
   bool get isCloudProxyActive =>
       _providerController.value.mode == AiProviderMode.localOnDevice &&
       _cloudProxyEngine != null &&
       !(_isLocalReadyProvider?.call() ?? true);
+
+  OpenAiResponsesInferenceAdapter _buildChatGptAdapter() {
+    return OpenAiResponsesInferenceAdapter(
+      tokenProvider: _resolveFreshChatGptToken,
+      targetResolver: _resolveChatGptModelTarget,
+      fallbackTargetResolver: _resolveChatGptStepDownTarget,
+      client: _httpClient,
+    );
+  }
 
   LocalInferenceEnginePort _resolveActiveEngine() {
     final cfg = _providerController.value;
@@ -52,11 +100,7 @@ final class SwitchableInferenceEngine
         if (!cfg.isChatGptConnected) {
           return _cloudProxyEngine ?? _localEngine;
         }
-        return OpenAiResponsesInferenceAdapter(
-          tokenProvider: _resolveFreshChatGptToken,
-          targetResolver: _resolveChatGptModelTarget,
-          client: _httpClient,
-        );
+        return _buildChatGptAdapter();
       case AiProviderMode.byokApiKey:
         if (!cfg.isByokConfigured) {
           return _cloudProxyEngine ?? _localEngine;
@@ -81,38 +125,169 @@ final class SwitchableInferenceEngine
     }
   }
 
+  Future<List<String>> _ensureChatGptCatalog(String accessToken) async {
+    _syncChatGptTokenCache(accessToken);
+    final cached = _cachedChatGptSlugs;
+    if (cached != null) return cached;
+
+    final cfg = _providerController.value;
+    if (cfg.chatGptEligibleModels.isNotEmpty) {
+      final persisted = List<String>.from(cfg.chatGptEligibleModels);
+      _cachedChatGptSlugs = persisted;
+      return persisted;
+    }
+    if (cfg.chatGptPlanTier == ChatGptPlanCapability.freeBasic) {
+      _cachedChatGptSlugs = const <String>[];
+      return const <String>[];
+    }
+
+    final catalogRes =
+        await _chatGptOAuthService.fetchEligibleModelCatalog(accessToken);
+    if (catalogRes.slugs.isNotEmpty || catalogRes.isConfirmedRestrictedOrEmpty) {
+      _cachedChatGptSlugs = catalogRes.slugs;
+      final plan = AiProviderSettings.detectChatGptPlanCapability(
+        catalogRes.slugs,
+        confirmedEmptyOrRestricted: catalogRes.isConfirmedRestrictedOrEmpty,
+      );
+      final defaultSlug = catalogRes.slugs.isNotEmpty
+          ? AiProviderSettings.selectChatGptSlugForTier(
+              catalogRes.slugs,
+              ChatModelTier.medium,
+            )
+          : '';
+      await _providerController.updateChatGptCatalog(
+        eligibleModels: catalogRes.slugs,
+        planTier: plan,
+        defaultModel: defaultSlug,
+      );
+    }
+    return catalogRes.slugs;
+  }
+
   Future<ChatGptModelTarget> _resolveChatGptModelTarget(
     String accessToken,
   ) async {
     final cfg = _providerController.value;
-    var catalog = _cachedChatGptSlugs;
-    if (catalog == null || catalog.isEmpty) {
-      final fetched =
-          await _chatGptOAuthService.fetchEligibleModels(accessToken);
-      if (fetched.isNotEmpty) {
-        catalog = fetched;
-        _cachedChatGptSlugs = fetched;
-      }
-    }
-    if (catalog != null && catalog.isNotEmpty) {
-      final selected = AiProviderSettings.selectChatGptTargetForTier(
-        catalog,
-        cfg.modelTier,
-      );
-      if (cfg.chatGptModel.trim().isEmpty) {
-        await _providerController.saveChatGptSession(
-          accessToken: accessToken,
-          model: selected.modelSlug,
-          switchToChatGpt: false,
+    final catalog = await _ensureChatGptCatalog(accessToken);
+    final blocked = _activeBlockedSlugs();
+    if (catalog.isNotEmpty) {
+      final available = catalog
+          .where((s) => !blocked.contains(s.trim().toLowerCase()))
+          .toList(growable: false);
+      if (available.isNotEmpty) {
+        return AiProviderSettings.selectChatGptTargetForTier(
+          available,
+          cfg.modelTier,
         );
       }
-      return selected;
+      return AiProviderSettings.selectChatGptTargetForTier(
+        catalog,
+        ChatModelTier.instant,
+      );
     }
+    final fallbackSlug = cfg.chatGptModel.trim();
     return AiProviderSettings.selectChatGptTargetForTier(
       const <String>[],
       cfg.modelTier,
-      fallback: cfg.chatGptModel,
+      fallback: blocked.contains(fallbackSlug.toLowerCase()) ? '' : fallbackSlug,
     );
+  }
+
+  Future<ChatGptModelTarget?> _resolveChatGptStepDownTarget(
+    String accessToken,
+    String failedSlug,
+    int statusCode,
+    String errorDetail,
+  ) async {
+    _syncChatGptTokenCache(accessToken);
+    final now = DateTime.now().toUtc();
+    final cooldown = statusCode == 429
+        ? const Duration(minutes: 15)
+        : const Duration(hours: 24);
+    _blockedChatGptSlugsUntil[failedSlug.trim().toLowerCase()] =
+        now.add(cooldown);
+
+    final catalog = _cachedChatGptSlugs ??
+        _providerController.value.chatGptEligibleModels;
+    final blocked = _activeBlockedSlugs();
+    final next = AiProviderSettings.selectChatGptStepDownTarget(
+      catalog,
+      excludedSlugs: blocked,
+    );
+
+    if (next != null) {
+      final remaining = catalog
+          .where((s) => !blocked.contains(s.trim().toLowerCase()))
+          .toList(growable: false);
+      final remainingPlan = remaining.isNotEmpty
+          ? AiProviderSettings.detectChatGptPlanCapability(remaining)
+          : ChatGptPlanCapability.freeBasic;
+      if (remainingPlan == ChatGptPlanCapability.freeBasic &&
+          _providerController.value.chatGptPlanTier !=
+              ChatGptPlanCapability.freeBasic) {
+        await _providerController.updateChatGptCatalog(
+          eligibleModels: catalog,
+          planTier: ChatGptPlanCapability.freeBasic,
+          defaultModel: next.modelSlug,
+        );
+      }
+    }
+    return next;
+  }
+
+  Future<Result<String, DomainFailure>> _runChatGptWithFallback(
+    Future<Result<String, DomainFailure>> Function(
+      LocalInferenceEnginePort engine,
+    ) invoke,
+  ) async {
+    final token = (await _resolveFreshChatGptToken())?.trim() ?? '';
+    if (token.isEmpty) {
+      return invoke(_cloudProxyEngine ?? _localEngine);
+    }
+
+    await _ensureChatGptCatalog(token);
+    final updatedCfg = _providerController.value;
+
+    // 1. Free-plan hybrid High: route High tier through NurAI Bulut when configured.
+    if (updatedCfg.modelTier == ChatModelTier.high &&
+        updatedCfg.chatGptPlanTier == ChatGptPlanCapability.freeBasic &&
+        _cloudProxyEngine != null) {
+      final proxyRes = await invoke(_cloudProxyEngine);
+      if (proxyRes.isSuccess) return proxyRes;
+    }
+
+    // 2. Active direct cooldown after plan/quota rejection: skip failing call cleanly.
+    final blockedUntil = _chatGptDirectBlockedUntil;
+    if (blockedUntil != null &&
+        DateTime.now().toUtc().isBefore(blockedUntil) &&
+        _cloudProxyEngine != null) {
+      final proxyRes = await invoke(_cloudProxyEngine);
+      if (proxyRes.isSuccess) return proxyRes;
+    }
+
+    // 3. Call ChatGPT OAuth (with internal step-down); auto-fallback on plan/quota failure.
+    final chatRes = await invoke(_buildChatGptAdapter());
+    if (chatRes.isSuccess) return chatRes;
+
+    if (chatRes case FailureResult<String, DomainFailure>(:final failure)) {
+      if (_isChatGptPlanOrQuotaFailure(failure.message)) {
+        _chatGptDirectBlockedUntil =
+            DateTime.now().toUtc().add(const Duration(minutes: 15));
+        if (updatedCfg.chatGptPlanTier != ChatGptPlanCapability.freeBasic) {
+          await _providerController.updateChatGptCatalog(
+            eligibleModels: _cachedChatGptSlugs ?? updatedCfg.chatGptEligibleModels,
+            planTier: ChatGptPlanCapability.freeBasic,
+          );
+        }
+        if (_cloudProxyEngine != null) {
+          return invoke(_cloudProxyEngine);
+        }
+        if (_isLocalReadyProvider?.call() == true) {
+          return invoke(_localEngine);
+        }
+      }
+    }
+    return chatRes;
   }
 
   Future<String?> _resolveFreshChatGptToken() async {
@@ -142,6 +317,48 @@ final class SwitchableInferenceEngine
     return cfg.chatGptAccessToken;
   }
 
+  Future<Result<String, DomainFailure>> _invokeConstrained(
+    LocalInferenceEnginePort engine, {
+    required String systemInstruction,
+    required String promptPayload,
+    required String jsonGrammarSchema,
+    required int maxOutputTokens,
+  }) {
+    return engine.generateConstrainedJson(
+      systemInstruction: systemInstruction,
+      promptPayload: promptPayload,
+      jsonGrammarSchema: jsonGrammarSchema,
+      maxOutputTokens: maxOutputTokens,
+    );
+  }
+
+  Future<Result<String, DomainFailure>> _invokeConversational(
+    LocalInferenceEnginePort engine, {
+    required String systemInstruction,
+    required String promptPayload,
+    required int maxOutputTokens,
+    required double temperature,
+  }) {
+    if (engine is ConversationalInferenceEnginePort) {
+      return engine.generateConversationalJson(
+        systemInstruction: systemInstruction,
+        promptPayload: promptPayload,
+        maxOutputTokens: maxOutputTokens,
+        temperature: temperature,
+      );
+    }
+    // Graceful fallback when local engine only implements strict GBNF LocalInferenceEnginePort.
+    return engine.generateConstrainedJson(
+      systemInstruction: systemInstruction,
+      promptPayload: promptPayload,
+      jsonGrammarSchema:
+          'root ::= "{" ws "\\"reply\\"" ws ":" ws safe-string ws "}"\n'
+          'safe-string ::= "\\"" [^"\\\\\\n\\r]{20,650} "\\""\n'
+          'ws ::= [ \\t\\n]*\n',
+      maxOutputTokens: maxOutputTokens,
+    );
+  }
+
   @override
   Future<Result<String, DomainFailure>> generateConstrainedJson({
     required String systemInstruction,
@@ -149,8 +366,20 @@ final class SwitchableInferenceEngine
     required String jsonGrammarSchema,
     required int maxOutputTokens,
   }) {
-    final active = _resolveActiveEngine();
-    return active.generateConstrainedJson(
+    final cfg = _providerController.value;
+    if (cfg.mode == AiProviderMode.chatGptOAuth && cfg.isChatGptConnected) {
+      return _runChatGptWithFallback(
+        (engine) => _invokeConstrained(
+          engine,
+          systemInstruction: systemInstruction,
+          promptPayload: promptPayload,
+          jsonGrammarSchema: jsonGrammarSchema,
+          maxOutputTokens: maxOutputTokens,
+        ),
+      );
+    }
+    return _invokeConstrained(
+      _resolveActiveEngine(),
       systemInstruction: systemInstruction,
       promptPayload: promptPayload,
       jsonGrammarSchema: jsonGrammarSchema,
@@ -165,24 +394,24 @@ final class SwitchableInferenceEngine
     required int maxOutputTokens,
     double temperature = 0.45,
   }) {
-    final active = _resolveActiveEngine();
-    if (active is ConversationalInferenceEnginePort) {
-      return active.generateConversationalJson(
-        systemInstruction: systemInstruction,
-        promptPayload: promptPayload,
-        maxOutputTokens: maxOutputTokens,
-        temperature: temperature,
+    final cfg = _providerController.value;
+    if (cfg.mode == AiProviderMode.chatGptOAuth && cfg.isChatGptConnected) {
+      return _runChatGptWithFallback(
+        (engine) => _invokeConversational(
+          engine,
+          systemInstruction: systemInstruction,
+          promptPayload: promptPayload,
+          maxOutputTokens: maxOutputTokens,
+          temperature: temperature,
+        ),
       );
     }
-    // Graceful fallback when local engine only implements strict GBNF LocalInferenceEnginePort.
-    return active.generateConstrainedJson(
+    return _invokeConversational(
+      _resolveActiveEngine(),
       systemInstruction: systemInstruction,
       promptPayload: promptPayload,
-      jsonGrammarSchema:
-          'root ::= "{" ws "\\"reply\\"" ws ":" ws safe-string ws "}"\n'
-          'safe-string ::= "\\"" [^"\\\\\\n\\r]{20,650} "\\""\n'
-          'ws ::= [ \\t\\n]*\n',
       maxOutputTokens: maxOutputTokens,
+      temperature: temperature,
     );
   }
 
@@ -201,6 +430,41 @@ final class SwitchableInferenceEngine
         InferenceUnavailableFailure(
           'API anahtarı girilmedi. Şu an cihaz içi model aktif; bulut kullanmak için önce anahtar kaydet.',
         ),
+      );
+    }
+    if (cfg.mode == AiProviderMode.chatGptOAuth && cfg.isChatGptConnected) {
+      final res = await _buildChatGptAdapter().generateConversationalJson(
+        systemInstruction:
+            'Yalnızca şu geçerli JSON nesnesini döndür: {"ok":true,"message":"Bağlantı başarılı"}',
+        promptPayload: 'Bağlantıyı test et.',
+        maxOutputTokens: 48,
+        temperature: 0.0,
+      );
+      return res.fold(
+        onSuccess: (_) {
+          if (_providerController.value.chatGptPlanTier ==
+              ChatGptPlanCapability.freeBasic) {
+            return Success<String, DomainFailure>(
+              _cloudProxyEngine != null
+                  ? 'Bağlantı başarılı! Ücretsiz/temel ChatGPT planı aktif (High modunda veya limit aşımında NurAI Bulut yedeği otomatik devreye girer).'
+                  : 'Bağlantı başarılı! Ücretsiz/temel ChatGPT modeli yanıt verdi.',
+            );
+          }
+          return const Success<String, DomainFailure>(
+            'Bağlantı başarılı! Seçili sohbet motoru yanıt verdi.',
+          );
+        },
+        onFailure: (f) {
+          if (_isChatGptPlanOrQuotaFailure(f.message) &&
+              _cloudProxyEngine != null) {
+            return FailureResult<String, DomainFailure>(
+              InferenceUnavailableFailure(
+                'ChatGPT ücretsiz hesap erişimi/limiti şu an kısıtlı (${f.message}). Merak etme: Sohbetlerde NurAI Bulut yedeği otomatik devreye girecektir.',
+              ),
+            );
+          }
+          return FailureResult<String, DomainFailure>(f);
+        },
       );
     }
     final res = await generateConversationalJson(

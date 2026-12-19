@@ -32,6 +32,12 @@ enum ChatModelTier {
   high,
 }
 
+enum ChatGptPlanCapability {
+  unknown,
+  freeBasic,
+  standard,
+}
+
 /// Resolved ChatGPT Responses API target (model slug + optional `reasoning.effort`).
 final class ChatGptModelTarget {
   const ChatGptModelTarget({
@@ -57,6 +63,8 @@ final class AiProviderSettings {
     this.chatGptTokenExpiryUtc,
     this.chatGptAccountLabel = '',
     this.chatGptModel = '',
+    this.chatGptEligibleModels = const <String>[],
+    this.chatGptPlanTier = ChatGptPlanCapability.unknown,
     this.modelTier = ChatModelTier.medium,
   });
 
@@ -72,6 +80,8 @@ final class AiProviderSettings {
   final DateTime? chatGptTokenExpiryUtc;
   final String chatGptAccountLabel;
   final String chatGptModel;
+  final List<String> chatGptEligibleModels;
+  final ChatGptPlanCapability chatGptPlanTier;
   final ChatModelTier modelTier;
 
   static String tierLabel(ChatModelTier tier) {
@@ -134,6 +144,7 @@ final class AiProviderSettings {
     if (l.contains('mini') ||
         l.contains('nano') ||
         l.contains('luna') ||
+        l.contains('instant') ||
         l.startsWith('gpt-4') ||
         l.startsWith('gpt-3.5')) {
       return false;
@@ -146,7 +157,9 @@ final class AiProviderSettings {
   static int _chatGptSlugStrengthRank(String slug) {
     final l = slug.trim().toLowerCase();
     if (l.contains('nano')) return 10;
+    if (l.startsWith('gpt-3.5')) return 15;
     if (l.contains('luna')) return 20;
+    if (l.contains('instant')) return 25;
     if (l.contains('mini')) return 30;
     if (l.contains('fast')) return 35;
     if (l == 'gpt-6.2-sol' || l.startsWith('gpt-6.2-sol-')) return 60;
@@ -155,6 +168,75 @@ final class AiProviderSettings {
     if (l.startsWith('gpt-5')) return 45;
     if (l.startsWith('gpt-6')) return 48;
     return 42;
+  }
+
+  /// Returns true for lightweight/Free-tier ChatGPT slugs that do not support reasoning effort.
+  static bool isLightweightChatGptSlug(String slug) {
+    return _chatGptSlugStrengthRank(slug) < 40 &&
+        !supportsChatGptReasoningEffort(slug);
+  }
+
+  /// Detects whether a connected ChatGPT account exposes standard multi-tier models
+  /// or only Free/basic lightweight models (or confirmed restricted/empty catalog).
+  static ChatGptPlanCapability detectChatGptPlanCapability(
+    List<String> visibleSlugs, {
+    bool confirmedEmptyOrRestricted = false,
+  }) {
+    if (visibleSlugs.isEmpty) {
+      return confirmedEmptyOrRestricted
+          ? ChatGptPlanCapability.freeBasic
+          : ChatGptPlanCapability.unknown;
+    }
+    final capped = visibleSlugs
+        .where((s) => !isAboveChatGptSolCap(s))
+        .toList(growable: false);
+    final eligible = capped.isNotEmpty ? capped : visibleSlugs;
+    for (final slug in eligible) {
+      if (!isLightweightChatGptSlug(slug)) {
+        return ChatGptPlanCapability.standard;
+      }
+    }
+    return ChatGptPlanCapability.freeBasic;
+  }
+
+  /// Picks the next compatible step-down ChatGPT target when a higher tier fails
+  /// with plan/model/quota errors, omitting `reasoning.effort` for maximum compatibility.
+  static ChatGptModelTarget? selectChatGptStepDownTarget(
+    List<String> visibleSlugs, {
+    required Set<String> excludedSlugs,
+  }) {
+    final excludedLower =
+        excludedSlugs.map((s) => s.trim().toLowerCase()).toSet();
+    if (visibleSlugs.isEmpty) {
+      if (!excludedLower.contains('gpt-6-luna')) {
+        return const ChatGptModelTarget(modelSlug: 'gpt-6-luna');
+      }
+      return null;
+    }
+
+    final capped = visibleSlugs
+        .where((s) => !isAboveChatGptSolCap(s))
+        .toList(growable: false);
+    final eligible = capped.isNotEmpty ? capped : visibleSlugs;
+    final remaining = eligible
+        .where((s) => !excludedLower.contains(s.trim().toLowerCase()))
+        .toList(growable: false);
+    if (remaining.isEmpty) return null;
+
+    final indexed = <({int idx, int rank, String slug})>[
+      for (var i = 0; i < remaining.length; i++)
+        (idx: i, rank: _chatGptSlugStrengthRank(remaining[i]), slug: remaining[i]),
+    ]..sort((a, b) {
+        final cmp = a.rank.compareTo(b.rank);
+        return cmp != 0 ? cmp : a.idx.compareTo(b.idx);
+      });
+    final lightweight = indexed
+        .where((e) => isLightweightChatGptSlug(e.slug))
+        .toList(growable: false);
+    final picked = lightweight.isNotEmpty
+        ? lightweight.last.slug
+        : indexed.first.slug;
+    return ChatGptModelTarget(modelSlug: picked);
   }
 
   /// Selects the ChatGPT target ordered from lightest (`Instant`) up to `gpt-6.2-sol`
@@ -175,19 +257,7 @@ final class AiProviderSettings {
               : null,
         );
       }
-      return switch (tier) {
-        ChatModelTier.instant => const ChatGptModelTarget(
-            modelSlug: 'gpt-6-luna',
-          ),
-        ChatModelTier.medium => const ChatGptModelTarget(
-            modelSlug: 'gpt-6.2-sol',
-            reasoningEffort: 'low',
-          ),
-        ChatModelTier.high => const ChatGptModelTarget(
-            modelSlug: 'gpt-6.2-sol',
-            reasoningEffort: 'medium',
-          ),
-      };
+      return const ChatGptModelTarget(modelSlug: 'gpt-6-luna');
     }
 
     final capped = visibleSlugs
@@ -300,7 +370,7 @@ final class AiProviderSettings {
   }
 
   String get effectiveChatGptModel =>
-      chatGptModel.trim().isNotEmpty ? chatGptModel.trim() : 'gpt-6.2-sol';
+      chatGptModel.trim().isNotEmpty ? chatGptModel.trim() : 'gpt-6-luna';
 
   bool get isChatGptConnected => chatGptAccessToken.trim().isNotEmpty;
 
@@ -327,7 +397,9 @@ final class AiProviderSettings {
       AiProviderMode.localOnDevice =>
         '%100 cihaz içi · Yalnızca doğrulanmış Risale-i Nur kaynakları',
       AiProviderMode.chatGptOAuth => isChatGptConnected
-          ? 'ChatGPT hesabı bağlı · Yalnızca doğrulanmış Risale kaynaklarıyla'
+          ? (chatGptPlanTier == ChatGptPlanCapability.freeBasic
+              ? 'ChatGPT (Ücretsiz Plan) bağlı · Yalnızca doğrulanmış Risale kaynaklarıyla'
+              : 'ChatGPT hesabı bağlı · Yalnızca doğrulanmış Risale kaynaklarıyla')
           : 'ChatGPT bağlı değil · Şu an cihaz içi model aktif',
       AiProviderMode.byokApiKey => isByokConfigured
           ? '${vendorDisplayName(byokVendor)} bağlı · Yalnızca doğrulanmış Risale kaynaklarıyla'
@@ -349,6 +421,8 @@ final class AiProviderSettings {
     bool clearChatGptExpiry = false,
     String? chatGptAccountLabel,
     String? chatGptModel,
+    List<String>? chatGptEligibleModels,
+    ChatGptPlanCapability? chatGptPlanTier,
     ChatModelTier? modelTier,
   }) {
     return AiProviderSettings(
@@ -367,6 +441,9 @@ final class AiProviderSettings {
           : (chatGptTokenExpiryUtc ?? this.chatGptTokenExpiryUtc),
       chatGptAccountLabel: chatGptAccountLabel ?? this.chatGptAccountLabel,
       chatGptModel: chatGptModel ?? this.chatGptModel,
+      chatGptEligibleModels:
+          chatGptEligibleModels ?? this.chatGptEligibleModels,
+      chatGptPlanTier: chatGptPlanTier ?? this.chatGptPlanTier,
       modelTier: modelTier ?? this.modelTier,
     );
   }
@@ -384,6 +461,8 @@ final class AiProviderSettings {
         'chatGptTokenExpiryUtc': chatGptTokenExpiryUtc?.toIso8601String(),
         'chatGptAccountLabel': chatGptAccountLabel,
         'chatGptModel': chatGptModel,
+        'chatGptEligibleModels': chatGptEligibleModels,
+        'chatGptPlanTier': chatGptPlanTier.name,
         'modelTier': modelTier.name,
       };
 
@@ -412,6 +491,22 @@ final class AiProviderSettings {
       return ChatModelTier.medium;
     }
 
+    ChatGptPlanCapability parsePlanTier(Object? raw) {
+      for (final p in ChatGptPlanCapability.values) {
+        if (p.name == raw) return p;
+      }
+      return ChatGptPlanCapability.unknown;
+    }
+
+    List<String> parseModels(Object? raw) {
+      if (raw is! List<Object?>) return const <String>[];
+      return raw
+          .whereType<String>()
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)
+          .toList(growable: false);
+    }
+
     final savedClientId = (json['openAiOAuthClientId'] as String?)?.trim() ?? '';
     final issuedRaw = (json['issuedChatGptClientId'] as String?)?.trim() ?? '';
     final expiryRaw = json['chatGptTokenExpiryUtc'] as String?;
@@ -432,6 +527,8 @@ final class AiProviderSettings {
           expiryRaw == null ? null : DateTime.tryParse(expiryRaw)?.toUtc(),
       chatGptAccountLabel: (json['chatGptAccountLabel'] as String?) ?? '',
       chatGptModel: (json['chatGptModel'] as String?) ?? '',
+      chatGptEligibleModels: parseModels(json['chatGptEligibleModels']),
+      chatGptPlanTier: parsePlanTier(json['chatGptPlanTier']),
       modelTier: parseTier(json['modelTier']),
     );
   }
@@ -524,6 +621,8 @@ final class AiProviderController extends ValueNotifier<AiProviderSettings> {
     DateTime? expiresAtUtc,
     String accountLabel = '',
     String? model,
+    List<String>? eligibleModels,
+    ChatGptPlanCapability? planTier,
     bool switchToChatGpt = true,
   }) async {
     final cleanIssued = issuedClientId.trim();
@@ -531,18 +630,52 @@ final class AiProviderController extends ValueNotifier<AiProviderSettings> {
         (cleanIssued.isNotEmpty && cleanIssued != 'dynamic_agent_client')
             ? cleanIssued
             : value.issuedChatGptClientId;
+    final cleanModels = eligibleModels
+        ?.map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList(growable: false);
     value = value.copyWith(
       mode: switchToChatGpt ? AiProviderMode.chatGptOAuth : value.mode,
       issuedChatGptClientId: nextIssued,
       chatGptAccessToken: accessToken.trim(),
       chatGptRefreshToken: refreshToken.trim().isNotEmpty
           ? refreshToken.trim()
-          : value.chatGptRefreshToken,
+          : (switchToChatGpt ? '' : value.chatGptRefreshToken),
       chatGptTokenExpiryUtc: expiresAtUtc,
+      clearChatGptExpiry: switchToChatGpt && expiresAtUtc == null,
       chatGptAccountLabel: accountLabel.trim().isNotEmpty
           ? accountLabel.trim()
-          : value.chatGptAccountLabel,
-      chatGptModel: model ?? value.chatGptModel,
+          : (switchToChatGpt ? '' : value.chatGptAccountLabel),
+      chatGptModel: switchToChatGpt
+          ? (model ?? '').trim()
+          : (model ?? value.chatGptModel),
+      chatGptEligibleModels: switchToChatGpt
+          ? (cleanModels ?? const <String>[])
+          : (cleanModels ?? value.chatGptEligibleModels),
+      chatGptPlanTier: switchToChatGpt
+          ? (planTier ?? ChatGptPlanCapability.unknown)
+          : (planTier ?? value.chatGptPlanTier),
+    );
+    await _persist();
+  }
+
+  Future<void> updateChatGptCatalog({
+    required List<String> eligibleModels,
+    required ChatGptPlanCapability planTier,
+    String? defaultModel,
+  }) async {
+    final cleanModels = eligibleModels
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList(growable: false);
+    final nextModel = defaultModel != null &&
+            (defaultModel.trim().isNotEmpty || value.chatGptModel.trim().isEmpty)
+        ? defaultModel.trim()
+        : value.chatGptModel;
+    value = value.copyWith(
+      chatGptEligibleModels: cleanModels,
+      chatGptPlanTier: planTier,
+      chatGptModel: nextModel,
     );
     await _persist();
   }
@@ -561,6 +694,9 @@ final class AiProviderController extends ValueNotifier<AiProviderSettings> {
       chatGptRefreshToken: '',
       clearChatGptExpiry: true,
       chatGptAccountLabel: '',
+      chatGptModel: '',
+      chatGptEligibleModels: const <String>[],
+      chatGptPlanTier: ChatGptPlanCapability.unknown,
     );
     await _persist();
   }

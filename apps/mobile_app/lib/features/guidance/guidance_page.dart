@@ -175,9 +175,11 @@ class _GuidancePageState extends State<GuidancePage> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              session.accountLabel.isNotEmpty
-                  ? 'ChatGPT bağlandı (${session.accountLabel}). Artık sohbete başlayabilirsin!'
-                  : 'ChatGPT hesabın bağlandı. Artık sohbete başlayabilirsin!',
+              session.planCapability == ChatGptPlanCapability.freeBasic
+                  ? 'Ücretsiz ChatGPT bağlandı. Limit veya üst seviye gerektiğinde NurAI Bulut yedeği hazır.'
+                  : session.accountLabel.isNotEmpty
+                      ? 'ChatGPT bağlandı (${session.accountLabel}). Artık sohbete başlayabilirsin!'
+                      : 'ChatGPT hesabın bağlandı. Artık sohbete başlayabilirsin!',
             ),
           ),
         );
@@ -2223,6 +2225,11 @@ class _GuidancePageState extends State<GuidancePage> {
     required bool isProcessing,
   }) {
     final selected = _currentModelTier;
+    final provider = widget.aiProviderController?.value;
+    final freeHybridHigh = provider?.mode == AiProviderMode.chatGptOAuth &&
+        provider?.isChatGptConnected == true &&
+        provider?.chatGptPlanTier == ChatGptPlanCapability.freeBasic &&
+        widget.isCloudProxyConfigured;
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       child: Row(
@@ -2232,7 +2239,9 @@ class _GuidancePageState extends State<GuidancePage> {
             Padding(
               padding: const EdgeInsets.only(right: 6),
               child: Tooltip(
-                message: AiProviderSettings.tierDescriptionTr(tier),
+                message: (tier == ChatModelTier.high && freeHybridHigh)
+                    ? 'En derin ve kapsamlı yanıt (NurAI Bulut destekli)'
+                    : AiProviderSettings.tierDescriptionTr(tier),
                 child: ChoiceChip(
                   key: Key('chat_model_tier_${tier.name}'),
                   visualDensity: VisualDensity.compact,
