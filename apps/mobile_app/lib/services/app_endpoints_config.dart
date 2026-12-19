@@ -9,6 +9,8 @@ final class AppEndpointsConfig {
     this.feedbackBaseUri,
     this.e2eeSyncBaseUri,
     this.localLlamaBaseUri,
+    this.cloudProxyBaseUri,
+    this.cloudProxyAppToken = '',
     this.embeddedManifestPublicKeyPem = '',
     this.openAiOAuthClientId = '',
     this.releaseChannel = 'stable',
@@ -20,6 +22,8 @@ final class AppEndpointsConfig {
     const feedbackRaw = String.fromEnvironment('NURAI_FEEDBACK_URL');
     const syncRaw = String.fromEnvironment('NURAI_SYNC_URL');
     const localLlamaRaw = String.fromEnvironment('NURAI_LOCAL_LLAMA_URL');
+    const cloudProxyRaw = String.fromEnvironment('NURAI_CLOUD_PROXY_URL');
+    const cloudProxyToken = String.fromEnvironment('NURAI_CLOUD_PROXY_TOKEN');
     const pubKey = String.fromEnvironment('NURAI_MANIFEST_PUBKEY_PEM');
     const oauthClientId = String.fromEnvironment('NURAI_OPENAI_OAUTH_CLIENT_ID');
     const channel = String.fromEnvironment(
@@ -39,6 +43,8 @@ final class AppEndpointsConfig {
       feedbackBaseUri: parseOrNull(feedbackRaw),
       e2eeSyncBaseUri: parseOrNull(syncRaw),
       localLlamaBaseUri: parseOrNull(localLlamaRaw),
+      cloudProxyBaseUri: parseOrNull(cloudProxyRaw),
+      cloudProxyAppToken: cloudProxyToken.trim(),
       embeddedManifestPublicKeyPem: pubKey.trim(),
       openAiOAuthClientId: oauthClientId.trim(),
       releaseChannel: channel,
@@ -50,9 +56,13 @@ final class AppEndpointsConfig {
   final Uri? feedbackBaseUri;
   final Uri? e2eeSyncBaseUri;
   final Uri? localLlamaBaseUri;
+  final Uri? cloudProxyBaseUri;
+  final String cloudProxyAppToken;
   final String embeddedManifestPublicKeyPem;
   final String openAiOAuthClientId;
   final String releaseChannel;
+
+  bool get isCloudProxyConfigured => cloudProxyBaseUri != null;
 
   bool get isCloudUpdatesConfigured =>
       manifestBaseUri != null &&
@@ -71,6 +81,7 @@ final class AppEndpointsConfig {
       ('NURAI_CDN_BASE_URL', cdnBaseUri),
       ('NURAI_FEEDBACK_URL', feedbackBaseUri),
       ('NURAI_SYNC_URL', e2eeSyncBaseUri),
+      ('NURAI_CLOUD_PROXY_URL', cloudProxyBaseUri),
     ];
     for (final (name, uri) in uris) {
       if (uri == null) continue;

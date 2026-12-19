@@ -586,12 +586,116 @@ final class ClaudeApiInferenceAdapter
   }
 }
 
+/// Thin managed NurAI Cloud Run proxy adapter (Vertex AI Gemini 2.5 Flash-Lite / Flash / Pro).
+/// Gives zero-login mobile builds high-quality answers out of the box without shipping API keys.
+final class NurAiCloudProxyInferenceAdapter
+    implements ConversationalInferenceEnginePort {
+  NurAiCloudProxyInferenceAdapter({
+    required Uri baseUri,
+    required String appToken,
+    required ChatModelTier Function() tierProvider,
+    required Future<String> Function() deviceIdProvider,
+    this.timeout = const Duration(seconds: 60),
+    http.Client? client,
+  })  : _endpoint = baseUri.resolve('/v1/generate'),
+        _appToken = appToken.trim(),
+        _tierProvider = tierProvider,
+        _deviceIdProvider = deviceIdProvider,
+        _client = client ?? http.Client();
+
+  final Uri _endpoint;
+  final String _appToken;
+  final ChatModelTier Function() _tierProvider;
+  final Future<String> Function() _deviceIdProvider;
+  final Duration timeout;
+  final http.Client _client;
+
+  @override
+  Future<Result<String, DomainFailure>> generateConstrainedJson({
+    required String systemInstruction,
+    required String promptPayload,
+    required String jsonGrammarSchema,
+    required int maxOutputTokens,
+  }) {
+    return generateConversationalJson(
+      systemInstruction: systemInstruction,
+      promptPayload: promptPayload,
+      maxOutputTokens: maxOutputTokens,
+      temperature: 0.0,
+    );
+  }
+
+  @override
+  Future<Result<String, DomainFailure>> generateConversationalJson({
+    required String systemInstruction,
+    required String promptPayload,
+    required int maxOutputTokens,
+    double temperature = 0.45,
+  }) async {
+    try {
+      final deviceId = (await _deviceIdProvider()).trim();
+      final tier = _tierProvider();
+      final resp = await _client
+          .post(
+            _endpoint,
+            headers: <String, String>{
+              'content-type': 'application/json',
+              'accept': 'application/json',
+              if (_appToken.isNotEmpty) 'x-nurai-app-token': _appToken,
+              if (deviceId.isNotEmpty) 'x-nurai-device-id': deviceId,
+            },
+            body: jsonEncode(<String, Object?>{
+              'tier': tier.name,
+              'systemInstruction': systemInstruction,
+              'promptPayload': promptPayload,
+              'maxOutputTokens': maxOutputTokens,
+              'temperature': temperature,
+            }),
+          )
+          .timeout(timeout);
+
+      if (resp.statusCode != 200) {
+        final detail = _extractApiErrorDetail(resp.bodyBytes);
+        return FailureResult<String, DomainFailure>(
+          InferenceUnavailableFailure(
+            detail.isNotEmpty
+                ? detail
+                : 'NurAI Bulut HTTP ${resp.statusCode} döndürdü.',
+          ),
+        );
+      }
+
+      final decoded = jsonDecode(utf8.decode(resp.bodyBytes));
+      if (decoded is! Map<String, Object?>) {
+        return const FailureResult<String, DomainFailure>(
+          InferenceUnavailableFailure('NurAI Bulut yanıtı geçersiz JSON.'),
+        );
+      }
+      final text = decoded['text'];
+      if (text is! String || text.trim().isEmpty) {
+        return const FailureResult<String, DomainFailure>(
+          InferenceUnavailableFailure('NurAI Bulut boş yanıt döndürdü.'),
+        );
+      }
+      return Success<String, DomainFailure>(text.trim());
+    } catch (e) {
+      return FailureResult<String, DomainFailure>(
+        InferenceUnavailableFailure('NurAI Bulut bağlantı hatası: $e'),
+      );
+    }
+  }
+}
+
 String _extractApiErrorDetail(List<int> bodyBytes) {
   try {
     final raw = utf8.decode(bodyBytes, allowMalformed: true).trim();
     if (raw.isEmpty) return '';
     final decoded = jsonDecode(raw);
     if (decoded is Map<String, Object?>) {
+      final topMessage = decoded['message'];
+      if (topMessage is String && topMessage.trim().isNotEmpty) {
+        return topMessage.trim();
+      }
       final err = decoded['error'];
       if (err is Map<String, Object?>) {
         final code = (err['code'] as String?)?.trim() ?? '';

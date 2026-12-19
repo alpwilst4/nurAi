@@ -744,4 +744,110 @@ void main() {
       expect(seenPayloads.last.containsKey('reasoning'), isFalse);
     },
   );
+
+  test(
+    'NurAiCloudProxyInferenceAdapter serves zero-login requests with tier/token/deviceId, yields to ChatGPT OAuth, and surfaces HTTP 429 Turkish message',
+    () async {
+      final seenRequests = <http.Request>[];
+      var return429 = false;
+
+      final mockHttp = MockClient((req) async {
+        seenRequests.add(req);
+        if (req.url.host == 'nurai-ai-proxy.example.run.app') {
+          if (return429) {
+            return http.Response(
+              jsonEncode(<String, Object?>{
+                'error': 'daily_limit',
+                'message':
+                    'Günlük ücretsiz sohbet limitine ulaştın. İstersen Ayarlar’dan kendi ChatGPT hesabını bağlayarak devam edebilirsin.',
+              }),
+              429,
+            );
+          }
+          return http.Response(
+            jsonEncode(<String, Object?>{
+              'text': '{"reply":"bulut_ok"}',
+              'tier': 'high',
+            }),
+            200,
+          );
+        }
+        if (req.url.host == 'api.openai.com' && req.url.path == '/v1/models') {
+          return http.Response(
+            jsonEncode(<String, Object?>{
+              'models': <Map<String, Object?>>[
+                <String, Object?>{'slug': 'gpt-6.2-sol', 'visibility': 'list'},
+              ],
+            }),
+            200,
+          );
+        }
+        if (req.url.host == 'api.openai.com' && req.url.path == '/v1/responses') {
+          return http.Response(
+            'data: {"type":"response.output_text.delta","delta":"{\\"reply\\":\\"oauth_wins\\"}"}\n\n',
+            200,
+            headers: const <String, String>{'content-type': 'text/event-stream'},
+          );
+        }
+        return http.Response('not found', 404);
+      });
+
+      final controller = AiProviderController();
+      await controller.setModelTier(ChatModelTier.high);
+      final proxy = NurAiCloudProxyInferenceAdapter(
+        baseUri: Uri.parse('https://nurai-ai-proxy.example.run.app'),
+        appToken: 'proxy-tok-xyz',
+        tierProvider: () => controller.value.modelTier,
+        deviceIdProvider: () async => 'urn:uuid:dev-1234',
+        client: mockHttp,
+      );
+      final local = _LocalStubEngine();
+      final router = SwitchableInferenceEngine(
+        localEngine: local,
+        providerController: controller,
+        cloudProxyEngine: proxy,
+        isLocalReadyProvider: () => false,
+        httpClient: mockHttp,
+      );
+
+      // 1. Local unavailable -> Cloud Run proxy handles request with tier/token/deviceId
+      expect(router.isCloudProxyActive, isTrue);
+      final r1 = await router.generateConversationalJson(
+        systemInstruction: 'sys',
+        promptPayload: 'hi',
+        maxOutputTokens: 256,
+      );
+      expect((r1 as Success<String, DomainFailure>).value, contains('bulut_ok'));
+      expect(local.calls, equals(0));
+      final proxyReq = seenRequests.last;
+      expect(proxyReq.url.path, equals('/v1/generate'));
+      expect(proxyReq.headers['x-nurai-app-token'], equals('proxy-tok-xyz'));
+      expect(proxyReq.headers['x-nurai-device-id'], equals('urn:uuid:dev-1234'));
+      expect((jsonDecode(proxyReq.body) as Map<String, Object?>)['tier'], equals('high'));
+
+      // 2. HTTP 429 surfaces Turkish rate-limit message cleanly
+      return429 = true;
+      final r429 = await router.generateConversationalJson(
+        systemInstruction: 'sys',
+        promptPayload: 'hi',
+        maxOutputTokens: 256,
+      );
+      expect(r429.isFailure, isTrue);
+      expect(
+        (r429 as FailureResult<String, DomainFailure>).failure.message,
+        contains('Günlük ücretsiz sohbet limitine ulaştın'),
+      );
+
+      // 3. ChatGPT OAuth connected -> overrides Cloud Run proxy immediately
+      return429 = false;
+      await controller.saveChatGptSession(accessToken: 'tok_chatgpt_override');
+      expect(router.isCloudProxyActive, isFalse);
+      final rOAuth = await router.generateConversationalJson(
+        systemInstruction: 'sys',
+        promptPayload: 'hi',
+        maxOutputTokens: 256,
+      );
+      expect((rOAuth as Success<String, DomainFailure>).value, contains('oauth_wins'));
+    },
+  );
 }

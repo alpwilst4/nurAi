@@ -63,6 +63,7 @@ class GuidancePage extends StatefulWidget {
     this.onOpenSettings,
     this.onOpenPackManager,
     this.initialLocalModelInstalled = false,
+    this.isCloudProxyConfigured = false,
     this.pendingPromptListenable,
   });
 
@@ -83,6 +84,7 @@ class GuidancePage extends StatefulWidget {
   final VoidCallback? onOpenSettings;
   final VoidCallback? onOpenPackManager;
   final bool initialLocalModelInstalled;
+  final bool isCloudProxyConfigured;
   final ValueListenable<String?>? pendingPromptListenable;
 
   @override
@@ -143,6 +145,7 @@ class _GuidancePageState extends State<GuidancePage> {
 
   bool get _showQuickChatGptConnect =>
       !widget.initialLocalModelInstalled &&
+      !widget.isCloudProxyConfigured &&
       widget.aiProviderController != null &&
       widget.chatGptOAuthService != null &&
       !widget.aiProviderController!.value.isCloudActiveAndReady;
@@ -281,7 +284,8 @@ class _GuidancePageState extends State<GuidancePage> {
 
   DeviceRuntimeStatus get _effectiveDeviceStatus {
     final cloudReady =
-        widget.aiProviderController?.value.isCloudActiveAndReady == true;
+        widget.aiProviderController?.value.isCloudActiveAndReady == true ||
+            widget.isCloudProxyConfigured;
     if (cloudReady) {
       return const DeviceRuntimeStatus(
         tier: DeviceCapabilityTier.tier12GbExtendedLlm,
@@ -951,8 +955,13 @@ class _GuidancePageState extends State<GuidancePage> {
 
   Widget _buildHeader(BuildContext context, ThemeData theme) {
     final layout = AppResponsive.of(context);
-    final subtitle = widget.aiProviderController?.value.statusSubtitleTr ??
-        '%100 cihaz içi · Yalnızca doğrulanmış Risale-i Nur kaynakları';
+    final provider = widget.aiProviderController?.value;
+    final subtitle = (provider?.mode == AiProviderMode.localOnDevice &&
+            !widget.initialLocalModelInstalled &&
+            widget.isCloudProxyConfigured)
+        ? 'NurAI Bulut hazır · Yalnızca doğrulanmış Risale kaynaklarıyla'
+        : provider?.statusSubtitleTr ??
+            '%100 cihaz içi · Yalnızca doğrulanmış Risale-i Nur kaynakları';
     final isCompactWidth = layout.isCompact;
     final showSubtitle = !(layout.isKeyboardVisible && layout.isShortViewport);
     return GestureDetector(

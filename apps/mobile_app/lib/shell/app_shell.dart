@@ -17,6 +17,7 @@ import '../features/reader/reader_page.dart';
 import '../features/saved/saved_page.dart';
 import '../features/settings/settings_page.dart';
 import '../services/ai_provider_config.dart';
+import '../services/app_endpoints_config.dart';
 import '../services/chatgpt_oauth_service.dart';
 import '../services/edge_worker_http_clients.dart';
 import '../services/native_device_runtime_bridge.dart';
@@ -128,6 +129,7 @@ class _AppShellState extends State<AppShell> {
           explainer: widget.locator<PassagePlainTurkishExplainer>(),
           isLocalAiReady:
               widget.locator<PackAndModelManager>().isLocalModelReady ||
+                  widget.locator<AppEndpointsConfig>().isCloudProxyConfigured ||
                   widget
                       .locator<AiProviderController>()
                       .value
@@ -187,6 +189,8 @@ class _AppShellState extends State<AppShell> {
         onOpenSettings: _openSettings,
         onOpenPackManager: _openPackManager,
         initialLocalModelInstalled: manager.isLocalModelReady,
+        isCloudProxyConfigured:
+            widget.locator<AppEndpointsConfig>().isCloudProxyConfigured,
         pendingPromptListenable: _pendingGuidancePrompt,
       ),
       SavedPage(
