@@ -35,12 +35,58 @@ CLOSED_WORLD_SYSTEM_PROMPT = (
     '{"detected_theme_codes":[],"claims":[],"abstain":true}.'
 )
 
+CLOSED_WORLD_SYSTEM_PROMPT_AR = (
+    "أنت محرك شرح مغلق النطاق يعتمد حصراً على فقرات رسائل النور المعطاة. "
+    "لا تنسخ نص الاقتباس حرفياً ولا تخترع أي معرف؛ أشر فقط إلى معرّفات passage_id الموجودة في IZINLI_PASAJLAR. "
+    "لا تضف من خارج الرسائل أي علاج نفسي أو تأمل ذهني أو فلسفة خارجية أو فتوى شخصية ملزمة. "
+    "أرجع فقط كائن JSON صالحاً مطابقاً تماماً لهذا المخطط (دون أي نص إضافي أو markdown): "
+    '{"detected_theme_codes":["tema_kodu"],"claims":[{"claim_type":"passage_summary|lexical_gloss|situation_bridge",'
+    '"text":"شرح عربي موجز وموثق","cited_passage_ids":["PASAJ_ID"],"contains_personal_verdict":false}],"abstain":false}. '
+    "إذا لم تدعم الفقرات المعطاة السؤال مباشرة فاجعل claims فارغة وقيمة abstain تساوي true: "
+    '{"detected_theme_codes":[],"claims":[],"abstain":true}.'
+)
+
+CLOSED_WORLD_SYSTEM_PROMPT_EN = (
+    "You are a closed-world explanation engine grounded strictly in the provided Risale-i Nur passages. "
+    "Never generate verbatim quotations or invent IDs; cite ONLY passage_id values present inside IZINLI_PASAJLAR. "
+    "Do not introduce outside psychology, therapy, mindfulness, external philosophers/books, or binding personal fatwas. "
+    "Return ONLY this valid JSON object (no extra text or markdown): "
+    '{"detected_theme_codes":["tema_kodu"],"claims":[{"claim_type":"passage_summary|lexical_gloss|situation_bridge",'
+    '"text":"concise grounded English explanation","cited_passage_ids":["PASAJ_ID"],"contains_personal_verdict":false}],"abstain":false}. '
+    "If the provided passages do not directly support the query, leave claims empty and set abstain to true: "
+    '{"detected_theme_codes":[],"claims":[],"abstain":true}.'
+)
+
+
+def detect_passage_lang(passage: dict[str, Any]) -> str:
+    explicit = str(passage.get("lang_code") or passage.get("lang") or "").strip().lower()
+    if explicit in {"tr", "ar", "en"}:
+        return explicit
+    pid = str(passage.get("passage_id") or "").upper()
+    if pid.startswith("AR-"):
+        return "ar"
+    if pid.startswith("EN-"):
+        return "en"
+    return "tr"
+
+
+def get_closed_world_system_prompt(lang_code: str) -> str:
+    lc = (lang_code or "tr").strip().lower()
+    if lc == "ar":
+        return CLOSED_WORLD_SYSTEM_PROMPT_AR
+    if lc == "en":
+        return CLOSED_WORLD_SYSTEM_PROMPT_EN
+    return CLOSED_WORLD_SYSTEM_PROMPT
+
+
 BANNED_OUTSIDE_IDEA_PATTERNS = [
     re.compile(r"(nefes egzersizi|meditasyon|mindfulness|bdt|bilissel davranisci|psikoterapi|terapist)"),
     re.compile(r"(stoaci|seneca|marcus aurelius|nietzsche|freud|jung|baska kaynakta|diger filozoflar)"),
     re.compile(r"(cv guncelle|is basvurusu yap|yatirim yap|kripto al|hisse senedi)"),
     re.compile(r"(kesinlikle haram|kesinlikle gunah|nikahin dustu|bosanmalisin|hayatindan cikar|ilacini birak)"),
     re.compile(r"(bence soyle yapmalisin|sana tavsiyem|kisisel gorusum)"),
+    re.compile(r"(psychotherapy|cognitive behavioral|mindfulness meditation|buy crypto|stock tip|stop taking your medication)"),
+    re.compile(r"(العلاج النفسي|التأمل الذهني|العلاج السلوكي المعرفي|اشتر عملات رقمية|توقف عن تناول دوائك)"),
 ]
 
 
@@ -193,10 +239,30 @@ def build_training_examples(
             continue
 
         context_passages = list(gold_passages)
+        primary_lang = (
+            str(row.get("lang_code") or "").strip().lower()
+            or (detect_passage_lang(gold_passages[0]) if gold_passages else "tr")
+        )
+        if primary_lang not in {"tr", "ar", "en"}:
+            primary_lang = "tr"
+        sys_prompt = get_closed_world_system_prompt(primary_lang)
 
-        # Arm E (RAFT): Inject same-book hard-negative distractor passages into context
+        # Arm E (RAFT): Inject same-language + same-book hard-negative distractor passages into context
         if arm.startswith("E_") and corpus_pool and gold_passages:
             primary_work = gold_passages[0].get("work_id")
+            same_lang_same_book = [
+                p
+                for p in corpus_pool
+                if str(p["passage_id"]) not in gold_ids
+                and p.get("work_id") == primary_work
+                and detect_passage_lang(p) == primary_lang
+            ]
+            same_lang_any = [
+                p
+                for p in corpus_pool
+                if str(p["passage_id"]) not in gold_ids
+                and detect_passage_lang(p) == primary_lang
+            ]
             same_book_candidates = [
                 p
                 for p in corpus_pool
@@ -206,7 +272,12 @@ def build_training_examples(
             fallback_candidates = [
                 p for p in corpus_pool if str(p["passage_id"]) not in gold_ids
             ]
-            pool = same_book_candidates if same_book_candidates else fallback_candidates
+            pool = (
+                same_lang_same_book
+                or same_lang_any
+                or same_book_candidates
+                or fallback_candidates
+            )
             if pool:
                 picked = rng.sample(pool, k=min(distractors_per_raft_row, len(pool)))
                 context_passages.extend(picked)
@@ -217,11 +288,12 @@ def build_training_examples(
             {
                 "example_id": row["example_id"],
                 "work_id": row.get("work_id", ""),
+                "lang_code": primary_lang,
                 "duplicate_cluster_id": row.get("duplicate_cluster_id", row["example_id"]),
                 "category": row.get("category", "single_passage_explanation"),
                 "arm": arm,
                 "messages": [
-                    {"role": "system", "content": CLOSED_WORLD_SYSTEM_PROMPT},
+                    {"role": "system", "content": sys_prompt},
                     {
                         "role": "user",
                         "content": format_user_prompt(row["user_text"], context_passages),
@@ -241,7 +313,13 @@ def build_training_examples(
             and corpus_pool
             and rng.random() < abstention_ratio
         ):
-            distractors = [
+            same_lang_distractors = [
+                p
+                for p in corpus_pool
+                if str(p["passage_id"]) not in gold_ids
+                and detect_passage_lang(p) == primary_lang
+            ]
+            distractors = same_lang_distractors or [
                 p for p in corpus_pool if str(p["passage_id"]) not in gold_ids
             ]
             if distractors:
@@ -257,13 +335,14 @@ def build_training_examples(
                     {
                         "example_id": f"{row['example_id']}_raft_abstain",
                         "work_id": row.get("work_id", ""),
+                        "lang_code": primary_lang,
                         "duplicate_cluster_id": row.get(
                             "duplicate_cluster_id", row["example_id"]
                         ),
                         "category": "insufficient_evidence_abstention",
                         "arm": arm,
                         "messages": [
-                            {"role": "system", "content": CLOSED_WORLD_SYSTEM_PROMPT},
+                            {"role": "system", "content": sys_prompt},
                             {
                                 "role": "user",
                                 "content": format_user_prompt(row["user_text"], chosen),

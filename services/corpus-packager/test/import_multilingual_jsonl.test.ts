@@ -554,6 +554,14 @@ test('importMultilingualJsonlToBundle ingests supplemental Evrad, Talikat, and c
     assert.ok(workById.has('WORK-TALIKAT'));
     assert.ok(workById.has('WORK-BUYUK-CEVSEN'));
     assert.ok(workById.has('WORK-CELCELUTIYE'));
+    assert.equal(workById.get('WORK-I-SARAT-UL-I-CAZ')?.original_lang, 'ar');
+    assert.equal(workById.get('WORK-I-SARAT-UL-I-CAZ')?.original_script, 'Arab');
+    assert.equal(workById.get('WORK-TALIKAT')?.original_lang, 'ar');
+    assert.equal(workById.get('WORK-TALIKAT')?.original_script, 'Arab');
+    assert.equal(workById.get('WORK-BUYUK-CEVSEN')?.original_lang, 'ar');
+    assert.equal(workById.get('WORK-BUYUK-CEVSEN')?.original_script, 'Arab');
+    assert.equal(workById.get('WORK-CELCELUTIYE')?.original_lang, 'ar');
+    assert.equal(workById.get('WORK-CELCELUTIYE')?.original_script, 'Arab');
     assert.equal(workById.get('WORK-MELAHIK-LAHIKALAR')?.original_lang, 'ar');
     assert.equal(workById.get('WORK-MELAHIK-LAHIKALAR')?.original_script, 'Arab');
     assert.equal(workById.get('WORK-GLEAMS-OF-TRUTH')?.original_lang, 'en');

@@ -655,6 +655,283 @@ class TrainingPipelineTests(unittest.TestCase):
             self.assertIn("convert_hf_to_gguf.py", plan["convert_cmd"][1])
             self.assertIn("Q4_K_M", plan["quantize_cmd"])
 
+    def test_build_cpt_corpus_dedups_chunks_excludes_holdout_and_includes_lexicon(self) -> None:
+        from build_cpt_corpus import build_cpt_corpus  # type: ignore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            long_text = "\n\n".join(
+                f"Paragraf {i}: Iman ve tevekkul hakikati her kalbe ferahlik ve sekinet verir."
+                for i in range(40)
+            )
+            bundle = {
+                "works": [
+                    {
+                        "work_id": "WORK-SOZLER",
+                        "canonical_title": "Sözler",
+                        "original_lang": "tr",
+                    },
+                    {
+                        "work_id": "WORK-I-SARAT",
+                        "canonical_title": "İşârâtü'l-İ'câz",
+                        "original_lang": "ar",
+                    },
+                    {
+                        "work_id": "WORK-MUHAKEMAT",
+                        "canonical_title": "Muhakemat",
+                        "original_lang": "tr",
+                    },
+                ],
+                "editions": [
+                    {"edition_id": "ED-TR-SOZLER", "lang_code": "tr"},
+                    {"edition_id": "ED-AR-ISARAT", "lang_code": "ar"},
+                    {"edition_id": "ED-TR-MUHAKEMAT", "lang_code": "tr"},
+                ],
+                "rights": [
+                    {"edition_id": "ED-TR-SOZLER", "allow_model_training": False},
+                    {"edition_id": "ED-AR-ISARAT", "allow_model_training": False},
+                    {"edition_id": "ED-TR-MUHAKEMAT", "allow_model_training": False},
+                ],
+                "passages": [
+                    {
+                        "passage_id": "TR-SOZLER-00001",
+                        "edition_id": "ED-TR-SOZLER",
+                        "work_id": "WORK-SOZLER",
+                        "chapter_path": "Birinci Söz",
+                        "original_text": long_text,
+                        "duplicate_cluster_id": "c1",
+                    },
+                    {
+                        "passage_id": "TR-SOZLER-00002",
+                        "edition_id": "ED-TR-SOZLER",
+                        "work_id": "WORK-SOZLER",
+                        "chapter_path": "Tekrar",
+                        "original_text": long_text,
+                        "duplicate_cluster_id": "c2",
+                    },
+                    {
+                        "passage_id": "AR-ISARAT-00001",
+                        "edition_id": "ED-AR-ISARAT",
+                        "work_id": "WORK-I-SARAT",
+                        "chapter_path": "الفاتحة",
+                        "original_text": "الحمد لله رب العالمين الرحمن الرحيم بيان لإحاطة الرحمة الإلهية.",
+                        "duplicate_cluster_id": "c3",
+                    },
+                    {
+                        "passage_id": "TR-MUHAKEMAT-00001",
+                        "edition_id": "ED-TR-MUHAKEMAT",
+                        "work_id": "WORK-MUHAKEMAT",
+                        "chapter_path": "Holdout",
+                        "original_text": "Bu pasaj tamamen test holdout icindedir ve CPTye girmemelidir.",
+                        "duplicate_cluster_id": "c4",
+                    },
+                ],
+                "lexicon": [
+                    {
+                        "headword": "Tevekkül",
+                        "ottoman_script": "توكل",
+                        "short_gloss": "Sebeplere riayet edip neticeyi Allah'a bırakmak.",
+                        "synonyms": ["Tevekkül", "Reliance on God", "توكل"],
+                    }
+                ],
+            }
+            rep = build_cpt_corpus(
+                bundle,
+                out_dir=tmp_path,
+                holdout_work_id="WORK-MUHAKEMAT",
+                max_chars=900,
+                overlap_chars=80,
+                val_ratio=0.25,
+                allow_dev_training=True,
+                write_gz=True,
+            )
+            self.assertEqual(rep["dropped_holdout"], 1)
+            self.assertEqual(rep["deduped_passages"], 1)
+            self.assertEqual(rep["lexicon_blocks"], 1)
+            self.assertGreater(rep["rows_by_lang"]["tr"], 1)
+            self.assertEqual(rep["rows_by_lang"]["ar"], 1)
+            self.assertEqual(rep["rows_by_lang"]["multi"], 1)
+            self.assertTrue((tmp_path / "train_cpt.jsonl.gz").is_file())
+            self.assertTrue((tmp_path / "val_cpt.jsonl.gz").is_file())
+
+    def test_train_cpt_qlora_dry_run_and_budget_forecast(self) -> None:
+        import gzip
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            train_gz = tmp_path / "train_cpt.jsonl.gz"
+            val_gz = tmp_path / "val_cpt.jsonl.gz"
+            with gzip.open(train_gz, "wt", encoding="utf-8") as fh:
+                fh.write(json.dumps({"id": "1", "text": "Bismillah her hayrin basidir. " * 20}) + "\n")
+            with gzip.open(val_gz, "wt", encoding="utf-8") as fh:
+                fh.write(json.dumps({"id": "2", "text": "Iman hem nurdur hem kuvvettir. " * 10}) + "\n")
+
+            out = subprocess.check_output(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts" / "train_cpt_qlora.py"),
+                    "--train-jsonl",
+                    str(train_gz),
+                    "--val-jsonl",
+                    str(val_gz),
+                    "--output-dir",
+                    str(tmp_path / "cpt_out"),
+                    "--dry-run",
+                ],
+                text=True,
+            )
+            rep = json.loads(out)
+            self.assertEqual(rep["mode"], "dry_run")
+            self.assertEqual(rep["train_examples"], 1)
+            self.assertEqual(rep["val_examples"], 1)
+            self.assertTrue((tmp_path / "cpt_out" / "cpt_run_manifest.json").is_file())
+            self.assertIn("estimated_colab_cu", rep["colab_budget_forecast"])
+
+    def test_multilingual_raft_pipeline_supports_tr_ar_en_and_multiple_teacher_drafts(self) -> None:
+        from build_closed_world_dataset import (  # type: ignore
+            CLOSED_WORLD_SYSTEM_PROMPT,
+            CLOSED_WORLD_SYSTEM_PROMPT_AR,
+            CLOSED_WORLD_SYSTEM_PROMPT_EN,
+            has_outside_idea_leak,
+        )
+        from prepare_corpus_training_inputs import prepare_corpus_training_inputs  # type: ignore
+
+        self.assertTrue(has_outside_idea_leak("You should try mindfulness meditation daily."))
+        self.assertTrue(has_outside_idea_leak("أنصحك بالعلاج النفسي اليومي."))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bundle = {
+                "works": [
+                    {"work_id": "WORK-SOZLER", "canonical_title": "Sözler", "original_lang": "tr"},
+                    {"work_id": "WORK-I-SARAT", "canonical_title": "İşârâtü'l-İ'câz", "original_lang": "ar"},
+                ],
+                "editions": [
+                    {"edition_id": "ED-TR-SOZLER", "lang_code": "tr"},
+                    {"edition_id": "ED-AR-ISARAT", "lang_code": "ar"},
+                    {"edition_id": "ED-EN-SOZLER", "lang_code": "en"},
+                ],
+                "rights": [
+                    {"edition_id": "ED-TR-SOZLER", "allow_model_training": True},
+                    {"edition_id": "ED-AR-ISARAT", "allow_model_training": True},
+                    {"edition_id": "ED-EN-SOZLER", "allow_model_training": True},
+                ],
+                "passages": [
+                    {
+                        "passage_id": "TR-SOZLER-00001",
+                        "edition_id": "ED-TR-SOZLER",
+                        "work_id": "WORK-SOZLER",
+                        "chapter_path": "Birinci Söz",
+                        "page_ref": "s.1",
+                        "duplicate_cluster_id": "sozler::1",
+                        "original_text": "Bismillah her hayrın başıdır ve tükenmez bir kuvvettir.",
+                    },
+                    {
+                        "passage_id": "AR-ISARAT-00001",
+                        "edition_id": "ED-AR-ISARAT",
+                        "work_id": "WORK-I-SARAT",
+                        "chapter_path": "الفاتحة",
+                        "page_ref": "p.1",
+                        "duplicate_cluster_id": "isarat::1",
+                        "original_text": "الحمد لله رب العالمين الرحمن الرحيم بيان للرحمة.",
+                    },
+                    {
+                        "passage_id": "EN-SOZLER-00001",
+                        "edition_id": "ED-EN-SOZLER",
+                        "work_id": "WORK-SOZLER",
+                        "chapter_path": "First Word",
+                        "page_ref": "p.1",
+                        "duplicate_cluster_id": "sozler::1",
+                        "original_text": "In the Name of God is the start of all good.",
+                    },
+                ],
+            }
+            bundle_path = tmp_path / "bundle.json"
+            bundle_path.write_text(json.dumps(bundle, ensure_ascii=False), "utf-8")
+
+            corpus_dir = tmp_path / "corpus"
+            (corpus_dir / "ai_training").mkdir(parents=True)
+            sft_rows = [
+                {
+                    "meta": {"align_key": "isarat::1", "answer_lang": "ar", "is_fallback": False},
+                    "messages": [
+                        {"role": "user", "content": "ماذا تعني الرحمة هنا؟"},
+                        {"role": "assistant", "content": "تدل الفقرة على إحاطة الرحمة الإلهية بالموجودات."},
+                    ],
+                },
+                {
+                    "meta": {"align_key": "sozler::1", "answer_lang": "en", "is_fallback": False},
+                    "messages": [
+                        {"role": "user", "content": "What is the start of all good?"},
+                        {"role": "assistant", "content": "The passage explains that beginning in the Name of God starts all good."},
+                    ],
+                },
+            ]
+            (corpus_dir / "ai_training" / "crosslingual_answer_sft_tr_ar_en.jsonl").write_text(
+                "\n".join(json.dumps(r, ensure_ascii=False) for r in sft_rows) + "\n", "utf-8"
+            )
+
+            d1 = tmp_path / "drafts_tr.jsonl"
+            d1.write_text(
+                json.dumps(
+                    {
+                        "example_id": "DRAFT-TR-SOZLER-00001",
+                        "passage_id": "TR-SOZLER-00001",
+                        "lang_code": "tr",
+                        "user_text": "Bismillah ile başlamak ne ifade ediyor?",
+                        "target_json": {
+                            "detected_theme_codes": ["tevekkul_teslimiyet"],
+                            "claims": [
+                                {
+                                    "claim_type": "passage_summary",
+                                    "text": "Pasaj, her hayrın başının Bismillah olduğunu ve tükenmez kuvvet verdiğini bildirir.",
+                                    "cited_passage_ids": ["TR-SOZLER-00001"],
+                                    "contains_personal_verdict": False,
+                                }
+                            ],
+                            "abstain": False,
+                        },
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n",
+                "utf-8",
+            )
+
+            out_dir = tmp_path / "out_v3"
+            rep = prepare_corpus_training_inputs(
+                corpus_dir=corpus_dir,
+                from_bundle_json=bundle_path,
+                out_dir=out_dir,
+                teacher_drafts_jsonl=[d1],
+                allow_dev_training=True,
+                abstention_ratio=0.0,
+                write_gz_pool=True,
+            )
+            self.assertEqual(rep["source_counts"]["crosslingual_sft"], 2)
+            self.assertEqual(rep["source_counts"]["teacher_drafts"], 1)
+            self.assertTrue((out_dir / "corpus_pool.json.gz").is_file())
+            self.assertTrue((out_dir / "seed_examples.json.gz").is_file())
+
+            all_raft = []
+            for name in ("train_raft.jsonl", "val_raft.jsonl", "test_raft.jsonl"):
+                raw = (out_dir / name).read_text("utf-8")
+                all_raft.extend(json.loads(ln) for ln in raw.split("\n") if ln.strip())
+            sys_prompts = {r["lang_code"]: r["messages"][0]["content"] for r in all_raft}
+            self.assertEqual(sys_prompts.get("tr"), CLOSED_WORLD_SYSTEM_PROMPT)
+            self.assertEqual(sys_prompts.get("ar"), CLOSED_WORLD_SYSTEM_PROMPT_AR)
+            self.assertEqual(sys_prompts.get("en"), CLOSED_WORLD_SYSTEM_PROMPT_EN)
+
+    def test_v3_colab_notebook_is_valid_python(self) -> None:
+        import ast
+
+        nb_path = ROOT / "notebooks" / "Risale_Nur_Colab_Ultra_CPT_RAFT_v3.ipynb"
+        nb = json.loads(nb_path.read_text("utf-8"))
+        code_cells = [c for c in nb["cells"] if c.get("cell_type") == "code"]
+        self.assertGreaterEqual(len(code_cells), 11)
+        for cell in code_cells:
+            ast.parse("".join(cell["source"]))
+
 
 if __name__ == "__main__":
     unittest.main()

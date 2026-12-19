@@ -37,6 +37,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from build_closed_world_dataset import (  # noqa: E402
     MAX_PASSAGE_CONTEXT_CHARS,
+    detect_passage_lang,
     has_outside_idea_leak,
     normalize_tr,
     truncate_passage_excerpt,
@@ -82,6 +83,48 @@ TEACHER_DRAFT_SYSTEM_PROMPT = (
     '{"category":"lexicon_and_translation","user_text":"Bu pasajda gecen tevekkul kavrami ne anlamda kullaniliyor?","detected_theme_codes":["tevekkul_teslimiyet"],'
     '"claims":[{"claim_type":"lexical_gloss","text":"Metinde tevekkul, sebeplere riayet ettikten sonra neticeyi ve kudret tasarrufunu Cenab-i Hakka birakmak manasinda aciklanir.","cited_passage_ids":["TR-ORNEK-00002"],"contains_personal_verdict":false}],"abstain":false}'
 )
+
+
+TEACHER_DRAFT_SYSTEM_PROMPT_AR = (
+    "أنت مُولّد مسودات تدريبية مغلقة النطاق لرسائل النور. "
+    "من فقرة واحدة فقط مأخوذة من رسائل النور أو الأدعية المأثورة (METIN):\n"
+    "1. اكتب رسالة مستخدم طبيعية باللغة العربية الفصيحة (`user_text`).\n"
+    "2. اكتب ادعاءً موجزاً أو ادعاءين (30-240 حرفاً) بالعربية مستندين حصراً إلى المفاهيم الواردة في METIN ومعرف PASAJ_ID المعطى.\n"
+    "القواعد:\n"
+    "- إذا كان `HEDEF_TUR: situation_bridge` فاكتب تجربة يومية واقعية بضمير المتكلم واستخدم `claim_type: situation_bridge`.\n"
+    "- إذا كان `HEDEF_TUR: passage_summary` فاطرح سؤالاً مباشراً عن المعنى الإيماني أو الحكمي واستخدم `claim_type: passage_summary`.\n"
+    "- إذا كان `HEDEF_TUR: lexical_gloss` فاسأل عن معنى مصطلح وارد في الفقرة واستخدم `claim_type: lexical_gloss`.\n"
+    "- لا تنسخ النص حرفياً ولا تضف أي علاج نفسي أو فلسفة خارجية أو فتوى شخصية.\n"
+    "- اجعل `contains_personal_verdict: false` و `abstain: false` و `cited_passage_ids: [PASAJ_ID]` فقط.\n"
+    "- أرجع كائن JSON صالحاً واحداً فقط دون markdown أو شرح إضافي.\n"
+    'مثال: {"category":"single_passage_explanation","user_text":"كيف أفهم معنى التوكل واليقين الوارد في هذا النص؟","detected_theme_codes":["tevekkul_teslimiyet"],'
+    '"claims":[{"claim_type":"passage_summary","text":"توضح الفقرة أن الإيمان الحقيقي يثمر التوكل على الله والاطمئنان إلى رحمته وحكمته.","cited_passage_ids":["AR-ORNEK-00001"],"contains_personal_verdict":false}],"abstain":false}'
+)
+
+TEACHER_DRAFT_SYSTEM_PROMPT_EN = (
+    "You are a closed-world training draft generator for Risale-i Nur. "
+    "From the single provided Risale-i Nur passage excerpt (METIN):\n"
+    "1. Write a natural, realistic user message in English (`user_text`).\n"
+    "2. Write 1 or 2 concise grounded claims (30-240 chars) in English strictly based on concrete concepts inside METIN and the given PASAJ_ID.\n"
+    "Rules:\n"
+    "- If `HEDEF_TUR: situation_bridge`, write a realistic first-person daily-life reflection and use `claim_type: situation_bridge`.\n"
+    "- If `HEDEF_TUR: passage_summary`, ask a direct question about the passage's core insight and use `claim_type: passage_summary`.\n"
+    "- If `HEDEF_TUR: lexical_gloss`, ask the contextual meaning of a term appearing inside METIN and use `claim_type: lexical_gloss`.\n"
+    "- Do NOT copy verbatim, and do NOT add outside psychology, therapy, external philosophy, or personal fatwas.\n"
+    "- Always set `contains_personal_verdict: false`, `abstain: false`, and `cited_passage_ids: [PASAJ_ID]` only.\n"
+    "- Return ONLY a single valid JSON object (no markdown or extra commentary).\n"
+    'Example: {"category":"single_passage_explanation","user_text":"How does this passage describe patience during hardship?","detected_theme_codes":["hastalik_sabir"],'
+    '"claims":[{"claim_type":"passage_summary","text":"The passage explains that directing patience toward the present moment prevents anxiety about the past and future.","cited_passage_ids":["EN-ORNEK-00001"],"contains_personal_verdict":false}],"abstain":false}'
+)
+
+
+def _select_teacher_system_prompt(lang_code: str) -> str:
+    lc = (lang_code or "tr").strip().lower()
+    if lc == "ar":
+        return TEACHER_DRAFT_SYSTEM_PROMPT_AR
+    if lc == "en":
+        return TEACHER_DRAFT_SYSTEM_PROMPT_EN
+    return TEACHER_DRAFT_SYSTEM_PROMPT
 
 
 @dataclass(frozen=True)
@@ -238,7 +281,7 @@ def select_stratified_passages(
     seed: int = 42,
     min_chars: int = 80,
 ) -> list[dict[str, Any]]:
-    """Selects up to `limit` passages balanced across `work_id` deterministically."""
+    """Selects up to `limit` passages balanced across `(lang_code, work_id)` deterministically."""
     if limit <= 0 or not eligible:
         return []
     if len(eligible) <= limit:
@@ -249,24 +292,25 @@ def select_stratified_passages(
     ]
     pool = substantial if len(substantial) >= limit else eligible
 
-    by_work: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    by_bucket: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for p in pool:
-        by_work[str(p.get("work_id") or "WORK-UNKNOWN")].append(p)
+        key = (detect_passage_lang(p), str(p.get("work_id") or "WORK-UNKNOWN"))
+        by_bucket[key].append(p)
 
     rng = random.Random(seed)
-    work_keys = sorted(by_work.keys())
-    for wk in work_keys:
-        rng.shuffle(by_work[wk])
+    bucket_keys = sorted(by_bucket.keys())
+    for bk in bucket_keys:
+        rng.shuffle(by_bucket[bk])
 
     selected: list[dict[str, Any]] = []
-    cursors = {wk: 0 for wk in work_keys}
+    cursors = {bk: 0 for bk in bucket_keys}
     while len(selected) < limit:
         progressed = False
-        for wk in work_keys:
-            idx = cursors[wk]
-            if idx < len(by_work[wk]):
-                selected.append(by_work[wk][idx])
-                cursors[wk] = idx + 1
+        for bk in bucket_keys:
+            idx = cursors[bk]
+            if idx < len(by_bucket[bk]):
+                selected.append(by_bucket[bk][idx])
+                cursors[bk] = idx + 1
                 progressed = True
                 if len(selected) >= limit:
                     break
@@ -356,9 +400,11 @@ def normalize_and_validate_teacher_draft(
     raw_cat = str(payload.get("category") or "single_passage_explanation").strip()
     category = raw_cat if raw_cat in VALID_CATEGORIES else "single_passage_explanation"
 
+    lang_code = detect_passage_lang(passage)
     context_passage = {
         "passage_id": pid,
         "work_id": str(passage.get("work_id") or "WORK-UNKNOWN"),
+        "lang_code": lang_code,
         "work_title": str(passage.get("work_title") or ""),
         "chapter_path": str(passage.get("chapter_path") or ""),
         "page_ref": str(passage.get("page_ref") or ""),
@@ -367,6 +413,7 @@ def normalize_and_validate_teacher_draft(
     draft = {
         "example_id": f"DRAFT-{pid}",
         "work_id": context_passage["work_id"],
+        "lang_code": lang_code,
         "duplicate_cluster_id": str(passage.get("duplicate_cluster_id") or pid),
         "passage_id": pid,
         "category": category,
@@ -390,7 +437,9 @@ def _build_teacher_user_prompt(
     themes: list[dict[str, Any]] | None = None,
     *,
     target_claim_type: str | None = None,
+    lang_code: str | None = None,
 ) -> str:
+    lc = (lang_code or detect_passage_lang(passage)).strip().lower()
     text_snippet = truncate_passage_excerpt(
         str(passage["original_text"]), max_chars=MAX_PASSAGE_CONTEXT_CHARS
     )
@@ -405,6 +454,7 @@ def _build_teacher_user_prompt(
     ]
     return (
         f"PASAJ_ID: {passage['passage_id']}\n"
+        f"DIL: {lc}\n"
         f"ESER: {passage.get('work_title', '')} / {passage.get('chapter_path', '')}\n"
         f"HEDEF_TUR: {claim_hint}\n"
         f"ADAY_TEMA_KODLARI: {', '.join(candidate_themes)}\n"
@@ -610,8 +660,16 @@ def generate_drafts_local_hf(
             _apply_chat_template_no_think(
                 tokenizer,
                 [
-                    {"role": "system", "content": TEACHER_DRAFT_SYSTEM_PROMPT},
-                    {"role": "user", "content": _build_teacher_user_prompt(p, themes)},
+                    {
+                        "role": "system",
+                        "content": _select_teacher_system_prompt(detect_passage_lang(p)),
+                    },
+                    {
+                        "role": "user",
+                        "content": _build_teacher_user_prompt(
+                            p, themes, lang_code=detect_passage_lang(p)
+                        ),
+                    },
                 ],
             )
             for p in chunk
@@ -679,6 +737,14 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--max-new-tokens", type=int, default=384)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--langs", default=None, help="Optional comma-separated filter e.g. tr,ar,en")
+    parser.add_argument("--only-works", default=None, help="Optional comma-separated WORK-... filter")
+    parser.add_argument(
+        "--exclude-jsonl",
+        action="append",
+        default=[],
+        help="Repeatable JSONL file(s) of already-covered passage_ids to skip",
+    )
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--allow-dev-training", action="store_true")
     parser.add_argument("--mock", action="store_true")
@@ -698,8 +764,33 @@ def main() -> None:
     }
     passages_raw = raw["passages"] if isinstance(raw, dict) else raw
 
+    lang_filter = (
+        {s.strip().lower() for s in args.langs.split(",") if s.strip()}
+        if args.langs
+        else None
+    )
+    work_filter = (
+        {s.strip() for s in args.only_works.split(",") if s.strip()}
+        if args.only_works
+        else None
+    )
+    excluded_pids: set[str] = set()
+    for ex_path in args.exclude_jsonl or []:
+        for row in _load_existing_jsonl(Path(ex_path)):
+            pid = str(row.get("passage_id") or "").strip()
+            if pid:
+                excluded_pids.add(pid)
+
     enriched: list[dict[str, Any]] = []
     for p in passages_raw:
+        pid = str(p.get("passage_id") or "").strip()
+        if pid in excluded_pids:
+            continue
+        lc = detect_passage_lang(p)
+        if lang_filter is not None and lc not in lang_filter:
+            continue
+        if work_filter is not None and str(p.get("work_id") or "") not in work_filter:
+            continue
         if "allow_model_training" in p:
             allowed = bool(p["allow_model_training"])
         elif rights_by_ed:
@@ -711,7 +802,7 @@ def main() -> None:
         else:
             allowed = bool(args.allow_dev_training)
         if allowed:
-            enriched.append({**p, "allow_model_training": True})
+            enriched.append({**p, "lang_code": lc, "allow_model_training": True})
 
     selected = select_stratified_passages(enriched, limit=args.limit, seed=args.seed)
 
