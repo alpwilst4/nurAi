@@ -327,4 +327,37 @@ void main() {
     );
     expect(res.isFailure, isTrue);
   });
+
+  test('SwitchableInferenceEngine falls back to local LLM when cloud mode has no credentials', () async {
+    final local = _LocalStubEngine();
+    final controller = AiProviderController();
+    final router = SwitchableInferenceEngine(
+      localEngine: local,
+      providerController: controller,
+    );
+
+    // User tapped ChatGPT tab without finishing OAuth sign-in
+    await controller.setMode(AiProviderMode.chatGptOAuth);
+    final r1 = await router.generateConversationalJson(
+      systemInstruction: 'sys',
+      promptPayload: 'hi',
+      maxOutputTokens: 64,
+    );
+    expect((r1 as Success<String, DomainFailure>).value, contains('local'));
+    expect(local.calls, equals(1));
+
+    // User tapped BYOK tab without saving an API key
+    await controller.setMode(AiProviderMode.byokApiKey);
+    final r2 = await router.generateConversationalJson(
+      systemInstruction: 'sys',
+      promptPayload: 'hi',
+      maxOutputTokens: 64,
+    );
+    expect((r2 as Success<String, DomainFailure>).value, contains('local'));
+    expect(local.calls, equals(2));
+
+    // testActiveConnection still clearly reports the missing key
+    final testRes = await router.testActiveConnection();
+    expect(testRes.isFailure, isTrue);
+  });
 }

@@ -33,12 +33,18 @@ final class SwitchableInferenceEngine
       case AiProviderMode.localOnDevice:
         return _localEngine;
       case AiProviderMode.chatGptOAuth:
+        if (!cfg.isChatGptConnected) {
+          return _localEngine;
+        }
         return OpenAiResponsesInferenceAdapter(
           tokenProvider: _resolveFreshChatGptToken,
           modelResolver: _resolveChatGptModelSlug,
           client: _httpClient,
         );
       case AiProviderMode.byokApiKey:
+        if (!cfg.isByokConfigured) {
+          return _localEngine;
+        }
         return switch (cfg.byokVendor) {
           ByokVendor.gemini => GeminiApiInferenceAdapter(
               apiKey: cfg.byokApiKey,
@@ -150,6 +156,21 @@ final class SwitchableInferenceEngine
 
   /// Lightweight connection test for the Settings "Bağlantıyı Test Et" button.
   Future<Result<String, DomainFailure>> testActiveConnection() async {
+    final cfg = _providerController.value;
+    if (cfg.mode == AiProviderMode.chatGptOAuth && !cfg.isChatGptConnected) {
+      return const FailureResult<String, DomainFailure>(
+        InferenceUnavailableFailure(
+          'ChatGPT hesabı bağlı değil. Şu an cihaz içi model aktif; ChatGPT kullanmak için önce giriş yap.',
+        ),
+      );
+    }
+    if (cfg.mode == AiProviderMode.byokApiKey && !cfg.isByokConfigured) {
+      return const FailureResult<String, DomainFailure>(
+        InferenceUnavailableFailure(
+          'API anahtarı girilmedi. Şu an cihaz içi model aktif; bulut kullanmak için önce anahtar kaydet.',
+        ),
+      );
+    }
     final res = await generateConversationalJson(
       systemInstruction:
           'Yalnızca şu geçerli JSON nesnesini döndür: {"ok":true,"message":"Bağlantı başarılı"}',
