@@ -32,6 +32,17 @@ enum ChatModelTier {
   high,
 }
 
+/// Resolved ChatGPT Responses API target (model slug + optional `reasoning.effort`).
+final class ChatGptModelTarget {
+  const ChatGptModelTarget({
+    required this.modelSlug,
+    this.reasoningEffort,
+  });
+
+  final String modelSlug;
+  final String? reasoningEffort;
+}
+
 final class AiProviderSettings {
   const AiProviderSettings({
     this.mode = AiProviderMode.localOnDevice,
@@ -109,37 +120,148 @@ final class AiProviderSettings {
     };
   }
 
+  static final RegExp _proTokenRegex = RegExp(r'(?:^|[-_\s])pro(?:$|[-_\s])');
+
+  /// Returns true for ChatGPT models heavier than the `gpt-6.2-sol` cap (e.g. `astra` / `pro`).
+  static bool isAboveChatGptSolCap(String slug) {
+    final l = slug.trim().toLowerCase();
+    return l.contains('astra') || _proTokenRegex.hasMatch(l);
+  }
+
+  /// Returns true only for models that accept Responses API `reasoning.effort` without HTTP 400.
+  static bool supportsChatGptReasoningEffort(String slug) {
+    final l = slug.trim().toLowerCase();
+    if (l.contains('mini') ||
+        l.contains('nano') ||
+        l.contains('luna') ||
+        l.startsWith('gpt-4') ||
+        l.startsWith('gpt-3.5')) {
+      return false;
+    }
+    if (l.contains('sol')) return true;
+    if (RegExp(r'^o[134](?:$|[-_])').hasMatch(l)) return true;
+    return RegExp(r'^gpt-5(?:\.\d+)?(?:$|[-_])').hasMatch(l);
+  }
+
+  static int _chatGptSlugStrengthRank(String slug) {
+    final l = slug.trim().toLowerCase();
+    if (l.contains('nano')) return 10;
+    if (l.contains('luna')) return 20;
+    if (l.contains('mini')) return 30;
+    if (l.contains('fast')) return 35;
+    if (l == 'gpt-6.2-sol' || l.startsWith('gpt-6.2-sol-')) return 60;
+    if (l.contains('sol')) return 58;
+    if (l.startsWith('gpt-4')) return 40;
+    if (l.startsWith('gpt-5')) return 45;
+    if (l.startsWith('gpt-6')) return 48;
+    return 42;
+  }
+
+  /// Selects the ChatGPT target ordered from lightest (`Instant`) up to `gpt-6.2-sol`
+  /// with `reasoning.effort: "medium"` for the UI's `High` tier.
+  static ChatGptModelTarget selectChatGptTargetForTier(
+    List<String> visibleSlugs,
+    ChatModelTier tier, {
+    String fallback = '',
+  }) {
+    if (visibleSlugs.isEmpty) {
+      final cleanFallback = fallback.trim();
+      if (cleanFallback.isNotEmpty && !isAboveChatGptSolCap(cleanFallback)) {
+        final supportsReasoning = supportsChatGptReasoningEffort(cleanFallback);
+        return ChatGptModelTarget(
+          modelSlug: cleanFallback,
+          reasoningEffort: supportsReasoning
+              ? (tier == ChatModelTier.high ? 'medium' : 'low')
+              : null,
+        );
+      }
+      return switch (tier) {
+        ChatModelTier.instant => const ChatGptModelTarget(
+            modelSlug: 'gpt-6-luna',
+          ),
+        ChatModelTier.medium => const ChatGptModelTarget(
+            modelSlug: 'gpt-6.2-sol',
+            reasoningEffort: 'low',
+          ),
+        ChatModelTier.high => const ChatGptModelTarget(
+            modelSlug: 'gpt-6.2-sol',
+            reasoningEffort: 'medium',
+          ),
+      };
+    }
+
+    final capped = visibleSlugs
+        .where((s) => !isAboveChatGptSolCap(s))
+        .toList(growable: false);
+    final eligible = capped.isNotEmpty ? capped : visibleSlugs;
+
+    final indexed = <({int idx, int rank, String slug})>[
+      for (var i = 0; i < eligible.length; i++)
+        (idx: i, rank: _chatGptSlugStrengthRank(eligible[i]), slug: eligible[i]),
+    ]..sort((a, b) {
+        final cmp = a.rank.compareTo(b.rank);
+        return cmp != 0 ? cmp : a.idx.compareTo(b.idx);
+      });
+    final ordered = indexed.map((e) => e.slug).toList(growable: false);
+
+    final exact62Sol = ordered.where(
+      (s) => s.trim().toLowerCase() == 'gpt-6.2-sol',
+    );
+    final nonFastSol = ordered.where((s) {
+      final l = s.toLowerCase();
+      return l.contains('sol') && !l.contains('fast');
+    });
+    final topModel = exact62Sol.isNotEmpty
+        ? exact62Sol.first
+        : nonFastSol.isNotEmpty
+            ? nonFastSol.last
+            : ordered.last;
+    final lowModel = ordered.first;
+
+    switch (tier) {
+      case ChatModelTier.high:
+        return ChatGptModelTarget(
+          modelSlug: topModel,
+          reasoningEffort:
+              supportsChatGptReasoningEffort(topModel) ? 'medium' : null,
+        );
+      case ChatModelTier.medium:
+        final intermediates = ordered
+            .where((s) => s != lowModel && s != topModel)
+            .toList(growable: false);
+        if (intermediates.isNotEmpty) {
+          final mid = intermediates.last;
+          return ChatGptModelTarget(
+            modelSlug: mid,
+            reasoningEffort:
+                supportsChatGptReasoningEffort(mid) ? 'low' : null,
+          );
+        }
+        return ChatGptModelTarget(
+          modelSlug: topModel,
+          reasoningEffort:
+              supportsChatGptReasoningEffort(topModel) ? 'low' : null,
+        );
+      case ChatModelTier.instant:
+        return ChatGptModelTarget(
+          modelSlug: lowModel,
+          reasoningEffort:
+              supportsChatGptReasoningEffort(lowModel) ? 'low' : null,
+        );
+    }
+  }
+
   /// Picks the appropriate ChatGPT plan model slug from `/v1/models` for the selected tier.
   static String selectChatGptSlugForTier(
     List<String> visibleSlugs,
     ChatModelTier tier, {
-    String fallback = 'gpt-5-mini',
+    String fallback = '',
   }) {
-    if (visibleSlugs.isEmpty) return fallback;
-    final miniSlugs = visibleSlugs
-        .where((s) {
-          final l = s.toLowerCase();
-          return l.contains('mini') || l.contains('nano') || l.contains('fast');
-        })
-        .toList(growable: false);
-    final flagshipSlugs = visibleSlugs
-        .where((s) {
-          final l = s.toLowerCase();
-          return !l.contains('mini') && !l.contains('nano') && !l.contains('fast');
-        })
-        .toList(growable: false);
-
-    return switch (tier) {
-      ChatModelTier.instant =>
-        miniSlugs.isNotEmpty ? miniSlugs.first : visibleSlugs.last,
-      ChatModelTier.medium => visibleSlugs.first,
-      ChatModelTier.high => flagshipSlugs.isNotEmpty
-          ? flagshipSlugs.firstWhere(
-              (s) => s.toLowerCase().contains('pro'),
-              orElse: () => flagshipSlugs.first,
-            )
-          : visibleSlugs.first,
-    };
+    return selectChatGptTargetForTier(
+      visibleSlugs,
+      tier,
+      fallback: fallback,
+    ).modelSlug;
   }
 
   /// Returns saved static or dynamically-issued OpenAI OAuth client_id (never `dynamic_agent_client`).
@@ -178,7 +300,7 @@ final class AiProviderSettings {
   }
 
   String get effectiveChatGptModel =>
-      chatGptModel.trim().isNotEmpty ? chatGptModel.trim() : 'gpt-5-mini';
+      chatGptModel.trim().isNotEmpty ? chatGptModel.trim() : 'gpt-6.2-sol';
 
   bool get isChatGptConnected => chatGptAccessToken.trim().isNotEmpty;
 

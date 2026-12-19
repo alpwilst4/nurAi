@@ -4,6 +4,8 @@ import 'package:core_domain/core_domain.dart';
 import 'package:guidance_data/guidance_data.dart';
 import 'package:http/http.dart' as http;
 
+import 'ai_provider_config.dart';
+
 /// Official OpenAI Responses API adapter for "Sign in with ChatGPT" OAuth tokens
 /// (`chatgpt.tokens.use.direct`). Per OpenAI's specification, sends `store: false`
 /// and `stream: true` to `POST https://api.openai.com/v1/responses` and parses
@@ -12,17 +14,18 @@ final class OpenAiResponsesInferenceAdapter
     implements ConversationalInferenceEnginePort {
   OpenAiResponsesInferenceAdapter({
     required Future<String?> Function() tokenProvider,
-    required Future<String> Function(String accessToken) modelResolver,
+    required Future<ChatGptModelTarget> Function(String accessToken)
+        targetResolver,
     Uri? endpoint,
-    this.timeout = const Duration(seconds: 45),
+    this.timeout = const Duration(seconds: 90),
     http.Client? client,
   })  : _tokenProvider = tokenProvider,
-        _modelResolver = modelResolver,
+        _targetResolver = targetResolver,
         _endpoint = endpoint ?? Uri.parse('https://api.openai.com/v1/responses'),
         _client = client ?? http.Client();
 
   final Future<String?> Function() _tokenProvider;
-  final Future<String> Function(String accessToken) _modelResolver;
+  final Future<ChatGptModelTarget> Function(String accessToken) _targetResolver;
   final Uri _endpoint;
   final Duration timeout;
   final http.Client _client;
@@ -57,37 +60,54 @@ final class OpenAiResponsesInferenceAdapter
     }
 
     try {
-      final resolvedModel = (await _modelResolver(token)).trim();
-      final modelSlug = resolvedModel.isNotEmpty ? resolvedModel : 'gpt-5-mini';
+      final target = await _targetResolver(token);
+      final resolvedModel = target.modelSlug.trim();
+      final modelSlug =
+          resolvedModel.isNotEmpty ? resolvedModel : 'gpt-6.2-sol';
+      final effort = target.reasoningEffort?.trim();
 
-      final resp = await _client
-          .post(
-            _endpoint,
-            headers: <String, String>{
-              'authorization': 'Bearer $token',
-              'content-type': 'application/json',
-              'accept': 'text/event-stream, application/json',
-            },
-            body: jsonEncode(<String, Object?>{
-              'model': modelSlug,
-              'instructions': systemInstruction,
-              'input': <Map<String, Object?>>[
-                <String, Object?>{
-                  'type': 'message',
-                  'role': 'user',
-                  'content': <Map<String, String>>[
-                    <String, String>{
-                      'type': 'input_text',
-                      'text': promptPayload,
-                    },
-                  ],
+      Future<http.Response> sendPost({required bool includeReasoning}) {
+        final payload = <String, Object?>{
+          'model': modelSlug,
+          'instructions': systemInstruction,
+          'input': <Map<String, Object?>>[
+            <String, Object?>{
+              'type': 'message',
+              'role': 'user',
+              'content': <Map<String, String>>[
+                <String, String>{
+                  'type': 'input_text',
+                  'text': promptPayload,
                 },
               ],
-              'store': false,
-              'stream': true,
-            }),
-          )
-          .timeout(timeout);
+            },
+          ],
+          if (includeReasoning && effort != null && effort.isNotEmpty)
+            'reasoning': <String, String>{'effort': effort},
+          'store': false,
+          'stream': true,
+        };
+        return _client
+            .post(
+              _endpoint,
+              headers: <String, String>{
+                'authorization': 'Bearer $token',
+                'content-type': 'application/json',
+                'accept': 'text/event-stream, application/json',
+              },
+              body: jsonEncode(payload),
+            )
+            .timeout(timeout);
+      }
+
+      var resp = await sendPost(includeReasoning: true);
+      if (resp.statusCode == 400 && effort != null && effort.isNotEmpty) {
+        final detailLower = _extractApiErrorDetail(resp.bodyBytes).toLowerCase();
+        if (detailLower.contains('reasoning') ||
+            detailLower.contains('effort')) {
+          resp = await sendPost(includeReasoning: false);
+        }
+      }
 
       if (resp.statusCode != 200) {
         final detail = _extractApiErrorDetail(resp.bodyBytes);

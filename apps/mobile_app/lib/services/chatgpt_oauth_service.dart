@@ -374,7 +374,10 @@ final class ChatGptOAuthService {
                 issuedClientId: value.issuedClientId,
                 expiresAtUtc: value.expiresAtUtc,
                 accountLabel: value.accountLabel,
-                defaultModelSlug: models.first,
+                defaultModelSlug: AiProviderSettings.selectChatGptSlugForTier(
+                  models,
+                  ChatModelTier.medium,
+                ),
               ),
             );
           }
