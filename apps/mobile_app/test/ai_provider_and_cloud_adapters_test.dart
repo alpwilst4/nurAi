@@ -70,7 +70,7 @@ void main() {
     }
   });
 
-  test('ChatGptOAuthService builds RFC 7636 S256 PKCE authorization URI and exchanges code', () async {
+  test('ChatGptOAuthService uses dynamic_agent_client PKCE, captures issued client_id on loopback, and exchanges code', () async {
     final pkce = ChatGptOAuthService.generatePkceBundle();
     expect(pkce.codeVerifier.length, greaterThanOrEqualTo(43));
     expect(
@@ -81,7 +81,8 @@ void main() {
     final mockHttp = MockClient((req) async {
       expect(req.url.toString(), equals('https://auth.openai.com/api/accounts/oauth/token'));
       expect(req.body, contains('grant_type=authorization_code'));
-      expect(req.body, contains('code_verifier=${pkce.codeVerifier}'));
+      expect(req.body, contains('client_id=oaiapp_issued_999'));
+      expect(req.body, isNot(contains('dynamic_agent_client')));
       return http.Response(
         jsonEncode(<String, Object?>{
           'access_token': 'oauth_access_xyz',
@@ -94,24 +95,44 @@ void main() {
 
     final oauth = ChatGptOAuthService(client: mockHttp);
     final authUri = oauth.buildAuthorizationUri(
-      clientId: 'app_test_client',
-      redirectUri: Uri.parse('http://127.0.0.1:51234/oauth/callback'),
+      redirectUri: Uri.parse('http://127.0.0.1:1455/auth/callback'),
       pkce: pkce,
+      extAgentHostId: 'urn:uuid:11111111-1111-4111-8111-111111111111',
     );
     expect(authUri.host, equals('auth.openai.com'));
+    expect(authUri.queryParameters['client_id'], equals('dynamic_agent_client'));
+    expect(authUri.queryParameters['agent_name_hint'], equals('NurAI'));
+    expect(authUri.queryParameters['ext_agent_host_id'], startsWith('urn:uuid:'));
+    expect(authUri.queryParameters['scope'], contains('resource.invoke'));
     expect(authUri.queryParameters['scope'], contains('chatgpt.tokens.use.direct'));
+    expect(authUri.queryParameters.containsKey('resource'), isFalse);
     expect(authUri.queryParameters['code_challenge_method'], equals('S256'));
 
-    final res = await oauth.exchangeCodeForTokens(
-      clientId: 'app_test_client',
-      redirectUri: Uri.parse('http://127.0.0.1:51234/oauth/callback'),
-      code: 'auth_code_777',
-      codeVerifier: pkce.codeVerifier,
+    // End-to-end loopback interactive flow capturing dynamically issued client_id
+    final res = await oauth.signInInteractive(
+      extAgentHostId: 'urn:uuid:11111111-1111-4111-8111-111111111111',
+      browserLauncher: (launchedUri) async {
+        final redirect = Uri.parse(launchedUri.queryParameters['redirect_uri']!);
+        final state = launchedUri.queryParameters['state']!;
+        final callbackUri = redirect.replace(
+          queryParameters: <String, String>{
+            'code': 'auth_code_777',
+            'state': state,
+            'client_id': 'oaiapp_issued_999',
+          },
+        );
+        final client = HttpClient();
+        final req = await client.getUrl(callbackUri);
+        final resp = await req.close();
+        await resp.drain<void>();
+        client.close();
+      },
     );
     expect(res.isSuccess, isTrue);
     final session = (res as Success<ChatGptOAuthSession, DomainFailure>).value;
     expect(session.accessToken, equals('oauth_access_xyz'));
     expect(session.refreshToken, equals('oauth_refresh_abc'));
+    expect(session.issuedClientId, equals('oaiapp_issued_999'));
   });
 
   test('SwitchableInferenceEngine routes cleanly across Local, ChatGPT OAuth, Gemini, OpenAI, and Claude', () async {

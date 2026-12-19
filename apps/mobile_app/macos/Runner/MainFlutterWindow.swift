@@ -28,6 +28,13 @@ class MainFlutterWindow: NSWindow {
           "isLowBattery": false,
           "platform": "macos",
         ])
+      } else if call.method == "openExternalUrl",
+                let args = call.arguments as? [String: Any],
+                let rawUrl = args["url"] as? String,
+                let url = URL(string: rawUrl),
+                (url.scheme == "https" || url.scheme == "http") {
+        let opened = NSWorkspace.shared.open(url)
+        result(opened)
       } else {
         result(FlutterMethodNotImplemented)
       }

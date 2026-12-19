@@ -66,22 +66,33 @@ class _SettingsPageState extends State<SettingsPage> {
     final oauth = widget.chatGptOAuthService;
     if (provider == null || oauth == null) return;
 
-    final clientId = _oauthClientIdController.text.trim();
-    await provider.setOpenAiOAuthClientId(clientId);
+    final customClientId = _oauthClientIdController.text.trim();
+    if (customClientId.isNotEmpty) {
+      await provider.setOpenAiOAuthClientId(customClientId);
+    }
+    final hostId = await provider.ensureExtAgentHostId();
+    final savedClientId = customClientId.isNotEmpty
+        ? customClientId
+        : provider.value.effectiveChatGptClientId;
 
     setState(() {
       _signingInChatGpt = true;
-      _providerStatusMessage = 'Tarayıcıda ChatGPT oturum açma bekleniyor...';
+      _providerStatusMessage =
+          'ChatGPT oturum penceresi açıldı. Tarayıcıda onay verdiğinde otomatik bağlanacak...';
       _providerStatusIsError = false;
     });
 
-    final res = await oauth.signInInteractive(clientId: clientId);
+    final res = await oauth.signInInteractive(
+      extAgentHostId: hostId,
+      savedClientId: savedClientId,
+    );
     if (!mounted) return;
     await res.fold(
       onSuccess: (session) async {
         await provider.saveChatGptSession(
           accessToken: session.accessToken,
           refreshToken: session.refreshToken,
+          issuedClientId: session.issuedClientId,
           expiresAtUtc: session.expiresAtUtc,
           accountLabel: session.accountLabel,
           switchToChatGpt: true,
@@ -462,24 +473,50 @@ class _SettingsPageState extends State<SettingsPage> {
                   ],
                 ),
               ] else ...<Widget>[
-                TextField(
-                  key: const Key('settings_openai_client_id_input'),
-                  controller: _oauthClientIdController,
-                  decoration: const InputDecoration(
-                    labelText: 'OpenAI OAuth Client ID',
-                    hintText: 'app_...',
-                  ),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: <Widget>[
+                    FilledButton.icon(
+                      key: const Key('settings_chatgpt_signin_button'),
+                      onPressed: _signingInChatGpt ? null : _signInWithChatGpt,
+                      icon: const Icon(Icons.open_in_browser_rounded, size: 18),
+                      label: Text(
+                        _signingInChatGpt
+                            ? 'ChatGPT penceresi bekleniyor...'
+                            : 'ChatGPT Penceresini Aç ve Bağlan',
+                      ),
+                    ),
+                    if (_signingInChatGpt)
+                      TextButton(
+                        onPressed: () =>
+                            widget.chatGptOAuthService?.cancelPendingSignIn(),
+                        child: const Text('Vazgeç'),
+                      ),
+                  ],
                 ),
-                const SizedBox(height: 10),
-                FilledButton.icon(
-                  key: const Key('settings_chatgpt_signin_button'),
-                  onPressed: _signingInChatGpt ? null : _signInWithChatGpt,
-                  icon: const Icon(Icons.login_rounded, size: 18),
-                  label: Text(
-                    _signingInChatGpt
-                        ? 'Tarayıcı bekleniyor...'
-                        : 'ChatGPT ile Bağlan (OAuth)',
+                const SizedBox(height: 6),
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  childrenPadding: const EdgeInsets.only(top: 6, bottom: 4),
+                  shape: const Border(),
+                  title: Text(
+                    'Gelişmiş: Özel OAuth Client ID (isteğe bağlı)',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.outline,
+                    ),
                   ),
+                  children: <Widget>[
+                    TextField(
+                      key: const Key('settings_openai_client_id_input'),
+                      controller: _oauthClientIdController,
+                      decoration: const InputDecoration(
+                        labelText: 'Özel OpenAI OAuth Client ID',
+                        hintText: 'Boş bırakılırsa otomatik kayıt kullanılır',
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ] else ...<Widget>[

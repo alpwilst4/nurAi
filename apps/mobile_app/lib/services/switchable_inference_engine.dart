@@ -62,19 +62,20 @@ final class SwitchableInferenceEngine
     final cfg = _providerController.value;
     if (!cfg.isChatGptConnected) return null;
     if (!cfg.isChatGptTokenExpired) return cfg.chatGptAccessToken;
-    if (cfg.chatGptRefreshToken.trim().isEmpty ||
-        cfg.openAiOAuthClientId.trim().isEmpty) {
+    final clientId = cfg.effectiveChatGptClientId;
+    if (cfg.chatGptRefreshToken.trim().isEmpty || clientId.isEmpty) {
       return cfg.chatGptAccessToken;
     }
 
     final refreshed = await _chatGptOAuthService.refreshAccessToken(
-      clientId: cfg.openAiOAuthClientId,
+      clientId: clientId,
       refreshToken: cfg.chatGptRefreshToken,
     );
     if (refreshed case Success<ChatGptOAuthSession, DomainFailure>(:final value)) {
       await _providerController.saveChatGptSession(
         accessToken: value.accessToken,
         refreshToken: value.refreshToken,
+        issuedClientId: value.issuedClientId,
         expiresAtUtc: value.expiresAtUtc,
         accountLabel: value.accountLabel,
         switchToChatGpt: false,
