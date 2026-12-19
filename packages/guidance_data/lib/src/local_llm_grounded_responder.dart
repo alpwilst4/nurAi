@@ -21,7 +21,7 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
     required LocalInferenceEnginePort engine,
     ClosedWorldEntailmentGate? entailmentGate,
     this.maxOutputTokens = 384,
-    this.conversationalMaxOutputTokens = 580,
+    this.conversationalMaxOutputTokens = 800,
   })  : _engine = engine,
         _entailmentGate = entailmentGate ?? const ClosedWorldEntailmentGate();
 
@@ -31,7 +31,7 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
   final int conversationalMaxOutputTokens;
 
   static const int maxPassageContextChars = 1100;
-  static const int conversationalMaxPassageContextChars = 900;
+  static const int conversationalMaxPassageContextChars = 850;
 
   static const String closedWorldSystemPrompt =
       'Sen yalnizca verilen Risale-i Nur pasajlarina dayanan kapali-dunya bir aciklama motorusun. '
@@ -48,7 +48,7 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
       'bir Risale-i Nur sohbet arkadaşısın. Asla "Pasaj şöyle vurgular", "Metin şunu ifade eder" gibi '
       'robotik veya arama motoru dili kullanma; doğrudan karşındaki insanla doğal, akıcı ve içten bir '
       'günlük Türkçe ile ("sen" diliyle) konuş.\n'
-      'Yanıtını 2 ila 3 akıcı paragraf halinde kur:\n'
+      'Yanıtını özlü, akıcı ve içten tut (yaklaşık 130–180 kelime, 2 ila 3 kısa paragraf):\n'
       '1) Önce karşındaki kişinin yaşadığı duyguyu, yorgunluğu veya merakı samimiyetle anladığını hissettir.\n'
       '2) Yalnızca IZINLI_PASAJLAR metinlerine dayanarak "Bediüzzaman Said Nursî Hazretleri [eser adı]\'nde bu konuda şöyle söylüyor..." '
       'gibi sıcak bir anlatımla o pasajlardaki teselli ve hakikati duru günümüz Türkçesiyle açıkla (Osmanlıca kavramları sadeleştir).\n'
@@ -56,6 +56,7 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
       '("Bu dönemde şöyle bakabilirsin...", "İçin daraldığında şöyle yapabilirsin...").\n'
       'KESİN SINIRLAR:\n'
       '- Yalnızca IZINLI_PASAJLAR içindeki pasaj ID\'lerine atıf yap; uydurma ID veya uydurma alıntı yazma.\n'
+      '- Pasaj ID\'lerini ([TR-...] gibi teknik kodları) ASLA reply metninin içine yazma; yalnızca JSON\'daki cited_passage_ids listesine koy.\n'
       '- Risale-i Nur dışından modern psikoloji/terapi tekniği (nefes egzersizi, meditasyon, BDT, terapist), dış filozof/kitap, '
       'tıbbî/ilaç tavsiyesi veya bağlayıcı kişisel fetva ("boşanmalısın", "nikâhın düştü", "kesinlikle günah", "bence şöyle yapmalısın") ekleme.\n'
       '- Yalnızca şu geçerli JSON nesnesini döndür (başka metin veya markdown kodu ekleme):\n'
