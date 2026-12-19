@@ -15,27 +15,42 @@ final class SwitchableInferenceEngine
     required LocalInferenceEnginePort localEngine,
     required AiProviderController providerController,
     ChatGptOAuthService? chatGptOAuthService,
+    LocalInferenceEnginePort? cloudProxyEngine,
+    bool Function()? isLocalReadyProvider,
     http.Client? httpClient,
   })  : _localEngine = localEngine,
         _providerController = providerController,
         _chatGptOAuthService =
             chatGptOAuthService ?? ChatGptOAuthService(client: httpClient),
+        _cloudProxyEngine = cloudProxyEngine,
+        _isLocalReadyProvider = isLocalReadyProvider,
         _httpClient = httpClient;
 
   final LocalInferenceEnginePort _localEngine;
   final AiProviderController _providerController;
   final ChatGptOAuthService _chatGptOAuthService;
+  final LocalInferenceEnginePort? _cloudProxyEngine;
+  final bool Function()? _isLocalReadyProvider;
   final http.Client? _httpClient;
   List<String>? _cachedChatGptSlugs;
+
+  bool get isCloudProxyActive =>
+      _providerController.value.mode == AiProviderMode.localOnDevice &&
+      _cloudProxyEngine != null &&
+      !(_isLocalReadyProvider?.call() ?? true);
 
   LocalInferenceEnginePort _resolveActiveEngine() {
     final cfg = _providerController.value;
     switch (cfg.mode) {
       case AiProviderMode.localOnDevice:
+        if (_cloudProxyEngine != null &&
+            !(_isLocalReadyProvider?.call() ?? true)) {
+          return _cloudProxyEngine;
+        }
         return _localEngine;
       case AiProviderMode.chatGptOAuth:
         if (!cfg.isChatGptConnected) {
-          return _localEngine;
+          return _cloudProxyEngine ?? _localEngine;
         }
         return OpenAiResponsesInferenceAdapter(
           tokenProvider: _resolveFreshChatGptToken,
@@ -44,7 +59,7 @@ final class SwitchableInferenceEngine
         );
       case AiProviderMode.byokApiKey:
         if (!cfg.isByokConfigured) {
-          return _localEngine;
+          return _cloudProxyEngine ?? _localEngine;
         }
         return switch (cfg.byokVendor) {
           ByokVendor.gemini => GeminiApiInferenceAdapter(

@@ -18,6 +18,7 @@ import 'package:vault_domain/vault_domain.dart';
 import 'services/ai_provider_config.dart';
 import 'services/app_endpoints_config.dart';
 import 'services/chatgpt_oauth_service.dart';
+import 'services/cloud_inference_adapters.dart';
 import 'services/edge_worker_http_clients.dart';
 import 'services/just_audio_platform_driver.dart';
 import 'services/loopback_llama_server_engine_adapter.dart';
@@ -83,6 +84,8 @@ final class MobileBootstrap {
     AiProviderController? aiProviderControllerOverride,
     ChatGptOAuthService? chatGptOAuthServiceOverride,
     AppEndpointsConfig? endpointsConfig,
+    LocalInferenceEnginePort? cloudProxyEngineOverride,
+    bool Function()? isLocalReadyProvider,
   }) {
     final locator = GetIt.asNewInstance();
     final endpoints = endpointsConfig ?? const AppEndpointsConfig();
@@ -99,10 +102,22 @@ final class MobileBootstrap {
         chatGptOAuthServiceOverride ?? ChatGptOAuthService();
     final baseLocalEngine =
         inferenceEngine ?? const UninstalledLocalLlmEngine();
+    final cloudProxyEngine = cloudProxyEngineOverride ??
+        (endpoints.cloudProxyBaseUri == null
+            ? null
+            : NurAiCloudProxyInferenceAdapter(
+                baseUri: endpoints.cloudProxyBaseUri!,
+                appToken: endpoints.cloudProxyAppToken,
+                tierProvider: () => providerController.value.modelTier,
+                deviceIdProvider: providerController.ensureExtAgentHostId,
+              ));
     final switchableEngine = SwitchableInferenceEngine(
       localEngine: baseLocalEngine,
       providerController: providerController,
       chatGptOAuthService: oauthService,
+      cloudProxyEngine: cloudProxyEngine,
+      isLocalReadyProvider: isLocalReadyProvider ??
+          () => baseLocalEngine is! UninstalledLocalLlmEngine,
     );
 
     AppDiContainer.registerGuidanceModule(
@@ -324,6 +339,12 @@ final class MobileBootstrap {
         syncBaseUri: endpoints.e2eeSyncBaseUri,
       ),
       packManagerOverride: manager,
+      isLocalReadyProvider: () =>
+          (endpoints.localLlamaBaseUri != null &&
+              LoopbackLlamaServerEngineAdapter.isLoopbackUri(
+                endpoints.localLlamaBaseUri!,
+              )) ||
+          manager.isLocalModelReady,
     );
   }
 

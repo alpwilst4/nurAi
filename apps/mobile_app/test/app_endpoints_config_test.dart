@@ -50,4 +50,21 @@ void main() {
       contains(contains('NURAI_LOCAL_LLAMA_URL')),
     );
   });
+
+  test('cloudProxyBaseUri accepts https and rejects localhost/http', () {
+    final ok = AppEndpointsConfig(
+      cloudProxyBaseUri: Uri.parse('https://nurai-ai-proxy.example.run.app'),
+      cloudProxyAppToken: 'tok-123',
+    );
+    expect(ok.isCloudProxyConfigured, isTrue);
+    expect(ok.validateProductionConfig(), isEmpty);
+
+    final bad = AppEndpointsConfig(
+      cloudProxyBaseUri: Uri.parse('http://localhost:8080'),
+    );
+    expect(
+      bad.validateProductionConfig(),
+      contains(contains('NURAI_CLOUD_PROXY_URL')),
+    );
+  });
 }

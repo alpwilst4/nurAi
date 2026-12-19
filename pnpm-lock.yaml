@@ -20,6 +20,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/shared-contracts
 
+  services/cloud-ai-proxy: {}
+
   services/corpus-packager:
     dependencies:
       '@nurai/shared-contracts':
