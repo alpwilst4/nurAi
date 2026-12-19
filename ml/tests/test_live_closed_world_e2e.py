@@ -71,6 +71,19 @@ class LiveClosedWorldE2eTests(unittest.TestCase):
         cited_enum = schema["properties"]["claims"]["items"]["properties"]["cited_passage_ids"]["items"]["enum"]
         self.assertEqual(cited_enum, ["TR-SOZLER-00023"])
 
+    def test_turkish_stopword_filter_and_morphological_stem_expansion(self) -> None:
+        from benchmark_retrieval_embeddings import tokenize_query
+
+        tokens = tokenize_query(
+            "Uzun süredir devam eden hastalığım yüzünden sabrım tükeniyor, bu musibet karşısında nasıl bakmalıyım?"
+        )
+        self.assertIn("hastalik", tokens)
+        self.assertIn("sabir", tokens)
+        self.assertIn("musibet", tokens)
+        self.assertNotIn("bu", tokens)
+        self.assertNotIn("nasil", tokens)
+        self.assertNotIn("yuzunden", tokens)
+
     def test_e2e_runner_verifies_sha256_blocks_leaks_and_runs_default_suite_in_mock_mode(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             db_path = Path(td) / "pack.db"

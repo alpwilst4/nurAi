@@ -51,16 +51,93 @@ def normalize_for_search(raw: str) -> str:
     return _WHITESPACE_RE.sub(" ", s).strip()
 
 
-def tokenize_query(raw: str, max_tokens: int = 24) -> list[str]:
+TURKISH_STOPWORDS = frozenset(
+    {
+        "ve", "veya", "ile", "icin", "ama", "fakat", "lakin", "cunku", "gibi", "kadar",
+        "daha", "cok", "az", "bu", "su", "bir", "de", "da", "ki", "mi", "mu", "ne",
+        "nedir", "nasil", "neden", "nicin", "ben", "sen", "biz", "siz", "bana", "beni",
+        "benim", "sana", "seni", "kendi", "kendimi", "kendini", "her", "hic", "tum",
+        "butun", "olarak", "olan", "oldu", "olur", "degil", "var", "yok", "yuzunden",
+        "karsisinda", "icinde", "uzerinde", "hakkinda", "baglaminda", "konusunda",
+        "pasaj", "pasajda", "metin", "metinde", "metinlerinde", "risale", "risalei",
+        "nur", "gore", "son", "uzun", "suredir", "devam", "eden", "artik", "hissediyorum",
+        "istiyorum", "misin", "musun", "midir", "mudur", "sozu", "ifade", "eder",
+        "anlatilir", "aciklaniyor", "izah", "edilir", "birlikte", "onerir", "karsilastirir",
+        "kimse", "yildir", "etti", "geceleri", "icim", "icimdeki",
+    }
+)
+
+_TURKISH_IRREGULAR_STEM_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("sabr", "sabir"),
+    ("sukr", "sukur"),
+    ("zikr", "zikir"),
+    ("fikr", "fikir"),
+    ("omr", "omur"),
+    ("kabr", "kabir"),
+    ("nefs", "nefis"),
+    ("rizk", "rizik"),
+    ("vakt", "vakit"),
+    ("akl", "akil"),
+    ("kalb", "kalp"),
+    ("hukm", "hukum"),
+    ("zulm", "zulum"),
+    ("ilm", "ilim"),
+    ("hastalig", "hastalik"),
+    ("kirginlig", "kirginlik"),
+    ("haksizlig", "haksizlik"),
+    ("yalnizlig", "yalnizlik"),
+    ("umutsuzlug", "umutsuzluk"),
+)
+
+_TURKISH_SUFFIXES: tuple[str, ...] = (
+    "larindan", "lerinden", "larini", "lerini", "larina", "lerine",
+    "lardan", "lerden", "larda", "lerde", "larim", "lerim", "lari", "leri",
+    "indan", "inden", "undan", "unden", "imiz", "umuz", "iniz", "unuz",
+    "lar", "ler", "dan", "den", "tan", "ten", "yim", "yum", "im", "um",
+    "in", "un", "da", "de", "ta", "te", "ya", "ye", "yi", "yu",
+    "i", "u", "a", "e",
+)
+
+
+def expand_turkish_stems(token: str) -> list[str]:
+    """Produces normalized token plus deterministic Turkish root/stem variants."""
+    variants: list[str] = [token]
+    for prefix, root in _TURKISH_IRREGULAR_STEM_PREFIXES:
+        if token.startswith(prefix) and root not in variants:
+            variants.append(root)
+    for suf in _TURKISH_SUFFIXES:
+        if token.endswith(suf) and len(token) - len(suf) >= 4:
+            stem = token[: -len(suf)]
+            if stem not in variants:
+                variants.append(stem)
+            if stem.endswith("g") and len(stem) >= 4:
+                hardened = stem[:-1] + "k"
+                if hardened not in variants:
+                    variants.append(hardened)
+            break
+    return variants
+
+
+def tokenize_query(
+    raw: str, max_tokens: int = 24, *, strip_stopwords: bool = True
+) -> list[str]:
     norm = normalize_for_search(raw)
     if not norm:
         return []
+    all_tokens = [tok for tok in norm.split(" ") if len(tok) >= 2]
+    filtered = (
+        [tok for tok in all_tokens if tok not in TURKISH_STOPWORDS]
+        if strip_stopwords
+        else all_tokens
+    )
+    chosen = filtered if filtered else all_tokens
     seen: dict[str, None] = {}
-    for tok in norm.split(" "):
-        if len(tok) >= 2 and tok not in seen:
-            seen[tok] = None
-            if len(seen) >= max_tokens:
-                break
+    for tok in chosen:
+        for variant in expand_turkish_stems(tok):
+            if len(variant) >= 2 and variant not in seen:
+                seen[variant] = None
+                if len(seen) >= max_tokens:
+                    return list(seen.keys())
     return list(seen.keys())
 
 

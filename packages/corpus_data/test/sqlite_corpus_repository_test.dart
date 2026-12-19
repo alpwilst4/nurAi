@@ -47,6 +47,18 @@ void main() {
     expect(hits.first.passage.id.value, 'SYN-TR-YEIS-001');
   });
 
+  test('Turkish stopword filtering + morphological stem expansion resolves inflected narrative query', () async {
+    final res = await repo.searchPassages(
+      query: 'Uzun süredir devam eden umutsuzluğum yüzünden ne yapmalıyım?',
+      themeCodes: const <String>[],
+      limit: 5,
+    );
+    expect(res.isSuccess, isTrue);
+    final hits = (res as Success<List<VerifiedCitation>, DomainFailure>).value;
+    expect(hits, isNotEmpty);
+    expect(hits.first.passage.id.value, 'SYN-TR-YEIS-001');
+  });
+
   test('situation graph + bridge cards return dual-reviewed cards for narrative theme', () async {
     final themesRes = await repo.getAllThemes();
     expect(themesRes.isSuccess, isTrue);

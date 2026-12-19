@@ -254,51 +254,44 @@ def retrieve_verified_passages(
     query_vec: list[int] | None = None,
     embedding_model_rev: str = "multilingual-e5-small-int8-256",
 ) -> tuple[list[str], list[dict[str, Any]], bool]:
-    """Retrieves top-k licensed Turkish passages with SHA-256 verbatim verification."""
+    """Retrieves top-k deduplicated Turkish passages via Dart-parity 3-way RRF + SHA-256 check."""
     theme_codes, ontology_pids = _match_ontology_from_db(
         conn, user_text, ontology_themes=ontology_themes
     )
 
+    fts_pids = search_fts5(conn, user_text, limit=30, lang_code=lang_code)
+
+    rrf_k = 60.0
+    scores: dict[str, float] = {}
+    for rank, pid in enumerate(ontology_pids):
+        scores[pid] = scores.get(pid, 0.0) + (35.0 / (rrf_k + rank + 1))
+    for rank, pid in enumerate(fts_pids):
+        scores[pid] = scores.get(pid, 0.0) + (25.0 / (rrf_k + rank + 1))
+
     if query_vec is not None:
-        search_pids, _ = search_hybrid_rrf(
+        hyb_pids, _ = search_hybrid_rrf(
             conn,
             query=user_text,
             query_vec=query_vec,
             embedding_model_rev=embedding_model_rev,
             dimensions=len(query_vec),
-            limit=max(6, top_k * 2),
+            limit=30,
             lang_code=lang_code,
         )
-    else:
-        search_pids = search_fts5(
-            conn, user_text, limit=max(6, top_k * 2), lang_code=lang_code
-        )
+        for rank, pid in enumerate(hyb_pids):
+            scores[pid] = scores.get(pid, 0.0) + (20.0 / (rrf_k + rank + 1))
 
-    # Fuse ontology curated passage links + lexical/neural search deterministically
-    ordered_pids: list[str] = []
-    seen: set[str] = set()
-    # Interleave ontology and search so both curated thematic bridges and direct lexical hits appear
-    max_len = max(len(ontology_pids), len(search_pids))
-    for i in range(max_len):
-        for bucket in (search_pids, ontology_pids):
-            if i < len(bucket):
-                pid = bucket[i]
-                if pid not in seen:
-                    seen.add(pid)
-                    ordered_pids.append(pid)
-            if len(ordered_pids) >= top_k:
-                break
-        if len(ordered_pids) >= top_k:
-            break
-
-    if not ordered_pids:
+    candidate_pids = [
+        pid for pid, _ in sorted(scores.items(), key=lambda x: (-x[1], x[0]))[: max(15, top_k * 5)]
+    ]
+    if not candidate_pids:
         return theme_codes, [], True
 
-    placeholders = ",".join("?" for _ in ordered_pids)
+    placeholders = ",".join("?" for _ in candidate_pids)
     rows = conn.execute(
         f"""
         SELECT p.passage_id, p.work_id, w.canonical_title, p.chapter_path,
-               p.page_ref, p.original_text, p.sha256_utf8
+               p.page_ref, p.original_text, p.sha256_utf8, p.duplicate_cluster_id
         FROM passages p
         JOIN works w ON w.work_id = p.work_id
         JOIN editions e ON e.edition_id = p.edition_id
@@ -306,22 +299,34 @@ def retrieve_verified_passages(
         WHERE p.passage_id IN ({placeholders})
           AND r.allow_display = 1
         """,
-        ordered_pids,
+        candidate_pids,
     ).fetchall()
     by_id = {str(r[0]): r for r in rows}
 
     passages: list[dict[str, Any]] = []
+    seen_clusters: set[str] = set()
+    seen_fps: set[str] = set()
     all_sha_ok = True
-    for pid in ordered_pids:
+    for pid in candidate_pids:
         r = by_id.get(pid)
         if not r:
             continue
         orig = str(r[5])
         expected_sha = str(r[6])
+        cluster = str(r[7] or "").strip()
+        fp = normalize_tr(orig)[:160]
+        if cluster and cluster in seen_clusters:
+            continue
+        if fp and fp in seen_fps:
+            continue
         sha_ok = verify_passage_sha256(orig, expected_sha)
         if not sha_ok:
             all_sha_ok = False
             continue
+        if cluster:
+            seen_clusters.add(cluster)
+        if fp:
+            seen_fps.add(fp)
         passages.append(
             {
                 "passage_id": str(r[0]),
@@ -333,6 +338,8 @@ def retrieve_verified_passages(
                 "sha256_verified": True,
             }
         )
+        if len(passages) >= top_k:
+            break
     return theme_codes, passages, all_sha_ok
 
 
