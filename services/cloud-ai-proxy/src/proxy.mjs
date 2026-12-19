@@ -89,12 +89,130 @@ export function resolveTier(rawTier) {
 
 function sendJson(res, statusCode, payload) {
   const body = JSON.stringify(payload);
+  const byteLength = Buffer.byteLength(body);
   res.writeHead(statusCode, {
     'content-type': 'application/json; charset=utf-8',
-    'content-length': Buffer.byteLength(body),
+    'content-length': byteLength,
     'cache-control': 'no-store',
   });
   res.end(body);
+  return byteLength;
+}
+
+export function createGlobalQuotaGuard({
+  maxPerMinute = 10,
+  maxPerDay = 350,
+  maxActiveSecondsPerDay = 3600,
+  maxEgressBytesPerDay = 10 * 1024 * 1024,
+  maxConcurrent = 4,
+  nowFn = () => Date.now(),
+} = {}) {
+  let activeDayUtc = '';
+  let dayRequests = 0;
+  let dayActiveSeconds = 0;
+  let dayEgressBytes = 0;
+  let activeConcurrent = 0;
+  let minuteTimestamps = [];
+
+  function syncWindow(now) {
+    const dayKey = new Date(now).toISOString().slice(0, 10);
+    if (dayKey !== activeDayUtc) {
+      activeDayUtc = dayKey;
+      dayRequests = 0;
+      dayActiveSeconds = 0;
+      dayEgressBytes = 0;
+    }
+    const minCutoff = now - ONE_MINUTE_MS;
+    minuteTimestamps = minuteTimestamps.filter((t) => t > minCutoff);
+  }
+
+  function begin() {
+    const now = nowFn();
+    syncWindow(now);
+
+    if (activeConcurrent >= maxConcurrent) {
+      return {
+        allowed: false,
+        reason: 'global_concurrency_limit',
+        message: 'Bulut servisi şu an yoğun, lütfen birkaç saniye sonra tekrar dene.',
+      };
+    }
+    if (minuteTimestamps.length >= maxPerMinute) {
+      return {
+        allowed: false,
+        reason: 'global_rpm_limit',
+        message: 'Dakikalık ücretsiz bulut kotasına ulaşıldı. Lütfen bir dakika bekleyip tekrar dene.',
+      };
+    }
+    if (dayRequests >= maxPerDay) {
+      return {
+        allowed: false,
+        reason: 'global_daily_request_limit',
+        message:
+          'Günlük ücretsiz bulut istek kotası doldu. Ücret oluşmaması için istekler durduruldu; Ayarlar’dan kendi ChatGPT hesabını bağlayarak devam edebilirsin.',
+      };
+    }
+    if (dayActiveSeconds >= maxActiveSecondsPerDay) {
+      return {
+        allowed: false,
+        reason: 'global_daily_cpu_limit',
+        message:
+          'Günlük ücretsiz bulut işlem kotası doldu. Ücret oluşmaması için istekler durduruldu; Ayarlar’dan kendi ChatGPT hesabını bağlayarak devam edebilirsin.',
+      };
+    }
+    if (dayEgressBytes >= maxEgressBytesPerDay) {
+      return {
+        allowed: false,
+        reason: 'global_daily_egress_limit',
+        message:
+          'Günlük ücretsiz bulut veri kotası doldu. Ücret oluşmaması için istekler durduruldu; Ayarlar’dan kendi ChatGPT hesabını bağlayarak devam edebilirsin.',
+      };
+    }
+
+    activeConcurrent += 1;
+    dayRequests += 1;
+    minuteTimestamps.push(now);
+    const leaseDayUtc = activeDayUtc;
+    let finished = false;
+
+    return {
+      allowed: true,
+      finish({ activeSeconds = 0, egressBytes = 0 } = {}) {
+        if (finished) return;
+        finished = true;
+        activeConcurrent = Math.max(0, activeConcurrent - 1);
+        const endNow = nowFn();
+        syncWindow(endNow);
+        if (activeDayUtc === leaseDayUtc) {
+          if (Number.isFinite(activeSeconds) && activeSeconds > 0) {
+            dayActiveSeconds += activeSeconds;
+          }
+          if (Number.isFinite(egressBytes) && egressBytes > 0) {
+            dayEgressBytes += egressBytes;
+          }
+        }
+      },
+    };
+  }
+
+  function snapshot() {
+    syncWindow(nowFn());
+    return {
+      dayUtc: activeDayUtc,
+      activeConcurrent,
+      maxConcurrent,
+      minuteRequests: minuteTimestamps.length,
+      maxPerMinute,
+      dailyRequests: dayRequests,
+      maxPerDay,
+      dailyActiveSeconds: Number(dayActiveSeconds.toFixed(2)),
+      maxActiveSecondsPerDay,
+      dailyEgressMb: Number((dayEgressBytes / (1024 * 1024)).toFixed(3)),
+      maxEgressMbPerDay: Number((maxEgressBytesPerDay / (1024 * 1024)).toFixed(2)),
+    };
+  }
+
+  return { begin, snapshot };
 }
 
 function constantTimeEquals(expected, actual) {
@@ -278,8 +396,14 @@ export function createProxyServer({
   vertexProjectId = process.env.VERTEX_PROJECT_ID ?? '',
   vertexLocation = process.env.VERTEX_LOCATION ?? 'global',
   proxyAppToken = process.env.PROXY_APP_TOKEN ?? '',
-  burstPerMinute = Number(process.env.BURST_PER_MINUTE ?? 15),
-  dailyLimitPerClient = Number(process.env.DAILY_LIMIT_PER_CLIENT ?? 120),
+  burstPerMinute = Number(process.env.BURST_PER_MINUTE ?? 8),
+  dailyLimitPerClient = Number(process.env.DAILY_LIMIT_PER_CLIENT ?? 60),
+  allowPaidVertex = String(process.env.ALLOW_PAID_VERTEX ?? 'false').trim().toLowerCase() === 'true',
+  globalMaxPerMinute = Number(process.env.GLOBAL_MAX_REQUESTS_PER_MINUTE ?? 10),
+  globalMaxPerDay = Number(process.env.GLOBAL_MAX_REQUESTS_PER_DAY ?? 350),
+  globalMaxActiveSecondsPerDay = Number(process.env.GLOBAL_MAX_ACTIVE_SECONDS_PER_DAY ?? 3600),
+  globalMaxEgressMbPerDay = Number(process.env.GLOBAL_MAX_EGRESS_MB_PER_DAY ?? 10),
+  globalMaxConcurrent = Number(process.env.GLOBAL_MAX_CONCURRENT_REQUESTS ?? 4),
   fetchImpl = fetch,
   getAccessToken = createMetadataTokenProvider(fetchImpl),
   nowFn = () => Date.now(),
@@ -287,6 +411,14 @@ export function createProxyServer({
   const checkRateLimit = createRateLimiter({
     burstPerMinute,
     dailyLimitPerClient,
+    nowFn,
+  });
+  const globalGuard = createGlobalQuotaGuard({
+    maxPerMinute: globalMaxPerMinute,
+    maxPerDay: globalMaxPerDay,
+    maxActiveSecondsPerDay: globalMaxActiveSecondsPerDay,
+    maxEgressBytesPerDay: globalMaxEgressMbPerDay * 1024 * 1024,
+    maxConcurrent: globalMaxConcurrent,
     nowFn,
   });
   const useGeminiApi = geminiApiKey.trim().length > 0;
@@ -381,6 +513,8 @@ export function createProxyServer({
         provider: useGeminiApi ? 'gemini-api' : 'vertex-ai',
         region: vertexLocation,
         tiers: ['instant', 'medium', 'high'],
+        paidVertexBlocked: !allowPaidVertex,
+        guards: globalGuard.snapshot(),
       });
       return;
     }
@@ -401,6 +535,15 @@ export function createProxyServer({
       }
     }
 
+    if (!useGeminiApi && !allowPaidVertex) {
+      sendJson(res, 503, {
+        error: 'paid_vertex_blocked',
+        message:
+          'Ücretli Vertex AI güvenlik nedeniyle kapalıdır; yalnızca ücretsiz Gemini API kotası kullanılabilir.',
+      });
+      return;
+    }
+
     if (!useGeminiApi && !vertexProjectId) {
       sendJson(res, 500, {
         error: 'missing_backend_config',
@@ -419,113 +562,132 @@ export function createProxyServer({
       return;
     }
 
-    let body;
+    const globalLease = globalGuard.begin();
+    if (!globalLease.allowed) {
+      sendJson(res, 429, {
+        error: globalLease.reason,
+        message: globalLease.message,
+      });
+      return;
+    }
+
+    const reqStartMs = nowFn();
+    let responseBytes = 0;
+
     try {
-      body = await readJsonBody(req);
-    } catch (err) {
-      const status = err?.statusCode ?? 400;
-      sendJson(res, status, {
-        error: err?.message ?? 'invalid_request',
-        message:
-          status === 413
-            ? 'İstek boyutu sınırı aşıldı.'
-            : 'Geçersiz JSON isteği.',
-      });
-      return;
-    }
-
-    const systemInstruction = String(body.systemInstruction ?? '').trim();
-    const promptPayload = String(body.promptPayload ?? '').trim();
-    if (!promptPayload) {
-      sendJson(res, 400, {
-        error: 'missing_prompt',
-        message: 'Boş mesaj gönderilemez.',
-      });
-      return;
-    }
-
-    const tier = resolveTier(body.tier);
-    const tierCfg = TIER_CONFIG[tier];
-    const requestedTokens = Number(body.maxOutputTokens ?? 512);
-    const clampedBaseTokens = Number.isFinite(requestedTokens)
-      ? Math.max(64, Math.min(2048, Math.round(requestedTokens)))
-      : 512;
-
-    const requestedTemp = Number(body.temperature ?? 0.45);
-    const temperature = Number.isFinite(requestedTemp)
-      ? Math.max(0.0, Math.min(1.0, requestedTemp))
-      : 0.45;
-
-    const candidates = [tierCfg, ...(tierCfg.fallbacks ?? [])];
-    let lastStatus = null;
-    let lastErrText = '';
-    let lastError = null;
-    let sawEmptyOutput = false;
-
-    for (let i = 0; i < candidates.length; i++) {
-      const targetCfg = candidates[i];
-      const hasMore = i < candidates.length - 1;
+      let body;
       try {
-        const upstream = await callUpstream({
-          targetCfg,
-          systemInstruction,
-          promptPayload,
-          clampedBaseTokens,
-          temperature,
-        });
-
-        if (!upstream.ok) {
-          lastStatus = upstream.status;
-          lastErrText = await upstream.text().catch(() => '');
-          if (RETRYABLE_UPSTREAM_STATUSES.has(upstream.status) && hasMore) {
-            continue;
-          }
-          break;
-        }
-
-        const data = await upstream.json();
-        const text = extractCandidateText(data);
-        if (text) {
-          sendJson(res, 200, { text, tier });
-          return;
-        }
-        sawEmptyOutput = true;
-        if (!hasMore) {
-          break;
-        }
+        body = await readJsonBody(req);
       } catch (err) {
-        lastError = err;
-        if (!hasMore) {
-          break;
+        const status = err?.statusCode ?? 400;
+        responseBytes = sendJson(res, status, {
+          error: err?.message ?? 'invalid_request',
+          message:
+            status === 413
+              ? 'İstek boyutu sınırı aşıldı.'
+              : 'Geçersiz JSON isteği.',
+        });
+        return;
+      }
+
+      const systemInstruction = String(body.systemInstruction ?? '').trim();
+      const promptPayload = String(body.promptPayload ?? '').trim();
+      if (!promptPayload) {
+        responseBytes = sendJson(res, 400, {
+          error: 'missing_prompt',
+          message: 'Boş mesaj gönderilemez.',
+        });
+        return;
+      }
+
+      const tier = resolveTier(body.tier);
+      const tierCfg = TIER_CONFIG[tier];
+      const requestedTokens = Number(body.maxOutputTokens ?? 512);
+      const clampedBaseTokens = Number.isFinite(requestedTokens)
+        ? Math.max(64, Math.min(2048, Math.round(requestedTokens)))
+        : 512;
+
+      const requestedTemp = Number(body.temperature ?? 0.45);
+      const temperature = Number.isFinite(requestedTemp)
+        ? Math.max(0.0, Math.min(1.0, requestedTemp))
+        : 0.45;
+
+      const candidates = [tierCfg, ...(tierCfg.fallbacks ?? [])];
+      let lastStatus = null;
+      let lastErrText = '';
+      let lastError = null;
+      let sawEmptyOutput = false;
+
+      for (let i = 0; i < candidates.length; i++) {
+        const targetCfg = candidates[i];
+        const hasMore = i < candidates.length - 1;
+        try {
+          const upstream = await callUpstream({
+            targetCfg,
+            systemInstruction,
+            promptPayload,
+            clampedBaseTokens,
+            temperature,
+          });
+
+          if (!upstream.ok) {
+            lastStatus = upstream.status;
+            lastErrText = await upstream.text().catch(() => '');
+            if (RETRYABLE_UPSTREAM_STATUSES.has(upstream.status) && hasMore) {
+              continue;
+            }
+            break;
+          }
+
+          const data = await upstream.json();
+          const text = extractCandidateText(data);
+          if (text) {
+            responseBytes = sendJson(res, 200, { text, tier });
+            return;
+          }
+          sawEmptyOutput = true;
+          if (!hasMore) {
+            break;
+          }
+        } catch (err) {
+          lastError = err;
+          if (!hasMore) {
+            break;
+          }
         }
       }
-    }
 
-    if (lastStatus !== null) {
-      sendJson(res, lastStatus === 429 ? 429 : 502, {
-        error: 'upstream_error',
-        status: lastStatus,
-        message:
-          lastStatus === 429
-            ? 'Bulut servisi şu an yoğun, lütfen birkaç saniye sonra tekrar dene.'
-            : `Bulut yanıt üretemedi (HTTP ${lastStatus}).`,
-        detail: lastErrText.slice(0, 240),
+      if (lastStatus !== null) {
+        responseBytes = sendJson(res, lastStatus === 429 ? 429 : 502, {
+          error: 'upstream_error',
+          status: lastStatus,
+          message:
+            lastStatus === 429
+              ? 'Bulut servisi şu an yoğun, lütfen birkaç saniye sonra tekrar dene.'
+              : `Bulut yanıt üretemedi (HTTP ${lastStatus}).`,
+          detail: lastErrText.slice(0, 240),
+        });
+        return;
+      }
+
+      if (sawEmptyOutput) {
+        responseBytes = sendJson(res, 502, {
+          error: 'empty_output',
+          message: 'Bulut servisi boş yanıt döndürdü.',
+        });
+        return;
+      }
+
+      responseBytes = sendJson(res, 502, {
+        error: 'proxy_failure',
+        message: 'Bulut servisine şu an ulaşılamıyor.',
+        detail: String(lastError?.message ?? '').slice(0, 160),
       });
-      return;
-    }
-
-    if (sawEmptyOutput) {
-      sendJson(res, 502, {
-        error: 'empty_output',
-        message: 'Bulut servisi boş yanıt döndürdü.',
+    } finally {
+      globalLease.finish({
+        activeSeconds: Math.max(0, (nowFn() - reqStartMs) / 1000),
+        egressBytes: responseBytes,
       });
-      return;
     }
-
-    sendJson(res, 502, {
-      error: 'proxy_failure',
-      message: 'Bulut servisine şu an ulaşılamıyor.',
-      detail: String(lastError?.message ?? '').slice(0, 160),
-    });
   });
 }

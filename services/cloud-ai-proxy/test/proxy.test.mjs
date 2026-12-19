@@ -26,6 +26,8 @@ test('GET /health reports healthy status, provider, and supported tiers', async 
       assert.equal(data.service, 'nurai-ai-proxy');
       assert.equal(data.provider, 'gemini-api');
       assert.deepEqual(data.tiers, ['instant', 'medium', 'high']);
+      assert.equal(data.paidVertexBlocked, true);
+      assert.equal(data.guards.maxPerDay, 350);
     },
   );
 });
@@ -247,6 +249,182 @@ test('enforces app token auth (401), rate limits (429), body cap (413), and upst
         body: JSON.stringify({ promptPayload: 'hi' }),
       });
       assert.equal(bad.status, 502);
+    },
+  );
+});
+
+test('hard-blocks paid Vertex AI fallback by default without calling upstream', async () => {
+  let upstreamCalls = 0;
+  const fakeFetch = async () => {
+    upstreamCalls++;
+    return new Response('{}', { status: 200 });
+  };
+
+  await withServer(
+    {
+      geminiApiKey: '',
+      vertexProjectId: 'reconditum-hq',
+      allowPaidVertex: false,
+      fetchImpl: fakeFetch,
+    },
+    async (baseUrl) => {
+      const resp = await fetch(`${baseUrl}/v1/generate`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ promptPayload: 'hi' }),
+      });
+      assert.equal(resp.status, 503);
+      const data = await resp.json();
+      assert.equal(data.error, 'paid_vertex_blocked');
+      assert.equal(upstreamCalls, 0);
+    },
+  );
+});
+
+test('enforces global daily requests, CPU-seconds, egress bytes, and concurrency caps', async () => {
+  const okFetch = async () =>
+    new Response(
+      JSON.stringify({
+        candidates: [{ content: { parts: [{ text: '{"ok":true}' }] } }],
+      }),
+      { status: 200 },
+    );
+
+  // 1. Global daily request cap across distinct devices
+  let reqCalls = 0;
+  await withServer(
+    {
+      geminiApiKey: 'AIza-server-only',
+      globalMaxPerDay: 2,
+      fetchImpl: async () => {
+        reqCalls++;
+        return okFetch();
+      },
+    },
+    async (baseUrl) => {
+      for (const dev of ['dev-a', 'dev-b']) {
+        const ok = await fetch(`${baseUrl}/v1/generate`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-nurai-device-id': dev },
+          body: JSON.stringify({ promptPayload: 'hi' }),
+        });
+        assert.equal(ok.status, 200);
+      }
+      const blocked = await fetch(`${baseUrl}/v1/generate`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-nurai-device-id': 'dev-c' },
+        body: JSON.stringify({ promptPayload: 'hi' }),
+      });
+      assert.equal(blocked.status, 429);
+      assert.equal((await blocked.json()).error, 'global_daily_request_limit');
+      assert.equal(reqCalls, 2);
+    },
+  );
+
+  // 2. Global daily active CPU-seconds cap
+  let fakeNow = Date.parse('2026-12-19T12:00:00.000Z');
+  await withServer(
+    {
+      geminiApiKey: 'AIza-server-only',
+      globalMaxActiveSecondsPerDay: 1,
+      nowFn: () => fakeNow,
+      fetchImpl: async () => {
+        fakeNow += 1500;
+        return okFetch();
+      },
+    },
+    async (baseUrl) => {
+      const first = await fetch(`${baseUrl}/v1/generate`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-nurai-device-id': 'cpu-1' },
+        body: JSON.stringify({ promptPayload: 'hi' }),
+      });
+      assert.equal(first.status, 200);
+
+      const second = await fetch(`${baseUrl}/v1/generate`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-nurai-device-id': 'cpu-2' },
+        body: JSON.stringify({ promptPayload: 'hi' }),
+      });
+      assert.equal(second.status, 429);
+      assert.equal((await second.json()).error, 'global_daily_cpu_limit');
+    },
+  );
+
+  // 3. Global daily egress cap
+  await withServer(
+    {
+      geminiApiKey: 'AIza-server-only',
+      globalMaxEgressMbPerDay: 0.00001,
+      fetchImpl: okFetch,
+    },
+    async (baseUrl) => {
+      const first = await fetch(`${baseUrl}/v1/generate`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-nurai-device-id': 'eg-1' },
+        body: JSON.stringify({ promptPayload: 'hi' }),
+      });
+      assert.equal(first.status, 200);
+
+      const second = await fetch(`${baseUrl}/v1/generate`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-nurai-device-id': 'eg-2' },
+        body: JSON.stringify({ promptPayload: 'hi' }),
+      });
+      assert.equal(second.status, 429);
+      assert.equal((await second.json()).error, 'global_daily_egress_limit');
+    },
+  );
+
+  // 4. Global concurrency cap
+  let releaseFirst;
+  let markFirstStarted;
+  const firstStarted = new Promise((r) => {
+    markFirstStarted = r;
+  });
+  const firstGate = new Promise((r) => {
+    releaseFirst = r;
+  });
+  let inFlightCalls = 0;
+  await withServer(
+    {
+      geminiApiKey: 'AIza-server-only',
+      globalMaxConcurrent: 1,
+      fetchImpl: async () => {
+        inFlightCalls++;
+        if (inFlightCalls === 1) {
+          markFirstStarted();
+          await firstGate;
+        }
+        return okFetch();
+      },
+    },
+    async (baseUrl) => {
+      const p1 = fetch(`${baseUrl}/v1/generate`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-nurai-device-id': 'cc-1' },
+        body: JSON.stringify({ promptPayload: 'hi' }),
+      });
+      await firstStarted;
+
+      const blocked = await fetch(`${baseUrl}/v1/generate`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-nurai-device-id': 'cc-2' },
+        body: JSON.stringify({ promptPayload: 'hi' }),
+      });
+      assert.equal(blocked.status, 429);
+      assert.equal((await blocked.json()).error, 'global_concurrency_limit');
+
+      releaseFirst();
+      const r1 = await p1;
+      assert.equal(r1.status, 200);
+
+      const after = await fetch(`${baseUrl}/v1/generate`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-nurai-device-id': 'cc-3' },
+        body: JSON.stringify({ promptPayload: 'hi' }),
+      });
+      assert.equal(after.status, 200);
     },
   );
 });
