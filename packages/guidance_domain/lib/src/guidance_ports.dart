@@ -30,6 +30,7 @@ final class GroundedResponseRequest {
     this.glossaryContext = const <LexiconEntry>[],
     this.parallelReferenceExcerpts = const <String, AlignedTranslation>{},
     this.speedProfile = ResponseSpeedProfile.medium,
+    this.hasDirectCorpusMatch = true,
   });
 
   final String userText;
@@ -58,6 +59,11 @@ final class GroundedResponseRequest {
 
   /// Speed/depth profile tuning prompt context size & token budget.
   final ResponseSpeedProfile speedProfile;
+
+  /// False when initial retrieval found zero direct matches and fell back to
+  /// relaxed scoring or diverse wisdom anchors, instructing the responder to
+  /// politely disclose upfront that the exact answer is not directly in the Külliyat.
+  final bool hasDirectCorpusMatch;
 }
 
 /// LSP Port: Both EditorCardOnlyResponder (3-4 GB) and LocalLlmGroundedResponder (6 GB+)

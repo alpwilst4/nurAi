@@ -205,6 +205,7 @@ final class AnswerNarrativeUseCase {
         (retrievalResult as Success<List<VerifiedCitation>, DomainFailure>)
             .value;
     var effectiveArchetype = archetypeAnalysis.archetype;
+    var hasDirectCorpusMatch = true;
 
     // For broader everyday life/wisdom questions with zero exact keyword hits,
     // gracefully fall back to relaxed scoring and then curated wisdom anchors
@@ -212,6 +213,7 @@ final class AnswerNarrativeUseCase {
     if (verifiedCitations.isEmpty &&
         intent == FollowUpIntent.standard &&
         archetypeAnalysis.archetype != QueryResponseArchetype.curatedSelection) {
+      hasDirectCorpusMatch = false;
       final softRes = await _searchWithFallback(
         searchQuery: effectiveSearchText,
         themeCodes: mergedThemes,
@@ -324,6 +326,7 @@ final class AnswerNarrativeUseCase {
       glossaryContext: glossaryContext,
       parallelReferenceExcerpts: parallelReferences,
       speedProfile: query.speedProfile,
+      hasDirectCorpusMatch: hasDirectCorpusMatch,
     );
 
     // Stage 5: LSP Device Routing with automatic safe fallback to EditorCardOnlyResponder.
