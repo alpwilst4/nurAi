@@ -288,30 +288,38 @@ void main() {
   );
 
   test(
-    'enforces direct living Said Nursi hitabet without 3rd-person reporting or unsolicited lugat',
+    'uses warm Ustad-attributed companion voice grounded in verified passages and woven lugat',
     () {
       final sys = LocalLlmGroundedResponder.warmCompanionSystemPrompt;
-      expect(sys, contains('DOĞRUDAN HİTABET'));
-      expect(sys, contains('Said Nursî bunu dedi'));
+      expect(sys, contains('Bediüzzaman Said Nursî Hazretleri'));
+      expect(sys, contains('Üstad'));
+      expect(sys, contains('Pasaj şöyle ifade eder'));
       expect(sys, contains('lügat gibi kelime tanımları yapma'));
+      expect(sys, contains('SOZLUK_ISTILAHLAR'));
+      expect(sys, contains('günlük hayat adımı'));
       expect(sys, contains('Sıradan hayat, düşünce ve tefekkür sorularında'));
 
-      final everydayDirective =
+      final conceptDirective =
           LocalLlmGroundedResponder.buildConversationalDirective(
         request: GroundedResponseRequest(
-          userText: 'Hayatta huzur nasıl bulunur?',
+          userText: "Said Nursî'ye göre en büyük günahlar nedir?",
           detectedThemeCodes: const <String>[],
           verifiedCitations: <VerifiedCitation>[_sampleCitation()],
           approvedEditorCards: const <VerifiedBridgeCard>[],
-          responseArchetype: QueryResponseArchetype.everydayConversation,
+          responseArchetype: QueryResponseArchetype.conceptInquiry,
           turnCount: 2,
         ),
         selectedCitationCount: 1,
       );
-      expect(everydayDirective, contains('DOĞRUDAN HİTABET'));
-      expect(everydayDirective, contains('üçüncü şahıs'));
-      expect(everydayDirective, contains('Bediüzzaman Said Nursî Hazretleri'));
-      expect(everydayDirective, contains('Lügat anlamı'));
+      expect(conceptDirective, contains('Bediüzzaman Said Nursî Hazretleri'));
+      expect(conceptDirective, contains('SOZLUK_ISTILAHLAR'));
+      expect(conceptDirective, contains('günlük hayata taşıyan'));
+      expect(conceptDirective, contains('Pasajda şöyle deniyor'));
+      expect(conceptDirective, contains('Lügat anlamı'));
+      expect(
+        conceptDirective,
+        isNot(contains('"Bediüzzaman Said Nursî Hazretleri",')),
+      );
     },
   );
 }

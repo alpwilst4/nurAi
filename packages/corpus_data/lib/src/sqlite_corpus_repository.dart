@@ -501,6 +501,50 @@ final class SqliteCorpusRepository
         }
       }
 
+      // Signal 2C: Conceptual Risale/lügat term boost (e.g. "büyük günahlar" -> kebair/masiyet/fisk/takva)
+      final conceptualTerms = _normalizer.expandConceptualRisaleTerms(query);
+      if (conceptualTerms.isNotEmpty) {
+        final conceptExpr = conceptualTerms
+            .take(4)
+            .map((t) => '"$t"*')
+            .join(' OR ');
+        final conceptRows = _db.select(
+          '''
+          SELECT
+            p.*,
+            w.canonical_title,
+            e.publisher_name,
+            bm25(passages_fts, 0.0, 4.0, 1.0) AS rank_score
+          FROM passages_fts f
+          JOIN passages p ON p.passage_id = f.passage_id
+          JOIN works w ON w.work_id = p.work_id
+          JOIN editions e ON e.edition_id = p.edition_id
+          JOIN rights_matrix r ON r.edition_id = e.edition_id
+          WHERE passages_fts MATCH ?
+            AND $_canonicalPerWorkLangPredicate
+            AND r.allow_display = 1
+            AND r.allow_fts_index = 1
+            $workClause
+            $langClause
+          ORDER BY rank_score ASC
+          LIMIT ?
+          ''',
+          <Object?>[
+            conceptExpr,
+            if (hasWorkFilter) ...workIdList,
+            if (hasLang) langNorm,
+            fetchLimit,
+          ],
+        );
+
+        for (var i = 0; i < conceptRows.length; i++) {
+          final passage = _mapPassage(conceptRows[i]);
+          passageById[passage.id.value] = passage;
+          rrfScores[passage.id.value] =
+              (rrfScores[passage.id.value] ?? 0.0) + (28.0 / (rrfK + i + 1));
+        }
+      }
+
       // Signal 2B: Bidirectional lexicon-expanded FTS5 OR search (chapter-weighted BM25)
       final expandedTerms = _expandTokensWithLexicon(query);
       if (expandedTerms.isNotEmpty) {
@@ -545,9 +589,11 @@ final class SqliteCorpusRepository
       // Signal 3: Flat INT8 Vector Scan (strictly matching embedding_model_rev + rights flag)
       final embedder = _queryEmbedder;
       if (embedder != null && query.trim().isNotEmpty) {
-        final queryVec = await embedder.embedQueryInt8(
-          _normalizer.normalize(query),
-        );
+        final coreForEmbed = _normalizer.buildCoreSearchQuery(query);
+        final embedInput = conceptualTerms.isNotEmpty
+            ? '$coreForEmbed ${conceptualTerms.take(3).join(' ')}'
+            : coreForEmbed;
+        final queryVec = await embedder.embedQueryInt8(embedInput);
         final vecRows = _db.select(
           '''
           SELECT
@@ -1286,7 +1332,10 @@ final class SqliteCorpusRepository
   }
 
   List<String> _expandTokensWithLexicon(String rawQuery) {
-    final expanded = _normalizer.tokenizeWithStems(rawQuery).toSet();
+    final expanded = <String>{
+      ..._normalizer.tokenizeCoreTerms(rawQuery),
+      ..._normalizer.expandConceptualRisaleTerms(rawQuery),
+    };
     if (expanded.isEmpty) return const <String>[];
 
     final lookupList = expanded.toList(growable: false);
