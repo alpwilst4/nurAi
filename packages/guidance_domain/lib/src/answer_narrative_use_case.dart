@@ -392,7 +392,7 @@ final class AnswerNarrativeUseCase {
 
     final res = await lookup.findTermsInText(combined.toString(), limit: 12);
     return res.fold(
-      onSuccess: (entries) => List<LexiconEntry>.unmodifiable(entries),
+      onSuccess: List<LexiconEntry>.unmodifiable,
       onFailure: (_) => const <LexiconEntry>[],
     );
   }

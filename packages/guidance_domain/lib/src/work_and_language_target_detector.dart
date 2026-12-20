@@ -267,10 +267,8 @@ final class WorkAndLanguageTargetDetector {
     final isArabicQuery =
         totalLetters > 0 && (arabicCount / totalLetters) >= 0.30;
 
-    final wantsArabic =
-        _explicitArabicPhrases.any((phrase) => normalized.contains(phrase));
-    final wantsEnglish =
-        _explicitEnglishPhrases.any((phrase) => normalized.contains(phrase));
+    final wantsArabic = _explicitArabicPhrases.any(normalized.contains);
+    final wantsEnglish = _explicitEnglishPhrases.any(normalized.contains);
 
     String? preferredLang = 'tr';
     var explicitOriginal = false;
