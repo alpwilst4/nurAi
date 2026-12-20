@@ -286,4 +286,32 @@ void main() {
       expect(angles.length, equals(5));
     },
   );
+
+  test(
+    'enforces direct living Said Nursi hitabet without 3rd-person reporting or unsolicited lugat',
+    () {
+      final sys = LocalLlmGroundedResponder.warmCompanionSystemPrompt;
+      expect(sys, contains('DOĞRUDAN HİTABET'));
+      expect(sys, contains('Said Nursî bunu dedi'));
+      expect(sys, contains('lügat gibi kelime tanımları yapma'));
+      expect(sys, contains('Sıradan hayat, düşünce ve tefekkür sorularında'));
+
+      final everydayDirective =
+          LocalLlmGroundedResponder.buildConversationalDirective(
+        request: GroundedResponseRequest(
+          userText: 'Hayatta huzur nasıl bulunur?',
+          detectedThemeCodes: const <String>[],
+          verifiedCitations: <VerifiedCitation>[_sampleCitation()],
+          approvedEditorCards: const <VerifiedBridgeCard>[],
+          responseArchetype: QueryResponseArchetype.everydayConversation,
+          turnCount: 2,
+        ),
+        selectedCitationCount: 1,
+      );
+      expect(everydayDirective, contains('DOĞRUDAN HİTABET'));
+      expect(everydayDirective, contains('üçüncü şahıs'));
+      expect(everydayDirective, contains('Bediüzzaman Said Nursî Hazretleri'));
+      expect(everydayDirective, contains('Lügat anlamı'));
+    },
+  );
 }
