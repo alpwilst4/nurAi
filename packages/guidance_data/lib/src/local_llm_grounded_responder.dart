@@ -71,6 +71,13 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
       'kısa, nazik ve uygulanabilir bir günlük hayat adımı veya tefekkür cümlesi bırak '
       '(ör. günlük sıradan bir davranışta küçük bir niyet veya bakış açısı değişikliği).\n'
       '- Aşağıdaki YANIT_ARKETIPI ve GIRIS_CESITLILIGI_KURALI talimatlarına birebir uy.\n'
+      'KÜLLİYATTA DOĞRUDAN CEVABI YOKSA (NAZİK VE DÜRÜST BAŞLANGIÇ):\n'
+      '- Eğer kullanıcının sorduğu özel sorunun veya konunun doğrudan cevabı IZINLI_PASAJLAR içinde '
+      'açıkça yer almıyorsa, bunu mutlaka yanıtın hemen başında nazik, samimi ve açık bir dille belirt '
+      '(ör. "Bu sorunun doğrudan cevabı Risale-i Nur külliyatında açıkça yer almıyor; ancak Üstad\'ın bu '
+      'konuya ışık tutabilecek genel bakış açısından kısaca bahsedebilirim.").\n'
+      '- Külliyatta geçmeyen hiçbir görüşü veya hükmü varmış gibi Üstad\'a atfetme; baştaki nazik '
+      'bilgilendirmeden sonra yalnızca IZINLI_PASAJLAR içindeki gerçekten ilgili genel hikmetleri paylaş.\n'
       'KESİN SINIRLAR:\n'
       '- Anlattığın her hakikat, temsil, eser adı ve bakış açısını yalnızca IZINLI_PASAJLAR '
       'metinlerine dayandır; uydurma ID, uydurma alıntı, uydurma eser adı veya uydurma tarihî bilgi ekleme.\n'
@@ -87,9 +94,9 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
       'Türkçe paragrafları düz metin olarak yaz.\n'
       '- Paragraflar bittikten sonra en son satıra yalnızca şu tek satır etiketi ekle:\n'
       '<NURAI_META>{"detected_theme_codes":["tema"],"cited_passage_ids":["PASAJ_ID"],"abstain":false}</NURAI_META>\n'
-      '- Sıradan hayat, düşünce ve tefekkür sorularında güncel kelimeler Osmanlıca metinden farklı diye ASLA '
-      'çekimser kalma (<NURAI_ABSTAIN/> döndürme); IZINLI_PASAJLAR içindeki ebedî hikmetlerle sıcak ve doyurucu '
-      'bir cevap ver. <NURAI_ABSTAIN/> etiketini yalnızca kapsam veya güvenlik sınırı ihlal edildiğinde kullan.';
+      '- Güncel kelimeler Osmanlıca metinden farklı diye hemen çekimser kalma (<NURAI_ABSTAIN/> döndürme); '
+      'doğrudan karşılığı yoksa bunu başta nazikçe belirterek IZINLI_PASAJLAR içindeki ilgili genel hikmetlerle '
+      'sıcak ve ölçülü bir cevap ver. <NURAI_ABSTAIN/> etiketini yalnızca kapsam veya güvenlik sınırı ihlal edildiğinde kullan.';
 
   @override
   Future<Result<GroundedAnswer, DomainFailure>> composeAnswer(
@@ -597,13 +604,25 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
             'paylaş ve aynı ruhtan doğan 1–2 nazik günlük hayat bakış açısı bırak.',
     };
 
+    final missingDirectMatchNote = request.hasDirectCorpusMatch
+        ? ''
+        : 'DOGRUDAN_KAYNAK_UYARISI (KÜLLİYATTA DOĞRUDAN EŞLEŞME BULUNAMADI):\n'
+            '- Kullanıcının sorusuna külliyatta doğrudan karşılık gelen bir pasaj bulunamadı; '
+            'aşağıdaki pasajlar yalnızca genel hikmet pencereleri olarak seçildi.\n'
+            '- Yanıta MUTLAKA ilk cümlede bunu nazik, sıcak ve dürüst bir dille söyleyerek başla '
+            '(ör. "Bu konuda Risale-i Nur külliyatında doğrudan bir açıklama yer almıyor; fakat '
+            'Üstad\'ın bu meseleye ışık tutabilecek genel bakış açısından kısaca bahsedebilirim.").\n'
+            '- Pasajlarda olmayan hiçbir sözü Üstad\'a atfetmeden yalnızca IZINLI_PASAJLAR\'daki '
+            'genel prensipleri ölçülü ve sıcak biçimde aktar.\n';
+
     final openingDirective = buildOpeningVarietyDirective(
       turnCount: request.turnCount,
       userText: request.userText,
       archetype: request.responseArchetype,
+      hasDirectCorpusMatch: request.hasDirectCorpusMatch,
     );
 
-    return '$followUpNote$archetypeBlock\n$openingDirective';
+    return '$missingDirectMatchNote$followUpNote$archetypeBlock\n$openingDirective';
   }
 
   /// Rotates opening rhetorical angles across turns and bans stock AI clichés
@@ -612,6 +631,7 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
     required int turnCount,
     required String userText,
     required QueryResponseArchetype archetype,
+    bool hasDirectCorpusMatch = true,
   }) {
     const bannedCliches =
         'GIRIS_CESITLILIGI_KURALI: Yanıta ASLA "Seni çok iyi anlıyorum", '
@@ -619,6 +639,12 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
         '"Çok güzel bir noktaya değindin", "Elbette, hemen açıklayayım", '
         '"Pasajda şöyle deniyor", "Metne göre" veya "Lügat anlamı" gibi kalıp cümlelerle başlama; '
         '"Ey kardeşim" hitabını da her mesajda tekrarlama.';
+
+    if (!hasDirectCorpusMatch) {
+      return '$bannedCliches Bu yanıtta ilk cümleye mutlaka sorunun doğrudan cevabının külliyatta '
+          'yer almadığını nazikçe ve samimi bir dille belirterek başla; ardından pasajlardaki ilgili '
+          'genel hikmete yumuşakça geç.';
+    }
 
     final variant = (turnCount + _stableTextHash(userText)) % 5;
     final angle = switch (variant) {

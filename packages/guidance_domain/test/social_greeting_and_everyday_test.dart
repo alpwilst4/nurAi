@@ -359,6 +359,7 @@ void main() {
     );
     expect(repo.lexiconCalls, greaterThan(0));
     expect(responder.lastRequest!.glossaryContext, isNotEmpty);
+    expect(responder.lastRequest!.hasDirectCorpusMatch, isTrue);
 
     // 2. Broad everyday question with empty exact search falls back to everydayConversation wisdom anchors
     repo.resetCounts();
@@ -381,6 +382,7 @@ void main() {
     expect(bridge.verifiedCitations, isNotEmpty);
     expect(repo.sampleCalls, equals(1));
     expect(repo.lexiconCalls, equals(0));
+    expect(responder.lastRequest!.hasDirectCorpusMatch, isFalse);
   });
 
   test('conceptInquiry hydrates compact lexicon context without affecting everyday or chapter studies', () async {

@@ -297,7 +297,9 @@ void main() {
       expect(sys, contains('lügat gibi kelime tanımları yapma'));
       expect(sys, contains('SOZLUK_ISTILAHLAR'));
       expect(sys, contains('günlük hayat adımı'));
-      expect(sys, contains('Sıradan hayat, düşünce ve tefekkür sorularında'));
+      expect(sys, contains('KÜLLİYATTA DOĞRUDAN CEVABI YOKSA'));
+      expect(sys, contains('yanıtın hemen başında nazik'));
+      expect(sys, contains('Güncel kelimeler Osmanlıca metinden farklı diye'));
 
       final conceptDirective =
           LocalLlmGroundedResponder.buildConversationalDirective(
@@ -319,6 +321,26 @@ void main() {
       expect(
         conceptDirective,
         isNot(contains('"Bediüzzaman Said Nursî Hazretleri",')),
+      );
+      expect(conceptDirective, isNot(contains('DOGRUDAN_KAYNAK_UYARISI')));
+
+      final missingDirective =
+          LocalLlmGroundedResponder.buildConversationalDirective(
+        request: GroundedResponseRequest(
+          userText: 'Kuantum bilgisayar hakkında Üstad ne der?',
+          detectedThemeCodes: const <String>[],
+          verifiedCitations: <VerifiedCitation>[_sampleCitation()],
+          approvedEditorCards: const <VerifiedBridgeCard>[],
+          responseArchetype: QueryResponseArchetype.everydayConversation,
+          hasDirectCorpusMatch: false,
+          turnCount: 3,
+        ),
+        selectedCitationCount: 1,
+      );
+      expect(missingDirective, contains('DOGRUDAN_KAYNAK_UYARISI'));
+      expect(
+        missingDirective,
+        contains('doğrudan cevabının külliyatta yer almadığını nazikçe'),
       );
     },
   );
