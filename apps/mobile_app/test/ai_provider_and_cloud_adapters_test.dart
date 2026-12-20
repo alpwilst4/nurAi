@@ -312,7 +312,7 @@ void main() {
         'api.openai.com/v1/models',
         'api.openai.com/v1/responses',
         'api.openai.com/v1/chat/completions',
-        'generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
+        'generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent',
         'api.anthropic.com/v1/messages',
       ]),
     );
@@ -521,9 +521,9 @@ void main() {
       // BYOK auto-tiering when user has not entered a custom override
       await reloaded.saveByokConfig(vendor: ByokVendor.gemini, apiKey: 'AIza-x');
       await reloaded.setModelTier(ChatModelTier.instant);
-      expect(reloaded.value.effectiveByokModel, equals('gemini-2.5-flash-lite'));
+      expect(reloaded.value.effectiveByokModel, equals('gemini-3.5-flash-lite'));
       await reloaded.setModelTier(ChatModelTier.high);
-      expect(reloaded.value.effectiveByokModel, equals('gemini-2.5-pro'));
+      expect(reloaded.value.effectiveByokModel, equals('gemini-3.1-flash-lite'));
     } finally {
       await dir.delete(recursive: true);
     }
@@ -1217,6 +1217,10 @@ void main() {
         await bodyStream.toBytes();
         seenPaths.add(request.url.path);
         if (request.url.path == '/v1/stream') {
+          if (request is http.Request) {
+            final bodyMap = jsonDecode(request.body) as Map<String, Object?>;
+            expect(bodyMap['responseFormat'], equals('text'));
+          }
           if (simulateOldProxy404) {
             return http.StreamedResponse(
               Stream<List<int>>.value(utf8.encode('{"error":"not_found"}')),
@@ -1329,6 +1333,10 @@ void main() {
           );
         }
         if (request.url.path == '/v1/stream') {
+          if (request is http.Request) {
+            final bodyMap = jsonDecode(request.body) as Map<String, Object?>;
+            expect(bodyMap['responseFormat'], equals('text'));
+          }
           return http.StreamedResponse(
             Stream<List<int>>.fromIterable(<List<int>>[
               utf8.encode('data: {"delta":"{\\"reply\\":\\"Yedek "}\n\n'),

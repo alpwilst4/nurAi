@@ -13,67 +13,67 @@ export const TIER_CONFIG = Object.freeze({
     thinkingLevel: null,
     thinkingBudget: null,
     thinkingHeadroom: 0,
-    timeoutMs: 10_000,
+    timeoutMs: 6_000,
     fallbacks: Object.freeze([
       Object.freeze({
-        model: 'gemini-3.1-flash-lite',
+        model: 'gemini-flash-lite-latest',
         thinkingLevel: null,
         thinkingBudget: null,
         thinkingHeadroom: 0,
-        timeoutMs: 12_000,
+        timeoutMs: 6_000,
+      }),
+      Object.freeze({
+        model: 'gemini-3.1-flash-lite',
+        thinkingLevel: null,
+        thinkingBudget: 0,
+        thinkingHeadroom: 0,
+        timeoutMs: 7_000,
       }),
     ]),
   }),
   medium: Object.freeze({
-    model: 'gemini-4-hydrogen',
-    thinkingLevel: 'low',
-    thinkingBudget: null,
-    thinkingHeadroom: 512,
-    timeoutMs: 10_000,
+    model: 'gemini-3.5-flash-lite',
+    thinkingLevel: null,
+    thinkingBudget: 256,
+    thinkingHeadroom: 256,
+    timeoutMs: 7_500,
     fallbacks: Object.freeze([
       Object.freeze({
-        model: 'gemini-3-flash-preview',
-        thinkingLevel: 'low',
-        thinkingBudget: null,
-        thinkingHeadroom: 512,
-        timeoutMs: 10_000,
+        model: 'gemini-3.1-flash-lite',
+        thinkingLevel: null,
+        thinkingBudget: 256,
+        thinkingHeadroom: 256,
+        timeoutMs: 8_000,
       }),
       Object.freeze({
-        model: 'gemini-3.5-flash-lite',
+        model: 'gemini-flash-lite-latest',
         thinkingLevel: null,
-        thinkingBudget: 512,
-        thinkingHeadroom: 512,
-        timeoutMs: 15_000,
+        thinkingBudget: null,
+        thinkingHeadroom: 0,
+        timeoutMs: 8_000,
       }),
     ]),
   }),
   high: Object.freeze({
-    model: 'gemini-4-hydrogen',
-    thinkingLevel: 'medium',
-    thinkingBudget: null,
-    thinkingHeadroom: 1536,
-    timeoutMs: 14_000,
+    model: 'gemini-3.5-flash-lite',
+    thinkingLevel: null,
+    thinkingBudget: 512,
+    thinkingHeadroom: 512,
+    timeoutMs: 9_500,
     fallbacks: Object.freeze([
       Object.freeze({
-        model: 'gemini-4-helium',
-        thinkingLevel: 'low',
-        thinkingBudget: null,
-        thinkingHeadroom: 1024,
+        model: 'gemini-3.1-flash-lite',
+        thinkingLevel: null,
+        thinkingBudget: 512,
+        thinkingHeadroom: 512,
         timeoutMs: 10_000,
       }),
       Object.freeze({
-        model: 'gemini-3-flash-preview',
-        thinkingLevel: 'medium',
-        thinkingBudget: null,
-        thinkingHeadroom: 1024,
-        timeoutMs: 12_000,
-      }),
-      Object.freeze({
-        model: 'gemini-3.5-flash-lite',
+        model: 'gemini-flash-lite-latest',
         thinkingLevel: null,
-        thinkingBudget: 1536,
-        thinkingHeadroom: 1536,
-        timeoutMs: 15_000,
+        thinkingBudget: null,
+        thinkingHeadroom: 0,
+        timeoutMs: 10_000,
       }),
     ]),
   }),
@@ -540,6 +540,7 @@ export function createProxyServer({
     promptPayload,
     clampedBaseTokens,
     temperature,
+    responseFormat = 'json',
   }) {
     const effectiveMaxTokens = Math.min(
       4096,
@@ -548,7 +549,7 @@ export function createProxyServer({
     const generationConfig = {
       temperature,
       maxOutputTokens: effectiveMaxTokens,
-      responseMimeType: 'application/json',
+      ...(responseFormat === 'text' ? {} : { responseMimeType: 'application/json' }),
     };
     if (targetCfg.thinkingLevel) {
       generationConfig.thinkingConfig = {
@@ -590,6 +591,7 @@ export function createProxyServer({
     promptPayload,
     clampedBaseTokens,
     temperature,
+    responseFormat = 'json',
     stream = false,
     signal,
   }) {
@@ -599,6 +601,7 @@ export function createProxyServer({
       promptPayload,
       clampedBaseTokens,
       temperature,
+      responseFormat,
     });
 
     if (useGeminiApi) {
@@ -633,6 +636,7 @@ export function createProxyServer({
     promptPayload,
     clampedBaseTokens,
     temperature,
+    responseFormat = 'json',
   }) {
     const controller = new AbortController();
     const timeoutMs = Number(targetCfg.timeoutMs ?? 25_000);
@@ -646,6 +650,7 @@ export function createProxyServer({
         promptPayload,
         clampedBaseTokens,
         temperature,
+        responseFormat,
         stream: false,
         signal: controller.signal,
       });
@@ -766,6 +771,11 @@ export function createProxyServer({
         ? Math.max(0.0, Math.min(1.0, requestedTemp))
         : 0.45;
 
+      const responseFormat =
+        String(body.responseFormat ?? 'json').trim().toLowerCase() === 'text'
+          ? 'text'
+          : 'json';
+
       const candidates = [tierCfg, ...(tierCfg.fallbacks ?? [])];
       let lastStatus = null;
       let lastErrText = '';
@@ -819,6 +829,7 @@ export function createProxyServer({
                 promptPayload,
                 clampedBaseTokens,
                 temperature,
+                responseFormat,
                 stream: true,
                 signal: controller.signal,
               });
@@ -838,8 +849,11 @@ export function createProxyServer({
                 if (!delta) continue;
                 if (!headersSent) {
                   clearTimeout(firstTokenTimer);
+                  req.socket?.setNoDelay?.(true);
+                  res.socket?.setNoDelay?.(true);
                   res.writeHead(200, {
                     'content-type': 'text/event-stream; charset=utf-8',
+                    'content-encoding': 'identity',
                     'cache-control': 'no-cache, no-store',
                     'x-accel-buffering': 'no',
                     connection: 'keep-alive',
@@ -904,6 +918,7 @@ export function createProxyServer({
               promptPayload,
               clampedBaseTokens,
               temperature,
+              responseFormat,
             });
 
             if (!upstream.ok) {

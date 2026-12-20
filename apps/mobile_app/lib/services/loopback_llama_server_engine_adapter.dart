@@ -194,7 +194,6 @@ final class LoopbackLlamaServerEngineAdapter
         'repeat_penalty': 1.1,
         'max_tokens': maxOutputTokens,
         'stream': true,
-        'response_format': const <String, String>{'type': 'json_object'},
         'messages': <Map<String, String>>[
           <String, String>{'role': 'system', 'content': systemInstruction},
           <String, String>{'role': 'user', 'content': promptPayload},

@@ -45,15 +45,15 @@ test('POST /v1/generate routes instant/medium/high via Gemini API, uses thinking
       hasSignal: Boolean(init.signal),
     });
     if (forceHighMultiHop) {
-      if (url.includes('gemini-4-hydrogen')) {
+      if (url.includes('gemini-3.5-flash-lite')) {
         return new Response('overloaded', { status: 503 });
       }
-      if (url.includes('gemini-4-helium')) {
+      if (url.includes('gemini-3.1-flash-lite')) {
         throw new Error('upstream_timeout_10000ms');
       }
       forceHighMultiHop = false;
     }
-    if (forceMedium429 && url.includes('gemini-4-hydrogen')) {
+    if (forceMedium429 && url.includes('gemini-3.5-flash-lite')) {
       forceMedium429 = false;
       return new Response('quota exceeded', { status: 429 });
     }
@@ -149,31 +149,32 @@ test('POST /v1/generate routes instant/medium/high via Gemini API, uses thinking
   assert.match(seenCalls[0].url, /gemini-3\.5-flash-lite:generateContent$/);
   assert.equal(seenCalls[0].body.generationConfig.thinkingConfig, undefined);
   assert.equal(seenCalls[0].body.generationConfig.maxOutputTokens, 256);
+  assert.equal(seenCalls[0].body.generationConfig.responseMimeType, 'application/json');
   assert.equal(seenCalls[0].apiKey, 'AIza-server-only');
 
-  // medium -> gemini-4-hydrogen (low, +512 headroom)
-  assert.match(seenCalls[1].url, /gemini-4-hydrogen:generateContent$/);
-  assert.equal(seenCalls[1].body.generationConfig.thinkingConfig.thinkingLevel, 'low');
-  assert.equal(seenCalls[1].body.generationConfig.maxOutputTokens, 768);
+  // medium -> gemini-3.5-flash-lite (thinkingBudget 256, +256 headroom)
+  assert.match(seenCalls[1].url, /gemini-3\.5-flash-lite:generateContent$/);
+  assert.equal(seenCalls[1].body.generationConfig.thinkingConfig.thinkingBudget, 256);
+  assert.equal(seenCalls[1].body.generationConfig.maxOutputTokens, 512);
 
-  // high -> gemini-4-hydrogen (medium, +1536 headroom)
-  assert.match(seenCalls[2].url, /gemini-4-hydrogen:generateContent$/);
-  assert.equal(seenCalls[2].body.generationConfig.thinkingConfig.thinkingLevel, 'medium');
-  assert.equal(seenCalls[2].body.generationConfig.maxOutputTokens, 1792);
+  // high -> gemini-3.5-flash-lite (thinkingBudget 512, +512 headroom)
+  assert.match(seenCalls[2].url, /gemini-3\.5-flash-lite:generateContent$/);
+  assert.equal(seenCalls[2].body.generationConfig.thinkingConfig.thinkingBudget, 512);
+  assert.equal(seenCalls[2].body.generationConfig.maxOutputTokens, 768);
 
-  // high multi-hop: hydrogen -> helium -> 3-flash-preview (medium)
-  assert.match(seenCalls[3].url, /gemini-4-hydrogen:generateContent$/);
-  assert.match(seenCalls[4].url, /gemini-4-helium:generateContent$/);
-  assert.equal(seenCalls[4].body.generationConfig.thinkingConfig.thinkingLevel, 'low');
-  assert.match(seenCalls[5].url, /gemini-3-flash-preview:generateContent$/);
-  assert.equal(seenCalls[5].body.generationConfig.thinkingConfig.thinkingLevel, 'medium');
-  assert.equal(seenCalls[5].body.generationConfig.maxOutputTokens, 1280);
+  // high multi-hop: 3.5-flash-lite (503) -> 3.1-flash-lite (timeout) -> flash-lite-latest (200)
+  assert.match(seenCalls[3].url, /gemini-3\.5-flash-lite:generateContent$/);
+  assert.match(seenCalls[4].url, /gemini-3\.1-flash-lite:generateContent$/);
+  assert.equal(seenCalls[4].body.generationConfig.thinkingConfig.thinkingBudget, 512);
+  assert.match(seenCalls[5].url, /gemini-flash-lite-latest:generateContent$/);
+  assert.equal(seenCalls[5].body.generationConfig.thinkingConfig, undefined);
+  assert.equal(seenCalls[5].body.generationConfig.maxOutputTokens, 256);
 
-  // medium fallback: hydrogen (429) -> 3-flash-preview (low)
-  assert.match(seenCalls[6].url, /gemini-4-hydrogen:generateContent$/);
-  assert.match(seenCalls[7].url, /gemini-3-flash-preview:generateContent$/);
-  assert.equal(seenCalls[7].body.generationConfig.thinkingConfig.thinkingLevel, 'low');
-  assert.equal(seenCalls[7].body.generationConfig.maxOutputTokens, 768);
+  // medium fallback: 3.5-flash-lite (429) -> 3.1-flash-lite (thinkingBudget 256)
+  assert.match(seenCalls[6].url, /gemini-3\.5-flash-lite:generateContent$/);
+  assert.match(seenCalls[7].url, /gemini-3\.1-flash-lite:generateContent$/);
+  assert.equal(seenCalls[7].body.generationConfig.thinkingConfig.thinkingBudget, 256);
+  assert.equal(seenCalls[7].body.generationConfig.maxOutputTokens, 512);
 });
 
 test('enforces app token auth (401), rate limits (429), body cap (413), and upstream errors (502)', async () => {
@@ -458,12 +459,14 @@ function parseSseFrames(rawText) {
   return events;
 }
 
-test('POST /v1/stream streams SSE deltas, skips thought chunks, preserves whitespace, and runs fallback before headers', async () => {
+test('POST /v1/stream streams SSE deltas, omits responseMimeType for text format, skips thought chunks, and runs fallback before headers', async () => {
   const seenUrls = [];
+  const seenBodies = [];
   let attempt = 0;
 
-  const fakeFetch = async (url) => {
+  const fakeFetch = async (url, init) => {
     seenUrls.push(url);
+    seenBodies.push(JSON.parse(init.body));
     attempt++;
     // Call 1: primary high model returns 503 -> fallback #1 returns thought-only 200 -> fallback #2 streams real JSON
     if (attempt === 1) {
@@ -509,6 +512,7 @@ test('POST /v1/stream streams SSE deltas, skips thought chunks, preserves whites
         },
         body: JSON.stringify({
           tier: 'high',
+          responseFormat: 'text',
           systemInstruction: 'sys',
           promptPayload: 'hello',
           maxOutputTokens: 256,
@@ -516,6 +520,7 @@ test('POST /v1/stream streams SSE deltas, skips thought chunks, preserves whites
       });
       assert.equal(resp.status, 200);
       assert.match(resp.headers.get('content-type') ?? '', /text\/event-stream/);
+      assert.equal(resp.headers.get('content-encoding'), 'identity');
       const raw = await resp.text();
       const events = parseSseFrames(raw);
       const deltas = events.filter((e) => typeof e.delta === 'string').map((e) => e.delta);
@@ -535,9 +540,11 @@ test('POST /v1/stream streams SSE deltas, skips thought chunks, preserves whites
   );
 
   assert.equal(seenUrls.length, 3);
-  assert.match(seenUrls[0], /gemini-4-hydrogen:streamGenerateContent\?alt=sse$/);
-  assert.match(seenUrls[1], /gemini-4-helium:streamGenerateContent\?alt=sse$/);
-  assert.match(seenUrls[2], /gemini-3-flash-preview:streamGenerateContent\?alt=sse$/);
+  assert.match(seenUrls[0], /gemini-3\.5-flash-lite:streamGenerateContent\?alt=sse$/);
+  assert.match(seenUrls[1], /gemini-3\.1-flash-lite:streamGenerateContent\?alt=sse$/);
+  assert.match(seenUrls[2], /gemini-flash-lite-latest:streamGenerateContent\?alt=sse$/);
+  assert.equal(seenBodies[0].generationConfig.responseMimeType, undefined);
+  assert.equal(seenBodies[2].generationConfig.responseMimeType, undefined);
 });
 
 test('POST /v1/stream enforces auth, paid_vertex_blocked, and releases concurrency lease on client abort', async () => {

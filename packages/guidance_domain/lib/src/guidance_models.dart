@@ -1,6 +1,15 @@
 import 'package:core_domain/core_domain.dart';
 import 'package:corpus_domain/corpus_domain.dart';
 
+/// User-selected speed/depth profile mapped from chat model tiers.
+/// Retrieval ALWAYS searches the full 13,197-passage corpus regardless of profile;
+/// this only tunes downstream prompt context size and output token budget.
+enum ResponseSpeedProfile {
+  instant,
+  medium,
+  high,
+}
+
 /// Intent of the current user turn within a Stateless Re-Grounding conversation.
 enum FollowUpIntent {
   /// Standard fresh question or specific topical follow-up.
@@ -28,6 +37,7 @@ final class NarrativeQuery {
     this.alreadyShownCardIds = const <String>[],
     this.continuationPivotPassageId,
     this.explicitIntent,
+    this.speedProfile = ResponseSpeedProfile.medium,
   });
 
   final String userText;
@@ -49,6 +59,9 @@ final class NarrativeQuery {
 
   /// Optional explicit intent selected by a 1-tap quick follow-up chip.
   final FollowUpIntent? explicitIntent;
+
+  /// Speed/depth profile tuning prompt context size & token budget (full corpus always searched).
+  final ResponseSpeedProfile speedProfile;
 }
 
 enum SafetyCategory {

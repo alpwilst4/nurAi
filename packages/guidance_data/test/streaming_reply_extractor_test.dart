@@ -144,6 +144,55 @@ void main() {
       final answer = (res as Success<GroundedAnswer, DomainFailure>).value;
       expect(answer, isA<EditorCardOnlyAnswer>());
     });
+
+    test('plain-text-first mode streams from token #1 and hides partial/full <NURAI_META> markers', () {
+      final extractor = StreamingReplyExtractor();
+      expect(extractor.addChunk('Seni anlıyorum '), 'Seni anlıyorum ');
+      expect(extractor.addChunk('güzel dostum. <NURAI_'), 'Seni anlıyorum güzel dostum. ');
+      expect(
+        extractor.addChunk('META>{"cited_passage_ids":["TR-1"]}</NURAI_META>'),
+        'Seni anlıyorum güzel dostum.',
+      );
+      expect(extractor.isReplyFinished, isTrue);
+    });
+
+    test('plain-text-first responder parses <NURAI_META> and <NURAI_ABSTAIN/> cleanly', () async {
+      final metaEngine = _FakeStreamingEngine(const <String>[
+        'Seni gerçekten anlıyorum, bu imtihan seni çok yormuş olabilir.\n\n',
+        'Bediüzzaman Said Nursî Hazretleri sabırla bu yükün hafiflediğini söylüyor.',
+        '\n<NURAI_META>{"detected_theme_codes":["hastalik_sabir"],"cited_passage_ids":["TR-HASTALAR-00001"],"abstain":false}</NURAI_META>',
+      ]);
+      final emitted = <String>[];
+      final res = await LocalLlmGroundedResponder(engine: metaEngine).composeAnswer(
+        GroundedResponseRequest(
+          userText: 'Sabrım tükendi.',
+          detectedThemeCodes: const <String>['hastalik_sabir'],
+          verifiedCitations: <VerifiedCitation>[citation],
+          approvedEditorCards: const <VerifiedBridgeCard>[],
+          onPartialReply: emitted.add,
+        ),
+      );
+      expect(res.isSuccess, isTrue);
+      final answer = (res as Success<GroundedAnswer, DomainFailure>).value;
+      expect(answer, isA<VerifiedBridgeAnswer>());
+      expect(emitted.first, startsWith('Seni gerçekten anlıyorum'));
+      expect(emitted.any((e) => e.contains('NURAI_META')), isFalse);
+
+      final abstainEngine = _FakeStreamingEngine(const <String>['<NURAI_ABSTAIN/>']);
+      final abstainRes =
+          await LocalLlmGroundedResponder(engine: abstainEngine).composeAnswer(
+        GroundedResponseRequest(
+          userText: 'İlgisiz konu',
+          detectedThemeCodes: const <String>[],
+          verifiedCitations: <VerifiedCitation>[citation],
+          approvedEditorCards: const <VerifiedBridgeCard>[],
+        ),
+      );
+      expect(
+        (abstainRes as Success<GroundedAnswer, DomainFailure>).value,
+        isA<EditorCardOnlyAnswer>(),
+      );
+    });
   });
 }
 

@@ -78,6 +78,14 @@ final class SwitchableInferenceEngine
       _cloudProxyEngine != null &&
       !(_isLocalReadyProvider?.call() ?? true);
 
+  /// Silently warms up the managed Cloud Run proxy before the user sends a message.
+  Future<void> warmUpIfCloudProxy() async {
+    final proxy = _cloudProxyEngine;
+    if (isCloudProxyActive && proxy is NurAiCloudProxyInferenceAdapter) {
+      await proxy.warmUp();
+    }
+  }
+
   OpenAiResponsesInferenceAdapter _buildChatGptAdapter() {
     return OpenAiResponsesInferenceAdapter(
       tokenProvider: _resolveFreshChatGptToken,
@@ -246,7 +254,12 @@ final class SwitchableInferenceEngine
       return invoke(_cloudProxyEngine ?? _localEngine);
     }
 
-    await _ensureChatGptCatalog(token);
+    final preCfg = _providerController.value;
+    if (preCfg.chatGptEligibleModels.isEmpty &&
+        preCfg.chatGptModel.trim().isEmpty &&
+        preCfg.chatGptPlanTier == ChatGptPlanCapability.unknown) {
+      await _ensureChatGptCatalog(token);
+    }
     final updatedCfg = _providerController.value;
 
     // 1. Free-plan hybrid High: route High tier through NurAI Bulut when configured.

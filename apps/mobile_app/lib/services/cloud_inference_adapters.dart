@@ -488,7 +488,6 @@ final class OpenAiCompatibleInferenceAdapter
           'temperature': temperature,
           'max_tokens': maxOutputTokens,
           'stream': true,
-          'response_format': const <String, String>{'type': 'json_object'},
           'messages': <Map<String, String>>[
             <String, String>{'role': 'system', 'content': systemInstruction},
             <String, String>{'role': 'user', 'content': promptPayload},
@@ -584,7 +583,7 @@ final class GeminiApiInferenceAdapter
     implements StreamingConversationalInferenceEnginePort {
   GeminiApiInferenceAdapter({
     required this.apiKey,
-    this.model = 'gemini-2.5-flash',
+    this.model = 'gemini-3.5-flash-lite',
     this.timeout = const Duration(seconds: 35),
     http.Client? client,
   }) : _client = client ?? http.Client();
@@ -745,7 +744,6 @@ final class GeminiApiInferenceAdapter
           'generationConfig': <String, Object?>{
             'temperature': temperature,
             'maxOutputTokens': maxOutputTokens,
-            'responseMimeType': 'application/json',
           },
         });
 
@@ -1071,6 +1069,7 @@ final class NurAiCloudProxyInferenceAdapter
     http.Client? client,
   })  : _endpoint = baseUri.resolve('/v1/generate'),
         _streamEndpoint = baseUri.resolve('/v1/stream'),
+        _healthEndpoint = baseUri.resolve('/health'),
         _appToken = appToken.trim(),
         _tierProvider = tierProvider,
         _deviceIdProvider = deviceIdProvider,
@@ -1078,11 +1077,34 @@ final class NurAiCloudProxyInferenceAdapter
 
   final Uri _endpoint;
   final Uri _streamEndpoint;
+  final Uri _healthEndpoint;
   final String _appToken;
   final ChatModelTier Function() _tierProvider;
   final Future<String> Function() _deviceIdProvider;
   final Duration timeout;
   final http.Client _client;
+  Future<void>? _warmUpInFlight;
+
+  /// Sends a lightweight best-effort `GET /health` ping to wake up Cloud Run
+  /// before the user submits their first message. Never throws.
+  Future<void> warmUp() {
+    return _warmUpInFlight ??= _doWarmUp().whenComplete(() {
+      _warmUpInFlight = null;
+    });
+  }
+
+  Future<void> _doWarmUp() async {
+    try {
+      await _client
+          .get(
+            _healthEndpoint,
+            headers: const <String, String>{'accept': 'application/json'},
+          )
+          .timeout(const Duration(seconds: 4));
+    } catch (_) {
+      // Best-effort warmup only.
+    }
+  }
 
   @override
   Future<Result<String, DomainFailure>> generateConstrainedJson({
@@ -1179,6 +1201,7 @@ final class NurAiCloudProxyInferenceAdapter
         })
         ..body = jsonEncode(<String, Object?>{
           'tier': tier.name,
+          'responseFormat': 'text',
           'systemInstruction': systemInstruction,
           'promptPayload': promptPayload,
           'maxOutputTokens': maxOutputTokens,

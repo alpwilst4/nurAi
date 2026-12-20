@@ -206,6 +206,8 @@ class _AppShellState extends State<AppShell> {
             widget.locator<AppEndpointsConfig>().isCloudProxyConfigured,
         pendingPromptListenable: _pendingGuidancePrompt,
         isActiveTab: _selectedIndex == 2,
+        onWarmUpCloudProxy: () =>
+            widget.locator<SwitchableInferenceEngine>().warmUpIfCloudProxy(),
       ),
       SavedPage(
         vaultPort: widget.locator<PersonalVaultPort>(),
