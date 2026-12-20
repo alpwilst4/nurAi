@@ -7,18 +7,115 @@ import 'shell/app_shell.dart';
 import 'theme/app_theme.dart';
 import 'theme/responsive_layout.dart';
 
-Future<void> main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  final openLearningTabNotifier = ValueNotifier<int>(0);
-  final locator = await MobileBootstrap.initializeProduction(
-    onOpenLearningTab: () => openLearningTabNotifier.value++,
-  );
-  runApp(
-    RisaleNurAiApp(
-      locator: locator,
-      openLearningTabListenable: openLearningTabNotifier,
-    ),
-  );
+  runApp(const _StartupBootstrapApp());
+}
+
+/// Renders an immediate branded loading shell while first-run corpus extraction
+/// and SQLite/notification bootstrap finish asynchronously so iOS never freezes
+/// on LaunchScreen.
+class _StartupBootstrapApp extends StatefulWidget {
+  const _StartupBootstrapApp();
+
+  @override
+  State<_StartupBootstrapApp> createState() => _StartupBootstrapAppState();
+}
+
+class _StartupBootstrapAppState extends State<_StartupBootstrapApp> {
+  final ValueNotifier<int> _openLearningTabNotifier = ValueNotifier<int>(0);
+  GetIt? _locator;
+  Object? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _bootstrap();
+  }
+
+  @override
+  void dispose() {
+    _openLearningTabNotifier.dispose();
+    super.dispose();
+  }
+
+  Future<void> _bootstrap() async {
+    setState(() => _error = null);
+    try {
+      final locator = await MobileBootstrap.initializeProduction(
+        onOpenLearningTab: () => _openLearningTabNotifier.value++,
+      );
+      if (!mounted) return;
+      setState(() => _locator = locator);
+    } catch (err) {
+      if (!mounted) return;
+      setState(() => _error = err);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final locator = _locator;
+    if (locator != null) {
+      return RisaleNurAiApp(
+        locator: locator,
+        openLearningTabListenable: _openLearningTabNotifier,
+      );
+    }
+
+    final error = _error;
+    return MaterialApp(
+      title: 'Risale-i Nur AI',
+      debugShowCheckedModeBanner: false,
+      theme: AppThemeBuilder.build(const ReadingSettings()),
+      home: Scaffold(
+        body: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  const Icon(
+                    Icons.auto_stories_rounded,
+                    size: 52,
+                    color: Color(0xFF0F5C52),
+                  ),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Risale-i Nur AI',
+                    style: TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  if (error == null) ...<Widget>[
+                    const Text(
+                      'Külliyat hazırlanıyor...',
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 20),
+                    const CircularProgressIndicator(),
+                  ] else ...<Widget>[
+                    Text(
+                      'Başlatma sırasında bir hata oluştu:\n$error',
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 16),
+                    FilledButton(
+                      onPressed: _bootstrap,
+                      child: const Text('Tekrar Dene'),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class RisaleNurAiApp extends StatefulWidget {

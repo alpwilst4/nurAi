@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:app_composition/app_composition.dart';
 import 'package:audio_data/audio_data.dart';
@@ -419,9 +421,15 @@ final class MobileBootstrap {
     );
 
     final notificationService = LocalNotificationService();
-    await notificationService.initialize(
-      onOpenLearningTab: onOpenLearningTab ?? () {},
-    );
+    try {
+      await notificationService
+          .initialize(
+            onOpenLearningTab: onOpenLearningTab ?? () {},
+          )
+          .timeout(const Duration(seconds: 4));
+    } catch (_) {
+      // Never block app startup on notification initialization.
+    }
 
     final locator = await openDeviceFiles(
       corpusSqlitePath: corpusFile.path,
@@ -440,41 +448,45 @@ final class MobileBootstrap {
       notificationSchedulerOverride: notificationService,
     );
 
-    // Sync rolling 14-day local notifications with latest evaluated streak state.
-    try {
-      final progress = locator<LearningProgressPort>();
-      final clock = locator<ClockPort>();
-      final streakCalc = locator<StreakCalculator>();
-      final rawStreak = (await progress.loadStreakState()).fold(
-        onSuccess: (s) => s,
-        onFailure: (_) => StreakSnapshot.empty(),
-      );
-      final recent = (await progress.loadRecentActivity(days: 7)).fold(
-        onSuccess: (items) => items,
-        onFailure: (_) => const <DailyActivityRecord>[],
-      );
-      final evaluated = streakCalc.evaluateCurrentStreak(
-        rawStreak,
-        clock.nowLocal(),
-        recentActivity: recent,
-      );
-      final settings = (await progress.loadNotificationSettings()).fold(
-        onSuccess: (s) => s,
-        onFailure: (_) => NotificationScheduleSettings.defaults(),
-      );
-      await notificationService.syncRollingSchedule(
-        settings: settings,
-        streak: evaluated,
-        nowLocal: clock.nowLocal(),
-        horizonDays: 14,
-      );
-      if (notificationService.launchedFromLearningNotification) {
-        notificationService.consumeLaunchFlag();
-        onOpenLearningTab?.call();
-      }
-    } catch (_) {
-      // Never block app startup on notification scheduling.
-    }
+    // Sync rolling 14-day local notifications asynchronously so startup never waits on IPC.
+    unawaited(
+      Future<void>(() async {
+        try {
+          final progress = locator<LearningProgressPort>();
+          final clock = locator<ClockPort>();
+          final streakCalc = locator<StreakCalculator>();
+          final rawStreak = (await progress.loadStreakState()).fold(
+            onSuccess: (s) => s,
+            onFailure: (_) => StreakSnapshot.empty(),
+          );
+          final recent = (await progress.loadRecentActivity(days: 7)).fold(
+            onSuccess: (items) => items,
+            onFailure: (_) => const <DailyActivityRecord>[],
+          );
+          final evaluated = streakCalc.evaluateCurrentStreak(
+            rawStreak,
+            clock.nowLocal(),
+            recentActivity: recent,
+          );
+          final settings = (await progress.loadNotificationSettings()).fold(
+            onSuccess: (s) => s,
+            onFailure: (_) => NotificationScheduleSettings.defaults(),
+          );
+          await notificationService.syncRollingSchedule(
+            settings: settings,
+            streak: evaluated,
+            nowLocal: clock.nowLocal(),
+            horizonDays: 14,
+          );
+          if (notificationService.launchedFromLearningNotification) {
+            notificationService.consumeLaunchFlag();
+            onOpenLearningTab?.call();
+          }
+        } catch (_) {
+          // Never block app startup on notification scheduling.
+        }
+      }),
+    );
 
     return locator;
   }
@@ -562,29 +574,37 @@ final class MobileBootstrap {
     }
   }
 
-  /// Atomically decompresses gzip bytes into [targetFile] using a temp `.seed` file.
+  /// Atomically decompresses gzip bytes into [targetFile] off the UI isolate
+  /// using a temp `.seed` file so large corpus packs never freeze app launch.
   @visibleForTesting
   static Future<void> extractGzipBytesToFile(
     List<int> gzippedBytes,
     File targetFile,
   ) async {
-    await targetFile.parent.create(recursive: true);
-    final tempFile = File('${targetFile.path}.seed');
-    final sink = tempFile.openWrite();
-    try {
-      await Stream<List<int>>.value(gzippedBytes)
-          .transform(gzip.decoder)
-          .pipe(sink);
-      if (targetFile.existsSync()) {
-        await targetFile.delete();
+    final payload = gzippedBytes is Uint8List
+        ? gzippedBytes
+        : Uint8List.fromList(gzippedBytes);
+    final destPath = targetFile.path;
+    await Isolate.run(() async {
+      final dest = File(destPath);
+      await dest.parent.create(recursive: true);
+      final tempFile = File('$destPath.seed');
+      final sink = tempFile.openWrite();
+      try {
+        await Stream<List<int>>.value(payload)
+            .transform(gzip.decoder)
+            .pipe(sink);
+        if (dest.existsSync()) {
+          await dest.delete();
+        }
+        await tempFile.rename(destPath);
+      } catch (_) {
+        await sink.close();
+        if (tempFile.existsSync()) {
+          await tempFile.delete();
+        }
+        rethrow;
       }
-      await tempFile.rename(targetFile.path);
-    } catch (_) {
-      await sink.close();
-      if (tempFile.existsSync()) {
-        await tempFile.delete();
-      }
-      rethrow;
-    }
+    });
   }
 }
