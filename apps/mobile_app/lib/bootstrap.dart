@@ -258,6 +258,21 @@ final class MobileBootstrap {
     final learningRepo =
         SqliteLearningProgressRepository.openFile(vaultSqlitePath);
 
+    // Preload curated question bank here (rather than lazily inside a widget
+    // build) so JSON files > 50 KB do not trigger CachingAssetBundle isolate
+    // decoding during frame animations or fake-async widget tests.
+    CuratedQuestionBankPort resolvedQuestionBank;
+    if (curatedQuestionBankOverride != null) {
+      resolvedQuestionBank = curatedQuestionBankOverride;
+    } else {
+      try {
+        final rawJson = await rootBundle.loadString(curatedQuestionsAssetPath);
+        resolvedQuestionBank = JsonCuratedQuestionBank.fromJsonString(rawJson);
+      } catch (_) {
+        resolvedQuestionBank = JsonCuratedQuestionBank.defaultSynthetic();
+      }
+    }
+
     final rootDir = File(corpusSqlitePath).parent;
     final resolvedModelsDir = modelsDir ??
         Directory('${rootDir.path}${Platform.pathSeparator}models');
@@ -345,10 +360,7 @@ final class MobileBootstrap {
       personalVaultOverride: vaultRepo,
       chatHistoryOverride: vaultRepo,
       learningProgressOverride: learningRepo,
-      curatedQuestionBankOverride: curatedQuestionBankOverride ??
-          JsonCuratedQuestionBank(
-            jsonLoader: () => rootBundle.loadString(curatedQuestionsAssetPath),
-          ),
+      curatedQuestionBankOverride: resolvedQuestionBank,
       notificationSchedulerOverride: notificationSchedulerOverride,
       telemetryOverride: telemetry,
       speechInputOverride: speechInputOverride,
