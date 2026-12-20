@@ -173,6 +173,7 @@ void main() {
           detectedThemeCodes: const <String>['hastalik_sabir'],
           verifiedCitations: citations,
           approvedEditorCards: const <VerifiedBridgeCard>[],
+          speedProfile: ResponseSpeedProfile.high,
           glossaryContext: const <LexiconEntry>[
             LexiconEntry(
               entryId: 'LEX-1',

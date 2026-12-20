@@ -24,6 +24,7 @@ final class GroundedResponseRequest {
     this.onPartialReply,
     this.glossaryContext = const <LexiconEntry>[],
     this.parallelReferenceExcerpts = const <String, AlignedTranslation>{},
+    this.speedProfile = ResponseSpeedProfile.medium,
   });
 
   final String userText;
@@ -44,6 +45,9 @@ final class GroundedResponseRequest {
   /// High-confidence parallel AR/TR excerpts keyed by `passageId.value` for meaning
   /// verification only (citations must still come strictly from [verifiedCitations]).
   final Map<String, AlignedTranslation> parallelReferenceExcerpts;
+
+  /// Speed/depth profile tuning prompt context size & token budget.
+  final ResponseSpeedProfile speedProfile;
 }
 
 /// LSP Port: Both EditorCardOnlyResponder (3-4 GB) and LocalLlmGroundedResponder (6 GB+)

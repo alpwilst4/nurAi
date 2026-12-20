@@ -1,11 +1,12 @@
 /// Incremental, escape-aware state machine that extracts the human-readable
-/// `"reply"` string field from a streaming JSON response in real time.
+/// reply text from a streaming model response in real time.
 ///
-/// Works regardless of JSON key ordering (whether `"reply"` appears first or after
-/// `"detected_theme_codes"`), ignores optional markdown fences (````json`), decodes
-/// JSON escapes (`\n`, `\"`, `\\`, `\uXXXX`, surrogate pairs) safely across arbitrary
-/// chunk boundaries, and strips inline internal passage tags (e.g. `[TR-SOZLER-00001]`)
-/// without flashing partial tag fragments on screen.
+/// Auto-detects on the first non-whitespace character:
+/// - **Plain-text-first mode (default for all new streaming prompts):** streams
+///   prose directly from token #1 while cleanly hiding `<NURAI_META>...</NURAI_META>`,
+///   `<NURAI_ABSTAIN/>`, and inline passage tags (`[TR-SOZLER-00001]`).
+/// - **Legacy JSON mode:** extracts the top-level `"reply"` string regardless of
+///   key ordering, ignoring markdown fences and decoding JSON escapes safely.
 final class StreamingReplyExtractor {
   static final RegExp _completedCitationTag = RegExp(
     r'\s*\[(?:TR|AR|EN|SYN)-[A-Z0-9-]+\]',
@@ -15,11 +16,17 @@ final class StreamingReplyExtractor {
   );
   static final RegExp _multiHorizontalSpace = RegExp(r'[ \t]{2,}');
 
+  static const String _metaOpenMarker = '<NURAI_META>';
+  static const String _abstainOpenMarker = '<NURAI_ABSTAIN';
+
+  _StreamMode _mode = _StreamMode.undecided;
   _ExtractPhase _phase = _ExtractPhase.seekingObjectStart;
 
   final StringBuffer _keyBuffer = StringBuffer();
   final StringBuffer _rawReplyBuffer = StringBuffer();
+  final StringBuffer _plainTextBuffer = StringBuffer();
   final StringBuffer _unicodeHex = StringBuffer();
+  bool _plainMarkerReached = false;
 
   bool _readingKeyEscaped = false;
   bool _replyEscaped = false;
@@ -32,20 +39,61 @@ final class StreamingReplyExtractor {
   bool _skipEscaped = false;
   int _skipNesting = 0;
 
-  bool get isReplyStarted =>
-      _phase == _ExtractPhase.readingReplyString ||
-      _phase == _ExtractPhase.finishedReply;
+  bool get isReplyStarted => _mode == _StreamMode.plainText
+      ? currentPreview.isNotEmpty
+      : (_phase == _ExtractPhase.readingReplyString ||
+          _phase == _ExtractPhase.finishedReply);
 
-  bool get isReplyFinished => _phase == _ExtractPhase.finishedReply;
+  bool get isReplyFinished => _mode == _StreamMode.plainText
+      ? _plainMarkerReached
+      : _phase == _ExtractPhase.finishedReply;
 
   /// Feeds a newly arrived raw model token delta and returns the sanitized
-  /// live preview string extracted so far (empty until `"reply"` content begins).
+  /// live preview string extracted so far (empty until visible prose begins).
   String addChunk(String chunk) {
-    if (chunk.isEmpty || _phase == _ExtractPhase.finishedReply) {
+    if (chunk.isEmpty) {
       return currentPreview;
     }
 
-    for (var i = 0; i < chunk.length; i++) {
+    var startIndex = 0;
+    if (_mode == _StreamMode.undecided) {
+      while (startIndex < chunk.length && _isWhitespace(chunk[startIndex])) {
+        startIndex++;
+      }
+      if (startIndex >= chunk.length) {
+        return '';
+      }
+      final firstChar = chunk[startIndex];
+      _mode = (firstChar == '{' || firstChar == '`')
+          ? _StreamMode.json
+          : _StreamMode.plainText;
+    }
+
+    if (_mode == _StreamMode.plainText) {
+      if (!_plainMarkerReached) {
+        _plainTextBuffer.write(
+          startIndex == 0 ? chunk : chunk.substring(startIndex),
+        );
+        final full = _plainTextBuffer.toString();
+        final metaIdx = full.indexOf(_metaOpenMarker);
+        final abstainIdx = full.indexOf(_abstainOpenMarker);
+        final markerIdx = _earliestPositive(metaIdx, abstainIdx);
+        if (markerIdx >= 0) {
+          _plainMarkerReached = true;
+          final beforeMarker = full.substring(0, markerIdx);
+          _plainTextBuffer
+            ..clear()
+            ..write(beforeMarker);
+        }
+      }
+      return currentPreview;
+    }
+
+    if (_phase == _ExtractPhase.finishedReply) {
+      return currentPreview;
+    }
+
+    for (var i = startIndex; i < chunk.length; i++) {
       final ch = chunk[i];
       if (_phase == _ExtractPhase.finishedReply) {
         break;
@@ -114,6 +162,20 @@ final class StreamingReplyExtractor {
 
   /// Current sanitized human-readable reply text extracted so far.
   String get currentPreview {
+    if (_mode == _StreamMode.plainText) {
+      if (_plainTextBuffer.isEmpty) return '';
+      var text = _plainTextBuffer.toString();
+      if (!_plainMarkerReached) {
+        text = _stripTrailingPartialMarker(text);
+      }
+      text = text.replaceAll(_completedCitationTag, '');
+      if (!_plainMarkerReached) {
+        text = text.replaceFirst(_trailingIncompleteTag, '');
+      }
+      text = text.replaceAll(_multiHorizontalSpace, ' ');
+      return _plainMarkerReached ? text.trim() : text.trimLeft();
+    }
+
     if (_rawReplyBuffer.isEmpty) return '';
     var text = _rawReplyBuffer.toString();
     text = text.replaceAll(_completedCitationTag, '');
@@ -122,6 +184,23 @@ final class StreamingReplyExtractor {
     }
     text = text.replaceAll(_multiHorizontalSpace, ' ');
     return text.trimLeft();
+  }
+
+  static int _earliestPositive(int a, int b) {
+    if (a < 0) return b;
+    if (b < 0) return a;
+    return a < b ? a : b;
+  }
+
+  static String _stripTrailingPartialMarker(String text) {
+    final ltIndex = text.lastIndexOf('<');
+    if (ltIndex < 0) return text;
+    final tail = text.substring(ltIndex);
+    if (_metaOpenMarker.startsWith(tail) ||
+        _abstainOpenMarker.startsWith(tail)) {
+      return text.substring(0, ltIndex);
+    }
+    return text;
   }
 
   void _consumeKeyChar(String ch) {
@@ -247,6 +326,12 @@ final class StreamingReplyExtractor {
   static bool _isWhitespace(String ch) {
     return ch == ' ' || ch == '\n' || ch == '\r' || ch == '\t';
   }
+}
+
+enum _StreamMode {
+  undecided,
+  plainText,
+  json,
 }
 
 enum _ExtractPhase {

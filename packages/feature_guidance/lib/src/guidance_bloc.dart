@@ -11,7 +11,7 @@ import 'guidance_state.dart';
 final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
   GuidanceBloc({
     required AnswerNarrativeUseCase answerNarrative,
-    this.streamEmitThrottle = const Duration(milliseconds: 40),
+    this.streamEmitThrottle = const Duration(milliseconds: 20),
   })  : _answerNarrative = answerNarrative,
         super(const GuidanceIdle()) {
     on<NarrativeSubmitted>(_onNarrativeSubmitted);
@@ -37,7 +37,10 @@ final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
       ),
     );
     await _runPipeline(
-      query: NarrativeQuery(userText: event.userText),
+      query: NarrativeQuery(
+        userText: event.userText,
+        speedProfile: event.speedProfile,
+      ),
       deviceStatus: event.deviceStatus,
       turnCount: 1,
       priorState: const GuidanceIdle(),
@@ -77,6 +80,7 @@ final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
         alreadyShownCardIds: prior.shownCardIds,
         continuationPivotPassageId: prior.continuationPivotPassageId,
         explicitIntent: event.explicitIntent,
+        speedProfile: event.speedProfile,
       ),
       deviceStatus: event.deviceStatus,
       turnCount: nextTurn,

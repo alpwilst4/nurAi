@@ -9,10 +9,12 @@ final class NarrativeSubmitted extends GuidanceEvent {
   const NarrativeSubmitted({
     required this.userText,
     required this.deviceStatus,
+    this.speedProfile = ResponseSpeedProfile.medium,
   });
 
   final String userText;
   final DeviceRuntimeStatus deviceStatus;
+  final ResponseSpeedProfile speedProfile;
 }
 
 final class FollowUpSubmitted extends GuidanceEvent {
@@ -20,11 +22,13 @@ final class FollowUpSubmitted extends GuidanceEvent {
     required this.followUpText,
     required this.deviceStatus,
     this.explicitIntent,
+    this.speedProfile = ResponseSpeedProfile.medium,
   });
 
   final String followUpText;
   final DeviceRuntimeStatus deviceStatus;
   final FollowUpIntent? explicitIntent;
+  final ResponseSpeedProfile speedProfile;
 }
 
 final class GuidanceSessionCleared extends GuidanceEvent {

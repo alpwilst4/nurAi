@@ -168,6 +168,7 @@ final class AnswerNarrativeUseCase {
     );
     final parallelReferences = await _hydrateParallelReferences(
       verifiedCitations: verifiedCitations,
+      speedProfile: query.speedProfile,
     );
 
     final request = GroundedResponseRequest(
@@ -181,6 +182,7 @@ final class AnswerNarrativeUseCase {
       onPartialReply: onPartialReply,
       glossaryContext: glossaryContext,
       parallelReferenceExcerpts: parallelReferences,
+      speedProfile: query.speedProfile,
     );
 
     // Stage 5: LSP Device Routing with automatic safe fallback to EditorCardOnlyResponder.
@@ -399,13 +401,25 @@ final class AnswerNarrativeUseCase {
 
   Future<Map<String, AlignedTranslation>> _hydrateParallelReferences({
     required List<VerifiedCitation> verifiedCitations,
+    required ResponseSpeedProfile speedProfile,
   }) async {
     final alignment = _passageAlignment;
     if (alignment == null) return const <String, AlignedTranslation>{};
 
+    final maxLookups = switch (speedProfile) {
+      ResponseSpeedProfile.instant => 1,
+      ResponseSpeedProfile.medium => 2,
+      ResponseSpeedProfile.high => 3,
+    };
+
     final references = <String, AlignedTranslation>{};
-    for (final c in verifiedCitations.take(3)) {
-      final isTurkish = c.passage.id.value.startsWith('TR-');
+    for (final c in verifiedCitations.take(maxLookups)) {
+      final idValue = c.passage.id.value;
+      final isTurkish =
+          idValue.startsWith('TR-') || idValue.startsWith('SYN-TR-');
+      if (speedProfile == ResponseSpeedProfile.instant && isTurkish) {
+        continue;
+      }
       final preferredTargetLang = isTurkish ? 'ar' : 'tr';
       final res = await alignment.getHighConfidenceParallelPassages(
         sourcePassageId: c.passage.id,
@@ -415,7 +429,7 @@ final class AnswerNarrativeUseCase {
       if (res
           case Success<List<AlignedTranslation>, DomainFailure>(:final value)) {
         if (value.isNotEmpty) {
-          references[c.passage.id.value] = value.first;
+          references[idValue] = value.first;
         }
       }
     }

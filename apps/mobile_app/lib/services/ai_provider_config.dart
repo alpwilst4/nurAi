@@ -113,9 +113,9 @@ final class AiProviderSettings {
   static String byokModelForTier(ByokVendor vendor, ChatModelTier tier) {
     return switch (vendor) {
       ByokVendor.gemini => switch (tier) {
-          ChatModelTier.instant => 'gemini-2.5-flash-lite',
-          ChatModelTier.medium => 'gemini-2.5-flash',
-          ChatModelTier.high => 'gemini-2.5-pro',
+          ChatModelTier.instant => 'gemini-3.5-flash-lite',
+          ChatModelTier.medium => 'gemini-flash-lite-latest',
+          ChatModelTier.high => 'gemini-3.1-flash-lite',
         },
       ByokVendor.openAi => switch (tier) {
           ChatModelTier.instant => 'gpt-4.1-mini',

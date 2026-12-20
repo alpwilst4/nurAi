@@ -68,6 +68,7 @@ class GuidancePage extends StatefulWidget {
     this.isCloudProxyConfigured = false,
     this.pendingPromptListenable,
     this.isActiveTab = true,
+    this.onWarmUpCloudProxy,
   });
 
   final void Function({
@@ -90,6 +91,7 @@ class GuidancePage extends StatefulWidget {
   final bool isCloudProxyConfigured;
   final ValueListenable<String?>? pendingPromptListenable;
   final bool isActiveTab;
+  final VoidCallback? onWarmUpCloudProxy;
 
   @override
   State<GuidancePage> createState() => _GuidancePageState();
@@ -212,6 +214,22 @@ class _GuidancePageState extends State<GuidancePage>
   ChatModelTier get _currentModelTier =>
       widget.aiProviderController?.value.modelTier ?? _localModelTierFallback;
 
+  ResponseSpeedProfile get _currentSpeedProfile => switch (_currentModelTier) {
+        ChatModelTier.instant => ResponseSpeedProfile.instant,
+        ChatModelTier.medium => ResponseSpeedProfile.medium,
+        ChatModelTier.high => ResponseSpeedProfile.high,
+      };
+
+  bool _didWarmUpProxy = false;
+
+  void _maybeWarmUpCloudProxy() {
+    if (_didWarmUpProxy || !widget.isActiveTab) return;
+    final cb = widget.onWarmUpCloudProxy;
+    if (cb == null) return;
+    _didWarmUpProxy = true;
+    cb();
+  }
+
   void _selectModelTier(ChatModelTier tier) {
     _dismissKeyboard();
     final controller = widget.aiProviderController;
@@ -241,7 +259,9 @@ class _GuidancePageState extends State<GuidancePage>
     widget.aiProviderController?.addListener(_onProviderChanged);
     widget.pendingPromptListenable?.addListener(_onPendingPromptChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _consumePendingPrompt();
+      if (!mounted) return;
+      _consumePendingPrompt();
+      _maybeWarmUpCloudProxy();
     });
   }
 
@@ -252,6 +272,9 @@ class _GuidancePageState extends State<GuidancePage>
         !widget.isActiveTab &&
         (_isListeningVoice || _voiceStatusMessage != null)) {
       unawaited(_stopVoiceInput(clearStatus: true));
+    }
+    if (!oldWidget.isActiveTab && widget.isActiveTab) {
+      _maybeWarmUpCloudProxy();
     }
     if (oldWidget.pendingPromptListenable != widget.pendingPromptListenable) {
       oldWidget.pendingPromptListenable?.removeListener(_onPendingPromptChanged);
@@ -882,6 +905,7 @@ class _GuidancePageState extends State<GuidancePage>
           NarrativeSubmitted(
             userText: trimmed,
             deviceStatus: _effectiveDeviceStatus,
+            speedProfile: _currentSpeedProfile,
           ),
         );
     _scrollToBottom();
@@ -925,6 +949,7 @@ class _GuidancePageState extends State<GuidancePage>
           followUpText: text,
           deviceStatus: _effectiveDeviceStatus,
           explicitIntent: explicitIntent,
+          speedProfile: _currentSpeedProfile,
         ),
       );
     } else {
@@ -932,6 +957,7 @@ class _GuidancePageState extends State<GuidancePage>
         NarrativeSubmitted(
           userText: text,
           deviceStatus: _effectiveDeviceStatus,
+          speedProfile: _currentSpeedProfile,
         ),
       );
     }
@@ -1888,27 +1914,10 @@ class _GuidancePageState extends State<GuidancePage>
             if (paragraphs.isEmpty)
               const _StreamingCursor()
             else
-              for (var i = 0; i < paragraphs.length; i++) ...<Widget>[
-                if (i == paragraphs.length - 1)
-                  Text.rich(
-                    TextSpan(
-                      style: bodyStyle,
-                      children: <InlineSpan>[
-                        TextSpan(text: paragraphs[i]),
-                        const WidgetSpan(
-                          alignment: PlaceholderAlignment.middle,
-                          child: Padding(
-                            padding: EdgeInsets.only(left: 3),
-                            child: _StreamingCursor(),
-                          ),
-                        ),
-                      ],
-                    ),
-                  )
-                else
-                  Text(paragraphs[i], style: bodyStyle),
-                if (i < paragraphs.length - 1) const SizedBox(height: 10),
-              ],
+              _SmoothStreamingReplyView(
+                targetText: cleaned,
+                bodyStyle: bodyStyle,
+              ),
           ],
         ),
       ),
@@ -3015,6 +3024,125 @@ class _VoiceLevelBars extends StatelessWidget {
             ),
         ],
       ),
+    );
+  }
+}
+
+class _SmoothStreamingReplyView extends StatefulWidget {
+  const _SmoothStreamingReplyView({
+    required this.targetText,
+    required this.bodyStyle,
+  });
+
+  final String targetText;
+  final TextStyle? bodyStyle;
+
+  @override
+  State<_SmoothStreamingReplyView> createState() =>
+      _SmoothStreamingReplyViewState();
+}
+
+class _SmoothStreamingReplyViewState extends State<_SmoothStreamingReplyView> {
+  Timer? _paceTimer;
+  int _visibleLength = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncTarget();
+  }
+
+  @override
+  void didUpdateWidget(covariant _SmoothStreamingReplyView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.targetText != oldWidget.targetText) {
+      _syncTarget();
+    }
+  }
+
+  @override
+  void dispose() {
+    _paceTimer?.cancel();
+    super.dispose();
+  }
+
+  void _syncTarget() {
+    final targetLen = widget.targetText.length;
+    if (targetLen < _visibleLength) {
+      _visibleLength = targetLen;
+    }
+    if (targetLen <= _visibleLength) {
+      _paceTimer?.cancel();
+      _paceTimer = null;
+      return;
+    }
+    // Never fall too far behind if huge bursts arrive.
+    if (targetLen - _visibleLength > 240) {
+      _visibleLength = targetLen - 120;
+    }
+    _paceTimer ??= Timer.periodic(const Duration(milliseconds: 16), (_) {
+      if (!mounted) {
+        _paceTimer?.cancel();
+        _paceTimer = null;
+        return;
+      }
+      final len = widget.targetText.length;
+      final remaining = len - _visibleLength;
+      if (remaining <= 0) {
+        _paceTimer?.cancel();
+        _paceTimer = null;
+        return;
+      }
+      final step = remaining > 60
+          ? 12
+          : remaining > 24
+              ? 6
+              : 3;
+      setState(() {
+        _visibleLength =
+            (_visibleLength + step) > len ? len : (_visibleLength + step);
+      });
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final safeLen = _visibleLength.clamp(0, widget.targetText.length);
+    final display = safeLen == 0
+        ? widget.targetText
+        : widget.targetText.substring(0, safeLen);
+    final paragraphs = display
+        .split(RegExp(r'\n\s*\n'))
+        .map((p) => p.trim())
+        .where((p) => p.isNotEmpty)
+        .toList(growable: false);
+    if (paragraphs.isEmpty) return const _StreamingCursor();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        for (var i = 0; i < paragraphs.length; i++) ...<Widget>[
+          if (i == paragraphs.length - 1)
+            Text.rich(
+              TextSpan(
+                style: widget.bodyStyle,
+                children: <InlineSpan>[
+                  TextSpan(text: paragraphs[i]),
+                  const WidgetSpan(
+                    alignment: PlaceholderAlignment.middle,
+                    child: Padding(
+                      padding: EdgeInsets.only(left: 3),
+                      child: _StreamingCursor(),
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else
+            Text(paragraphs[i], style: widget.bodyStyle),
+          if (i < paragraphs.length - 1) const SizedBox(height: 10),
+        ],
+      ],
     );
   }
 }

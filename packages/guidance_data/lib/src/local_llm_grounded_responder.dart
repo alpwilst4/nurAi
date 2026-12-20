@@ -65,8 +65,11 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
       '- IZINLI_PASAJLAR içinde Arapça veya İngilizce bir eser pasajı yer alıyorsa (ör. Sîre-i Zâtiye, İşârâtü\'l-İ\'câz, Gleams of Truth), anlamını kullanıcının sorduğu dilde (Türkçe sorulduysa sıcak ve açık Türkçeyle) aktar.\n'
       '- Risale-i Nur dışından modern psikoloji/terapi tekniği (nefes egzersizi, meditasyon, BDT, terapist), dış filozof/kitap, '
       'tıbbî/ilaç tavsiyesi veya bağlayıcı kişisel fetva ("boşanmalısın", "nikâhın düştü", "kesinlikle günah", "bence şöyle yapmalısın") ekleme.\n'
-      '- Yalnızca şu geçerli JSON nesnesini döndür (başka metin veya markdown kodu ekleme; "reply" anahtarını ilk sırada yaz):\n'
-      '{"reply":"samimi, çok paragraflı Türkçe sohbet cevabı","detected_theme_codes":["tema"],"cited_passage_ids":["PASAJ_ID"],"abstain":false}';
+      'ÇIKTI BİÇİMİ (ÇOK ÖNEMLİ — İLK KELİMEDEN İTİBAREN CANLI AKIŞ):\n'
+      '- Cevabını JSON içine alma ve markdown kod bloğu kullanma; doğrudan ilk kelimeden itibaren samimi Türkçe paragrafları düz metin olarak yaz.\n'
+      '- Paragraflar bittikten sonra en son satıra yalnızca şu tek satır etiketi ekle:\n'
+      '<NURAI_META>{"detected_theme_codes":["tema"],"cited_passage_ids":["PASAJ_ID"],"abstain":false}</NURAI_META>\n'
+      '- Verilen pasajlar soruyu hiç desteklemiyorsa yalnızca şunu yaz: <NURAI_ABSTAIN/>';
 
   @override
   Future<Result<GroundedAnswer, DomainFailure>> composeAnswer(
@@ -90,8 +93,37 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
     ConversationalInferenceEnginePort engine,
     GroundedResponseRequest request,
   ) async {
+    final (maxPassages, passageCharCap, maxGlossary, maxParallels, targetMaxTokens) =
+        switch (request.speedProfile) {
+      ResponseSpeedProfile.instant => (
+          4,
+          1100,
+          6,
+          1,
+          conversationalMaxOutputTokens < 650
+              ? conversationalMaxOutputTokens
+              : 650,
+        ),
+      ResponseSpeedProfile.medium => (
+          5,
+          1500,
+          8,
+          2,
+          conversationalMaxOutputTokens < 900
+              ? conversationalMaxOutputTokens
+              : 900,
+        ),
+      ResponseSpeedProfile.high => (
+          conversationalMaxPassages,
+          2100,
+          10,
+          3,
+          conversationalMaxOutputTokens,
+        ),
+    };
+
     final topCitations = request.verifiedCitations
-        .take(conversationalMaxPassages)
+        .take(maxPassages)
         .toList(growable: false);
 
     final topicAnchor = (request.anchorUserText ?? request.userText).trim();
@@ -117,6 +149,9 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
       topCitations: topCitations,
       glossaryContext: request.glossaryContext,
       parallelReferenceExcerpts: request.parallelReferenceExcerpts,
+      passageCharCap: passageCharCap,
+      maxGlossary: maxGlossary,
+      maxParallels: maxParallels,
     );
 
     final temperature =
@@ -132,7 +167,7 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
       rawOutput = await engine.generateConversationalJsonStream(
         systemInstruction: warmCompanionSystemPrompt,
         promptPayload: payload,
-        maxOutputTokens: conversationalMaxOutputTokens,
+        maxOutputTokens: targetMaxTokens,
         temperature: temperature,
         onRawDelta: (rawDelta) {
           if (suppressedBySafety || rawDelta.isEmpty) return;
@@ -155,7 +190,7 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
       rawOutput = await engine.generateConversationalJson(
         systemInstruction: warmCompanionSystemPrompt,
         promptPayload: payload,
-        maxOutputTokens: conversationalMaxOutputTokens,
+        maxOutputTokens: targetMaxTokens,
         temperature: temperature,
       );
     }
@@ -479,28 +514,33 @@ ws ::= [ \\t\\n]*
     required List<VerifiedCitation> topCitations,
     required List<LexiconEntry> glossaryContext,
     required Map<String, AlignedTranslation> parallelReferenceExcerpts,
+    int passageCharCap = conversationalMaxPassageContextChars,
+    int maxGlossary = 10,
+    int maxParallels = 3,
   }) {
     final glossaryLines = glossaryContext
-        .take(10)
+        .take(maxGlossary)
         .map((e) => '- ${e.headword}: ${e.shortGloss}')
         .toList(growable: false);
     final parallelLines = <String>[];
-    for (final c in topCitations.take(3)) {
-      final aligned = parallelReferenceExcerpts[c.passage.id.value];
-      if (aligned == null) continue;
-      final excerpt = _truncatePassageExcerpt(
-        aligned.targetText,
-        maxChars: maxParallelExcerptChars,
-      );
-      final langLabel = aligned.targetLangCode.toUpperCase();
-      final statusLabel =
-          aligned.approvalStatus == AlignmentApprovalStatus.approved
-              ? 'onaylı'
-              : 'yüksek güvenli paralel';
-      parallelLines.add(
-        '[${c.passage.id.value} · $langLabel · $statusLabel]: $excerpt',
-      );
-      if (parallelLines.length >= 3) break;
+    if (maxParallels > 0) {
+      for (final c in topCitations.take(maxParallels)) {
+        final aligned = parallelReferenceExcerpts[c.passage.id.value];
+        if (aligned == null) continue;
+        final excerpt = _truncatePassageExcerpt(
+          aligned.targetText,
+          maxChars: maxParallelExcerptChars,
+        );
+        final langLabel = aligned.targetLangCode.toUpperCase();
+        final statusLabel =
+            aligned.approvalStatus == AlignmentApprovalStatus.approved
+                ? 'onaylı'
+                : 'yüksek güvenli paralel';
+        parallelLines.add(
+          '[${c.passage.id.value} · $langLabel · $statusLabel]: $excerpt',
+        );
+        if (parallelLines.length >= maxParallels) break;
+      }
     }
 
     String assemble({
@@ -547,7 +587,7 @@ ws ::= [ \\t\\n]*
     }
 
     var passageCount = topCitations.length;
-    var charCap = conversationalMaxPassageContextChars;
+    var charCap = passageCharCap;
     var activeGlossary = List<String>.from(glossaryLines);
     var activeParallels = List<String>.from(parallelLines);
 
@@ -621,7 +661,89 @@ ws ::= [ \\t\\n]*
     return trimmed;
   }
 
-  _ParsedModelOutput? _parseConversationalOrClaims(String rawJson) {
+  static final RegExp _inlinePassageIdRegex = RegExp(
+    r'\[((?:TR|AR|EN|SYN)-[A-Z0-9-]+)\]',
+  );
+
+  _ParsedModelOutput? _parseConversationalOrClaims(String rawOutput) {
+    final trimmed = rawOutput.trim();
+    if (trimmed.isEmpty) return null;
+
+    if (trimmed.contains('<NURAI_ABSTAIN')) {
+      return const _ParsedModelOutput(abstain: true, claims: <CandidateClaim>[]);
+    }
+
+    final metaIdx = trimmed.indexOf('<NURAI_META>');
+    if (metaIdx >= 0) {
+      final replyText = trimmed
+          .substring(0, metaIdx)
+          .replaceAll(_inlinePassageIdRegex, '')
+          .trim();
+      final afterOpen = trimmed.substring(metaIdx + '<NURAI_META>'.length);
+      final closeIdx = afterOpen.indexOf('</NURAI_META>');
+      final metaJsonRaw =
+          (closeIdx >= 0 ? afterOpen.substring(0, closeIdx) : afterOpen).trim();
+
+      var abstain = false;
+      var citedIds = const <PassageId>[];
+      try {
+        final decoded = jsonDecode(_extractJsonObject(metaJsonRaw));
+        if (decoded is Map<String, Object?>) {
+          abstain = decoded['abstain'] == true;
+          final rawIds = decoded['cited_passage_ids'];
+          if (rawIds is List<Object?>) {
+            citedIds = rawIds
+                .whereType<String>()
+                .where((s) => s.trim().isNotEmpty)
+                .map((s) => PassageId(s.trim()))
+                .toList(growable: false);
+          }
+        }
+      } catch (_) {
+        // Fall back to inline citation extraction below while keeping reply intact.
+      }
+      if (abstain) {
+        return const _ParsedModelOutput(
+          abstain: true,
+          claims: <CandidateClaim>[],
+        );
+      }
+      if (replyText.length < 12) return null;
+      return _ParsedModelOutput(
+        abstain: false,
+        reply: replyText,
+        replyCitedIds: citedIds,
+        claims: const <CandidateClaim>[],
+      );
+    }
+
+    // Legacy JSON / markdown-fenced JSON parsing path.
+    if (trimmed.startsWith('{') || trimmed.startsWith('```')) {
+      return _parseLegacyJsonOutput(trimmed);
+    }
+
+    // Plain-text fallback when a streaming model omits the trailing <NURAI_META> line.
+    if (trimmed.length >= 20) {
+      final inlineIds = _inlinePassageIdRegex
+          .allMatches(trimmed)
+          .map((m) => PassageId(m.group(1)!))
+          .toSet()
+          .toList(growable: false);
+      final cleanedReply = trimmed.replaceAll(_inlinePassageIdRegex, '').trim();
+      if (cleanedReply.length >= 12) {
+        return _ParsedModelOutput(
+          abstain: false,
+          reply: cleanedReply,
+          replyCitedIds: inlineIds,
+          claims: const <CandidateClaim>[],
+        );
+      }
+    }
+
+    return null;
+  }
+
+  _ParsedModelOutput? _parseLegacyJsonOutput(String rawJson) {
     try {
       final decoded = jsonDecode(_extractJsonObject(rawJson));
       if (decoded is! Map<String, Object?>) return null;
