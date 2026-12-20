@@ -28,6 +28,14 @@ enum QueryResponseArchetype {
 
   /// Explanation/simplification of an unclear passage, quote, metaphor, or Ottoman term ("anlamadım", "buradaki ... ne demek?").
   passageClarification,
+
+  /// Pure greeting, how-are-you, gratitude, farewell, or identity turn answered instantly
+  /// with zero corpus/vector/LLM latency and zero citations.
+  socialGreeting,
+
+  /// Broader everyday life, wisdom, or reflection question answered directly in living
+  /// Said Nursî hitabet anchored to Risale-i Nur passages instead of abstaining.
+  everydayConversation,
 }
 
 /// Intent of the current user turn within a Stateless Re-Grounding conversation.

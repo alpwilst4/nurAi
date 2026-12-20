@@ -2164,6 +2164,9 @@ class _GuidancePageState extends State<GuidancePage>
         'Seçki · ${citations.length} Pasaj',
       QueryResponseArchetype.chapterOrWorkStudy => 'Bölüm İncelemesi',
       QueryResponseArchetype.passageClarification => 'Açıklama · Sade Anlatım',
+      QueryResponseArchetype.socialGreeting ||
+      QueryResponseArchetype.everydayConversation =>
+        null,
       _ => switch (responseIntent) {
           FollowUpIntent.elaborate => 'Devam · Derinleştirme',
           FollowUpIntent.moreSources => 'Farklı Kaynaklar',
@@ -2389,8 +2392,10 @@ class _GuidancePageState extends State<GuidancePage>
           ),
         ],
 
-        // 3. One-tap conversational follow-up suggestions
-        if (showQuickFollowUps) ...<Widget>[
+        // 3. One-tap conversational follow-up suggestions (hidden on pure greetings / no-citation turns)
+        if (showQuickFollowUps &&
+            citations.isNotEmpty &&
+            responseArchetype != QueryResponseArchetype.socialGreeting) ...<Widget>[
           const SizedBox(height: 10),
           Wrap(
             spacing: 8,

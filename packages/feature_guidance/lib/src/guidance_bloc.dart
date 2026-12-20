@@ -231,6 +231,20 @@ final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
         );
     }
 
+    // Preserve prior conversation grounding state across pure greetings, gratitude,
+    // or farewells so saying "Teşekkürler" mid-chat never resets active book/passage context.
+    if (archetype == QueryResponseArchetype.socialGreeting ||
+        citations.isEmpty) {
+      return _TrackingSnapshot(
+        anchorThemeCodes: prior.anchorThemeCodes,
+        anchorUserText: prior.anchorUserText,
+        shownPassageIds: prior.shownPassageIds,
+        lastTurnPassageIds: prior.lastTurnPassageIds,
+        shownCardIds: prior.shownCardIds,
+        continuationPivotPassageId: prior.continuationPivotPassageId,
+      );
+    }
+
     final switchedTopic = detectedThemes.isNotEmpty &&
         prior.anchorThemeCodes.isNotEmpty &&
         !detectedThemes.every(prior.anchorThemeCodes.contains);

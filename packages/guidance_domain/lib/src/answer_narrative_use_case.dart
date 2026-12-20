@@ -6,6 +6,7 @@ import 'guidance_models.dart';
 import 'guidance_ports.dart';
 import 'query_archetype_classifier.dart';
 import 'safety_triage_use_case.dart';
+import 'social_greeting_responder.dart';
 import 'work_and_language_target_detector.dart';
 
 /// Main Orchestrator UseCase implementing the 5-stage Closed-World Narrative-to-Risale pipeline
@@ -28,6 +29,8 @@ final class AnswerNarrativeUseCase {
         const WorkAndLanguageTargetDetector(),
     QueryArchetypeClassifier archetypeClassifier =
         const QueryArchetypeClassifier(),
+    SocialGreetingResponder socialGreetingResponder =
+        const SocialGreetingResponder(),
     this.minRetrievalScoreThreshold = 0.25,
   })  : _safetyTriage = safetyTriage,
         _situationGraph = situationGraph,
@@ -41,7 +44,8 @@ final class AnswerNarrativeUseCase {
         _passageAlignment = passageAlignment,
         _intentClassifier = intentClassifier,
         _targetDetector = targetDetector,
-        _archetypeClassifier = archetypeClassifier;
+        _archetypeClassifier = archetypeClassifier,
+        _socialGreetingResponder = socialGreetingResponder;
 
   final SafetyTriageUseCase _safetyTriage;
   final SituationGraphPort _situationGraph;
@@ -56,6 +60,7 @@ final class AnswerNarrativeUseCase {
   final FollowUpIntentClassifier _intentClassifier;
   final WorkAndLanguageTargetDetector _targetDetector;
   final QueryArchetypeClassifier _archetypeClassifier;
+  final SocialGreetingResponder _socialGreetingResponder;
   final double minRetrievalScoreThreshold;
 
   static const int _defaultRetrievalLimit = 8;
@@ -73,6 +78,33 @@ final class AnswerNarrativeUseCase {
       );
     }
 
+    // Stage 1.5: Instant zero-latency greeting / social fast-path (< 1 ms, zero DB/LLM).
+    if (query.explicitIntent == null) {
+      final instantReply = _socialGreetingResponder.tryRespondInstant(
+        userText: query.userText,
+        turnCount: query.turnCount,
+      );
+      if (instantReply != null) {
+        return Success<GroundedAnswer, DomainFailure>(
+          VerifiedBridgeAnswer(
+            detectedThemeCodes: const <String>[],
+            verifiedCitations: const <VerifiedCitation>[],
+            verifiedClaims: const <VerifiedClaim>[],
+            editorCards: const <VerifiedBridgeCard>[],
+            companionReply: instantReply,
+            responseIntent: FollowUpIntent.standard,
+            responseArchetype: QueryResponseArchetype.socialGreeting,
+          ),
+        );
+      }
+    }
+
+    // Strip any leading greeting ("Selamün aleyküm, 2. Mektup...") strictly for retrieval & detection.
+    final strippedText =
+        _socialGreetingResponder.stripLeadingGreeting(query.userText);
+    final effectiveSearchText =
+        strippedText.trim().isNotEmpty ? strippedText : query.userText;
+
     // Stage 2: Stateless Re-Grounding — extract themes fresh from current user text + safe anchor.
     final themesResult = await _situationGraph.getAllThemes();
     if (themesResult
@@ -85,11 +117,11 @@ final class AnswerNarrativeUseCase {
         (themesResult as Success<List<SituationTheme>, DomainFailure>).value;
 
     final freshThemes = await _themeExtractor.extractThemeCodes(
-      userText: query.userText,
+      userText: effectiveSearchText,
       availableThemes: availableThemes,
     );
 
-    final rawTarget = _targetDetector.detect(query.userText);
+    final rawTarget = _targetDetector.detect(effectiveSearchText);
     final hasExplicitWorkOrChapterPivot =
         rawTarget.workIds.isNotEmpty || rawTarget.chapterFilters.isNotEmpty;
 
@@ -99,14 +131,14 @@ final class AnswerNarrativeUseCase {
         hasExplicitWorkOrChapterPivot;
 
     final rawIntent = _intentClassifier.classify(
-      userText: query.userText,
+      userText: effectiveSearchText,
       hasPriorPassages: query.alreadyShownPassageIds.isNotEmpty,
       isNewTopic: isNewTopic,
       explicitIntent: query.explicitIntent,
     );
 
     final archetypeAnalysis = _archetypeClassifier.analyze(
-      userText: query.userText,
+      userText: effectiveSearchText,
       target: rawTarget,
       followUpIntent: rawIntent,
       freshThemeCodes: freshThemes,
@@ -150,12 +182,13 @@ final class AnswerNarrativeUseCase {
                 QueryResponseArchetype.curatedSelection ||
             archetypeAnalysis.archetype ==
                 QueryResponseArchetype.chapterOrWorkStudy)
-        ? query.userText
-        : (query.anchorUserText ?? query.userText);
+        ? effectiveSearchText
+        : (query.anchorUserText ?? effectiveSearchText);
 
     // Stage 3 & 4: Archetype + Intent-aware retrieval + SHA-256 Verbatim Integrity Verification.
     final retrievalResult = await _retrieveVerifiedCitations(
       query: query,
+      effectiveSearchText: effectiveSearchText,
       intent: intent,
       archetypeAnalysis: archetypeAnalysis,
       effectiveTarget: effectiveTarget,
@@ -168,9 +201,54 @@ final class AnswerNarrativeUseCase {
         )) {
       return FailureResult<GroundedAnswer, DomainFailure>(failure);
     }
-    final verifiedCitations =
+    var verifiedCitations =
         (retrievalResult as Success<List<VerifiedCitation>, DomainFailure>)
             .value;
+    var effectiveArchetype = archetypeAnalysis.archetype;
+
+    // For broader everyday life/wisdom questions with zero exact keyword hits,
+    // gracefully fall back to relaxed scoring and then curated wisdom anchors
+    // so the user receives a living Said Nursî hitabet reply rather than a dead abstention.
+    if (verifiedCitations.isEmpty &&
+        intent == FollowUpIntent.standard &&
+        archetypeAnalysis.archetype != QueryResponseArchetype.curatedSelection) {
+      final softRes = await _searchWithFallback(
+        searchQuery: effectiveSearchText,
+        themeCodes: mergedThemes,
+        limit: 4,
+        target: effectiveTarget,
+        minScoreOverride: 0.08,
+      );
+      if (softRes
+          case Success<List<VerifiedCitation>, DomainFailure>(:final value)) {
+        if (value.isNotEmpty) {
+          verifiedCitations = value;
+        }
+      }
+
+      if (verifiedCitations.isEmpty) {
+        final anchorRes = await _hybridSearch.sampleDiversePassages(
+          count: 3,
+          workIds: effectiveTarget.workIds,
+          langCode: effectiveTarget.preferredLangCode,
+          excludePassageIds: query.alreadyShownPassageIds.toSet(),
+          seed: (query.turnCount * 7919) ^ _stableHash(effectiveSearchText),
+        );
+        if (anchorRes
+            case Success<List<VerifiedCitation>, DomainFailure>(:final value)) {
+          final verifiedAnchors =
+              _verifySearchHits(value, minScoreOverride: 0.08);
+          if (verifiedAnchors.isNotEmpty) {
+            verifiedCitations = verifiedAnchors;
+          }
+        }
+      }
+
+      if (verifiedCitations.isNotEmpty &&
+          effectiveArchetype != QueryResponseArchetype.emotionalCompanion) {
+        effectiveArchetype = QueryResponseArchetype.everydayConversation;
+      }
+    }
 
     if (verifiedCitations.isEmpty) {
       if (intent == FollowUpIntent.elaborate ||
@@ -198,8 +276,7 @@ final class AnswerNarrativeUseCase {
     // Fetch dual-reviewed editor bridge cards for matched themes, suppressing already-shown cards
     // on continuation/follow-up turns (and omitting situation cards on curated anthology requests).
     final activeCards = (mergedThemes.isEmpty ||
-            archetypeAnalysis.archetype ==
-                QueryResponseArchetype.curatedSelection)
+            effectiveArchetype == QueryResponseArchetype.curatedSelection)
         ? const <VerifiedBridgeCard>[]
         : (await _situationGraph.getActiveCardsForThemes(mergedThemes)).fold(
             onSuccess: (cards) {
@@ -221,6 +298,8 @@ final class AnswerNarrativeUseCase {
     final glossaryContext = await _hydrateGlossaryContext(
       userText: query.userText,
       verifiedCitations: verifiedCitations,
+      archetype: effectiveArchetype,
+      intent: intent,
       clarificationTargetTerm: archetypeAnalysis.clarificationTargetTerm,
     );
     final parallelReferences = await _hydrateParallelReferences(
@@ -235,7 +314,7 @@ final class AnswerNarrativeUseCase {
       approvedEditorCards: activeCards,
       boundaryNotice: boundaryNotice,
       responseIntent: intent,
-      responseArchetype: archetypeAnalysis.archetype,
+      responseArchetype: effectiveArchetype,
       requestedPassageCount: archetypeAnalysis.requestedPassageCount,
       isMixedSelection: archetypeAnalysis.isMixedSelection,
       clarificationTargetTerm: archetypeAnalysis.clarificationTargetTerm,
@@ -311,6 +390,7 @@ final class AnswerNarrativeUseCase {
   Future<Result<List<VerifiedCitation>, DomainFailure>>
       _retrieveVerifiedCitations({
     required NarrativeQuery query,
+    required String effectiveSearchText,
     required FollowUpIntent intent,
     required QueryArchetypeAnalysis archetypeAnalysis,
     required RetrievalTarget effectiveTarget,
@@ -498,8 +578,8 @@ final class AnswerNarrativeUseCase {
     final searchQuery = (archetypeAnalysis.archetype ==
                 QueryResponseArchetype.passageClarification &&
             archetypeAnalysis.clarificationTargetTerm != null)
-        ? '${archetypeAnalysis.clarificationTargetTerm} ${query.userText}'
-        : query.userText;
+        ? '${archetypeAnalysis.clarificationTargetTerm} $effectiveSearchText'
+        : effectiveSearchText;
     return _searchWithFallback(
       searchQuery: searchQuery,
       themeCodes: mergedThemes,
@@ -514,6 +594,7 @@ final class AnswerNarrativeUseCase {
     required int limit,
     required RetrievalTarget target,
     Set<PassageId> excludePassageIds = const <PassageId>{},
+    double? minScoreOverride,
   }) async {
     final merged = <VerifiedCitation>[];
     final seenIds = <PassageId>{...excludePassageIds};
@@ -544,6 +625,7 @@ final class AnswerNarrativeUseCase {
       }
       final verified = _verifySearchHits(
         (res as Success<List<VerifiedCitation>, DomainFailure>).value,
+        minScoreOverride: minScoreOverride,
       );
       for (final hit in verified) {
         if (seenIds.add(hit.passage.id)) {
@@ -609,10 +691,23 @@ final class AnswerNarrativeUseCase {
   Future<List<LexiconEntry>> _hydrateGlossaryContext({
     required String userText,
     required List<VerifiedCitation> verifiedCitations,
+    required QueryResponseArchetype archetype,
+    required FollowUpIntent intent,
     String? clarificationTargetTerm,
   }) async {
     final lookup = _lexiconLookup;
     if (lookup == null) return const <LexiconEntry>[];
+
+    // Hydrate lexicon definitions ONLY when the user actually asked for clarification,
+    // simplification, or a specific term's meaning — never turn normal hitabet into a dictionary.
+    final wantsLexicon =
+        archetype == QueryResponseArchetype.passageClarification ||
+            intent == FollowUpIntent.simplify ||
+            (clarificationTargetTerm != null &&
+                clarificationTargetTerm.trim().isNotEmpty);
+    if (!wantsLexicon) {
+      return const <LexiconEntry>[];
+    }
 
     final entriesById = <String, LexiconEntry>{};
 
@@ -690,10 +785,14 @@ final class AnswerNarrativeUseCase {
     return Map<String, AlignedTranslation>.unmodifiable(references);
   }
 
-  List<VerifiedCitation> _verifySearchHits(List<VerifiedCitation> raw) {
+  List<VerifiedCitation> _verifySearchHits(
+    List<VerifiedCitation> raw, {
+    double? minScoreOverride,
+  }) {
+    final threshold = minScoreOverride ?? minRetrievalScoreThreshold;
     final verified = <VerifiedCitation>[];
     for (final citation in raw) {
-      if (citation.retrievalScore < minRetrievalScoreThreshold) continue;
+      if (citation.retrievalScore < threshold) continue;
       final check = _integrityVerifier.verifyPassage(citation.passage);
       if (check.isSuccess) {
         verified.add(citation);
