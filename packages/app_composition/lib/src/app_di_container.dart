@@ -103,6 +103,8 @@ final class AppDiContainer {
           themeExtractor: locator<NarrativeThemeExtractorPort>(),
           hybridSearch: locator<HybridSearchPort>(),
           corpusRead: locator<CorpusReadPort>(),
+          lexiconLookup: locator<LexiconLookupPort>(),
+          passageAlignment: locator<PassageAlignmentPort>(),
           integrityVerifier: locator<CitationIntegrityVerifier>(),
           editorCardResponder: locator<GroundedResponderPort>(
             instanceName: 'editorCardOnly',

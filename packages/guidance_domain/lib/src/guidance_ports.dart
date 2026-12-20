@@ -22,6 +22,8 @@ final class GroundedResponseRequest {
     this.responseIntent = FollowUpIntent.standard,
     this.anchorUserText,
     this.onPartialReply,
+    this.glossaryContext = const <LexiconEntry>[],
+    this.parallelReferenceExcerpts = const <String, AlignedTranslation>{},
   });
 
   final String userText;
@@ -35,6 +37,13 @@ final class GroundedResponseRequest {
   /// Optional live preview callback invoked as verified-safe reply text streams in.
   /// Never persisted or fed back as AI context (Stateless Re-Grounding preserved).
   final void Function(String partialReply)? onPartialReply;
+
+  /// Verified Ottoman/Risale glossary entries matched in the query or top passages.
+  final List<LexiconEntry> glossaryContext;
+
+  /// High-confidence parallel AR/TR excerpts keyed by `passageId.value` for meaning
+  /// verification only (citations must still come strictly from [verifiedCitations]).
+  final Map<String, AlignedTranslation> parallelReferenceExcerpts;
 }
 
 /// LSP Port: Both EditorCardOnlyResponder (3-4 GB) and LocalLlmGroundedResponder (6 GB+)

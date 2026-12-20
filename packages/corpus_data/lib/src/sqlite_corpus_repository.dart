@@ -38,6 +38,23 @@ final class SqliteCorpusRepository
     );
   }
 
+  /// Selects the canonical edition per `(work_id, lang_code)` when one exists,
+  /// and otherwise allows display-licensed editions (e.g. AR/EN editions marked
+  /// `is_canonical = 0` in multilingual packs) without duplicating any language.
+  static const String _canonicalPerWorkLangPredicate = '''
+    (
+      e.is_canonical = 1
+      OR NOT EXISTS (
+        SELECT 1 FROM editions e2
+        JOIN rights_matrix r2 ON r2.edition_id = e2.edition_id
+        WHERE e2.work_id = e.work_id
+          AND e2.lang_code = e.lang_code
+          AND e2.is_canonical = 1
+          AND r2.allow_display = 1
+      )
+    )
+  ''';
+
   final Database _db;
   final TurkishTextNormalizer _normalizer;
   final QueryEmbedderPort? _queryEmbedder;
@@ -93,7 +110,7 @@ final class SqliteCorpusRepository
         JOIN passages p ON p.work_id = w.work_id
         JOIN editions e ON e.edition_id = p.edition_id
         JOIN rights_matrix r ON r.edition_id = e.edition_id
-        WHERE r.allow_display = 1 AND e.is_canonical = 1 $langClause
+        WHERE r.allow_display = 1 AND $_canonicalPerWorkLangPredicate $langClause
         GROUP BY w.work_id, e.edition_id
         ORDER BY w.sort_order ASC, w.canonical_title ASC
         ''',
@@ -134,7 +151,7 @@ final class SqliteCorpusRepository
         FROM editions e
         JOIN rights_matrix r ON r.edition_id = e.edition_id
         JOIN passages p ON p.edition_id = e.edition_id
-        WHERE e.work_id = ? AND e.is_canonical = 1 AND r.allow_display = 1
+        WHERE e.work_id = ? AND $_canonicalPerWorkLangPredicate AND r.allow_display = 1
         ''',
         <Object?>[workId],
       );
@@ -185,7 +202,7 @@ final class SqliteCorpusRepository
         JOIN works w ON w.work_id = p.work_id
         JOIN editions e ON e.edition_id = p.edition_id
         JOIN rights_matrix r ON r.edition_id = e.edition_id
-        WHERE p.work_id = ? AND e.is_canonical = 1 AND r.allow_display = 1 $langClause
+        WHERE p.work_id = ? AND $_canonicalPerWorkLangPredicate AND r.allow_display = 1 $langClause
         ORDER BY p.seq_no ASC
         ''',
         args,
@@ -315,15 +332,23 @@ final class SqliteCorpusRepository
     int limit = 5,
     String? langCode,
     Set<PassageId> excludePassageIds = const <PassageId>{},
+    Set<String> workIds = const <String>{},
   }) async {
     try {
       final hasLang = langCode != null && langCode.trim().isNotEmpty;
       final langNorm = hasLang ? langCode.trim().toLowerCase() : null;
       final langClause = hasLang ? 'AND e.lang_code = ?' : '';
-      final fetchLimit = 30 + excludePassageIds.length;
+      final workIdList = workIds
+          .map((w) => w.trim())
+          .where((w) => w.isNotEmpty)
+          .toList(growable: false);
+      final hasWorkFilter = workIdList.isNotEmpty;
+      final workPlaceholders = List<String>.filled(workIdList.length, '?').join(',');
+      final workClause = hasWorkFilter ? 'AND p.work_id IN ($workPlaceholders)' : '';
+      final fetchLimit = 60 + excludePassageIds.length;
       final excludedIdValues = excludePassageIds.map((e) => e.value).toSet();
 
-      // Reciprocal Rank Fusion (k = 60) across Situation-Graph + FTS5/BM25 (with lexicon expansion).
+      // Reciprocal Rank Fusion (k = 60) across Situation-Graph + Two-Tier FTS5 + INT8 Vector.
       const rrfK = 60.0;
       final rrfScores = <String, double>{};
       final passageById = <String, Passage>{};
@@ -345,13 +370,19 @@ final class SqliteCorpusRepository
           JOIN editions e ON e.edition_id = p.edition_id
           JOIN rights_matrix r ON r.edition_id = e.edition_id
           WHERE spl.theme_code IN ($placeholders)
-            AND e.is_canonical = 1
+            AND $_canonicalPerWorkLangPredicate
             AND r.allow_display = 1
+            $workClause
             $langClause
           ORDER BY spl.relevance_rank ASC
           LIMIT ?
           ''',
-          <Object?>[...themeCodes, if (hasLang) langNorm, fetchLimit],
+          <Object?>[
+            ...themeCodes,
+            if (hasWorkFilter) ...workIdList,
+            if (hasLang) langNorm,
+            fetchLimit,
+          ],
         );
         for (var i = 0; i < themeRows.length; i++) {
           final passage = _mapPassage(themeRows[i]);
@@ -362,31 +393,91 @@ final class SqliteCorpusRepository
         }
       }
 
-      // Signal 2: Lexicon-expanded FTS5 BM25 search
-      final expandedTerms = _expandTokensWithLexicon(query);
-      if (expandedTerms.isNotEmpty) {
-        final ftsExpr = expandedTerms.map((t) => '"$t"*').join(' OR ');
-        final ftsRows = _db.select(
+      // Signal 2A: High-precision multi-term AND + chapter-path weighted FTS5
+      final coreTerms = _normalizer.tokenizeCoreTerms(query).toList()
+        ..sort((a, b) => b.length.compareTo(a.length));
+      final uniquePrefixTerms = <String>[];
+      for (final term in coreTerms) {
+        if (term.length < 3) continue;
+        final isSubVariant = uniquePrefixTerms.any(
+          (kept) => term.startsWith(kept) || kept.startsWith(term),
+        );
+        if (!isSubVariant) {
+          uniquePrefixTerms.add(term);
+        }
+        if (uniquePrefixTerms.length >= 4) break;
+      }
+
+      if (uniquePrefixTerms.length >= 2) {
+        final andExpr = uniquePrefixTerms.map((t) => '"$t"*').join(' AND ');
+        final andRows = _db.select(
           '''
           SELECT
             p.*,
             w.canonical_title,
             e.publisher_name,
-            bm25(passages_fts) AS rank_score
+            bm25(passages_fts, 0.0, 4.0, 1.0) AS rank_score
           FROM passages_fts f
           JOIN passages p ON p.passage_id = f.passage_id
           JOIN works w ON w.work_id = p.work_id
           JOIN editions e ON e.edition_id = p.edition_id
           JOIN rights_matrix r ON r.edition_id = e.edition_id
           WHERE passages_fts MATCH ?
-            AND e.is_canonical = 1
+            AND $_canonicalPerWorkLangPredicate
             AND r.allow_display = 1
             AND r.allow_fts_index = 1
+            $workClause
             $langClause
           ORDER BY rank_score ASC
           LIMIT ?
           ''',
-          <Object?>[ftsExpr, if (hasLang) langNorm, fetchLimit],
+          <Object?>[
+            andExpr,
+            if (hasWorkFilter) ...workIdList,
+            if (hasLang) langNorm,
+            fetchLimit,
+          ],
+        );
+
+        for (var i = 0; i < andRows.length; i++) {
+          final passage = _mapPassage(andRows[i]);
+          passageById[passage.id.value] = passage;
+          rrfScores[passage.id.value] =
+              (rrfScores[passage.id.value] ?? 0.0) + (30.0 / (rrfK + i + 1));
+        }
+      }
+
+      // Signal 2B: Bidirectional lexicon-expanded FTS5 OR search (chapter-weighted BM25)
+      final expandedTerms = _expandTokensWithLexicon(query);
+      if (expandedTerms.isNotEmpty) {
+        final ftsExpr = expandedTerms.take(24).map((t) => '"$t"*').join(' OR ');
+        final ftsRows = _db.select(
+          '''
+          SELECT
+            p.*,
+            w.canonical_title,
+            e.publisher_name,
+            bm25(passages_fts, 0.0, 4.0, 1.0) AS rank_score
+          FROM passages_fts f
+          JOIN passages p ON p.passage_id = f.passage_id
+          JOIN works w ON w.work_id = p.work_id
+          JOIN editions e ON e.edition_id = p.edition_id
+          JOIN rights_matrix r ON r.edition_id = e.edition_id
+          WHERE passages_fts MATCH ?
+            AND $_canonicalPerWorkLangPredicate
+            AND r.allow_display = 1
+            AND r.allow_fts_index = 1
+            $workClause
+            $langClause
+          ORDER BY rank_score ASC
+          LIMIT ?
+          ''',
+          <Object?>[
+            ftsExpr,
+            if (hasWorkFilter) ...workIdList,
+            if (hasLang) langNorm,
+            fetchLimit,
+          ],
         );
 
         for (var i = 0; i < ftsRows.length; i++) {
@@ -417,14 +508,16 @@ final class SqliteCorpusRepository
           JOIN rights_matrix r ON r.edition_id = e.edition_id
           WHERE v.embedding_model_rev = ?
             AND v.dimensions = ?
-            AND e.is_canonical = 1
+            AND $_canonicalPerWorkLangPredicate
             AND r.allow_display = 1
             AND r.allow_vector_index = 1
+            $workClause
             $langClause
           ''',
           <Object?>[
             embedder.modelRevision,
             embedder.dimensions,
+            if (hasWorkFilter) ...workIdList,
             if (hasLang) langNorm,
           ],
         );
@@ -445,6 +538,40 @@ final class SqliteCorpusRepository
           passageById[passage.id.value] = passage;
           rrfScores[passage.id.value] =
               (rrfScores[passage.id.value] ?? 0.0) + (20.0 / (rrfK + i + 1));
+        }
+      }
+
+      // Targeted work overview floor: when a user explicitly asks about a work
+      // (e.g. "Ta'lîkât ne anlatıyor?"), top up with opening passages if needed.
+      if (hasWorkFilter && rrfScores.length < limit) {
+        final overviewRows = _db.select(
+          '''
+          SELECT
+            p.*,
+            w.canonical_title,
+            e.publisher_name
+          FROM passages p
+          JOIN works w ON w.work_id = p.work_id
+          JOIN editions e ON e.edition_id = p.edition_id
+          JOIN rights_matrix r ON r.edition_id = e.edition_id
+          WHERE p.work_id IN ($workPlaceholders)
+            AND $_canonicalPerWorkLangPredicate
+            AND r.allow_display = 1
+            $langClause
+          ORDER BY p.seq_no ASC
+          LIMIT ?
+          ''',
+          <Object?>[
+            ...workIdList,
+            if (hasLang) langNorm,
+            limit + excludedIdValues.length,
+          ],
+        );
+        for (var i = 0; i < overviewRows.length; i++) {
+          final passage = _mapPassage(overviewRows[i]);
+          if (rrfScores.containsKey(passage.id.value)) continue;
+          passageById[passage.id.value] = passage;
+          rrfScores[passage.id.value] = (0.55 - (i * 0.01)).clamp(0.30, 0.55);
         }
       }
 
@@ -746,6 +873,119 @@ final class SqliteCorpusRepository
     }
   }
 
+  @override
+  Future<Result<List<AlignedTranslation>, DomainFailure>>
+      getHighConfidenceParallelPassages({
+    required PassageId sourcePassageId,
+    String? targetLangCode,
+    double minConfidence = 0.90,
+  }) async {
+    try {
+      final hasLang = targetLangCode != null && targetLangCode.trim().isNotEmpty;
+      final langNorm = hasLang ? targetLangCode.trim().toLowerCase() : null;
+      final langClause = hasLang ? 'AND te.lang_code = ?' : '';
+      final args = <Object?>[
+        sourcePassageId.value,
+        sourcePassageId.value,
+        minConfidence,
+        if (hasLang) langNorm,
+      ];
+
+      final rows = _db.select(
+        '''
+        SELECT
+          a.alignment_id,
+          CASE
+            WHEN a.source_passage_id = ? THEN a.source_passage_id
+            ELSE a.target_passage_id
+          END AS source_passage_id,
+          CASE
+            WHEN a.source_passage_id = ? THEN a.target_passage_id
+            ELSE a.source_passage_id
+          END AS target_passage_id,
+          a.relation_type,
+          a.confidence_score,
+          a.approval_status,
+          sp.sha256_utf8 AS source_sha,
+          se.lang_code AS source_lang,
+          tp.original_text AS target_text,
+          tp.sha256_utf8 AS target_sha,
+          te.lang_code AS target_lang,
+          te.script_code AS target_script,
+          te.publisher_name AS target_publisher,
+          te.translator_name AS target_translator
+        FROM passage_alignments a
+        JOIN passages sp ON sp.passage_id = CASE
+          WHEN a.source_passage_id = ? THEN a.source_passage_id
+          ELSE a.target_passage_id
+        END
+        JOIN editions se ON se.edition_id = sp.edition_id
+        JOIN passages tp ON tp.passage_id = CASE
+          WHEN a.source_passage_id = ? THEN a.target_passage_id
+          ELSE a.source_passage_id
+        END
+        JOIN editions te ON te.edition_id = tp.edition_id
+        JOIN rights_matrix tr ON tr.edition_id = te.edition_id
+        WHERE (a.source_passage_id = ? OR a.target_passage_id = ?)
+          AND a.approval_status IN ('approved', 'candidate')
+          AND a.confidence_score >= ?
+          AND tr.allow_display = 1
+          $langClause
+        ORDER BY
+          CASE WHEN a.approval_status = 'approved' THEN 0 ELSE 1 END ASC,
+          a.confidence_score DESC,
+          te.lang_code ASC
+        ''',
+        <Object?>[
+          sourcePassageId.value,
+          sourcePassageId.value,
+          sourcePassageId.value,
+          sourcePassageId.value,
+          ...args,
+        ],
+      );
+
+      final aligned = <AlignedTranslation>[];
+      for (final row in rows) {
+        final sourceLang = row['source_lang'] as String;
+        final targetLang = row['target_lang'] as String;
+        final sourceSha = row['source_sha'] as String;
+        final targetSha = row['target_sha'] as String;
+        // R47 Guard: Reject identical text disguised as a different language.
+        if (sourceLang != targetLang && sourceSha == targetSha) {
+          continue;
+        }
+        final statusRaw = (row['approval_status'] as String?) ?? 'candidate';
+        final status = switch (statusRaw) {
+          'approved' => AlignmentApprovalStatus.approved,
+          'rejected' => AlignmentApprovalStatus.rejected,
+          _ => AlignmentApprovalStatus.candidate,
+        };
+        aligned.add(
+          AlignedTranslation(
+            alignmentId: row['alignment_id'] as String,
+            sourcePassageId: PassageId(row['source_passage_id'] as String),
+            targetPassageId: PassageId(row['target_passage_id'] as String),
+            targetLangCode: targetLang,
+            targetScriptCode: row['target_script'] as String,
+            targetText: row['target_text'] as String,
+            publisherName: row['target_publisher'] as String,
+            translatorName: row['target_translator'] as String?,
+            relationType: _parseRelation(row['relation_type'] as String),
+            confidenceScore: (row['confidence_score'] as num).toDouble(),
+            approvalStatus: status,
+          ),
+        );
+      }
+
+      return Success<List<AlignedTranslation>, DomainFailure>(aligned);
+    } catch (e) {
+      return FailureResult<List<AlignedTranslation>, DomainFailure>(
+        CorpusNotFoundFailure('SQLite parallel passage lookup failed: $e'),
+      );
+    }
+  }
+
   AlignmentRelationType _parseRelation(String raw) {
     return switch (raw) {
       '1:n' => AlignmentRelationType.oneToMany,
@@ -761,7 +1001,9 @@ final class SqliteCorpusRepository
 
     final lookupList = expanded.toList(growable: false);
     final placeholders = List<String>.filled(lookupList.length, '?').join(',');
-    final rows = _db.select(
+
+    // Modern TR synonym -> Ottoman headword
+    final headwordRows = _db.select(
       '''
       SELECT DISTINCT l.normalized_headword
       FROM lexicon_synonyms s
@@ -770,12 +1012,31 @@ final class SqliteCorpusRepository
       ''',
       lookupList,
     );
-    for (final row in rows) {
+    for (final row in headwordRows) {
       final hw = (row['normalized_headword'] as String?) ?? '';
       if (hw.length >= 2) expanded.add(hw);
+      if (expanded.length >= 24) break;
     }
 
-    return expanded.toList(growable: false);
+    // Ottoman headword -> modern TR synonyms (bidirectional expansion)
+    if (expanded.length < 24) {
+      final synonymRows = _db.select(
+        '''
+        SELECT DISTINCT s.synonym_normalized
+        FROM lexicon_entries l
+        JOIN lexicon_synonyms s ON s.entry_id = l.entry_id
+        WHERE l.normalized_headword IN ($placeholders)
+        ''',
+        lookupList,
+      );
+      for (final row in synonymRows) {
+        final syn = (row['synonym_normalized'] as String?) ?? '';
+        if (syn.length >= 3 && !syn.contains(' ')) expanded.add(syn);
+        if (expanded.length >= 24) break;
+      }
+    }
+
+    return expanded.take(24).toList(growable: false);
   }
 
   Passage _mapPassage(Row row) {

@@ -152,7 +152,15 @@ final class PackAndModelManager {
           onFailure: FailureResult<String, DomainFailure>.new,
         );
       },
-      onFailure: FailureResult<String, DomainFailure>.new,
+      onFailure: (failure) {
+        if (failure.message.contains('HTTP 404') &&
+            activePackSummary.fileSizeBytes >= 10 * 1024 * 1024) {
+          return Success<String, DomainFailure>(
+            'Külliyat paketiniz güncel (${activePackSummary.packId} · tam külliyat bu sürüme gömülüdür).',
+          );
+        }
+        return FailureResult<String, DomainFailure>(failure);
+      },
     );
   }
 

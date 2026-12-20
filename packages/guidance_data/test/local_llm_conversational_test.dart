@@ -134,4 +134,80 @@ void main() {
       );
     },
   );
+
+  test(
+    'builds wide conversational context (7 passages, glossary, parallel excerpts) within 24,000-char cap',
+    () async {
+      final engine = _FakeConversationalEngine(
+        '{"detected_theme_codes":["hastalik_sabir"],'
+        '"reply":"Bediüzzaman Said Nursî Hazretleri sabır ile ümit kapısını açıyor.",'
+        '"cited_passage_ids":["TR-P-0"],"abstain":false}',
+      );
+      final verifier = const CitationIntegrityVerifier();
+      final longBody = List<String>.filled(450, 'sabır hikmet rahmet').join(' ');
+      final citations = List<VerifiedCitation>.generate(
+        8,
+        (i) => VerifiedCitation(
+          passage: Passage(
+            id: PassageId('TR-P-$i'),
+            editionId: 'ED-TR-$i',
+            workId: 'WORK-$i',
+            workTitle: 'Eser $i',
+            publisherName: 'Test',
+            chapterPath: 'Bölüm $i',
+            seqNo: i + 1,
+            pageRef: 's. ${i + 1}',
+            originalText: longBody,
+            sha256Utf8: verifier.computeUtf8Sha256(longBody),
+            speakerRole: SpeakerRole.author,
+            speakerName: 'Bediüzzaman Said Nursî',
+          ),
+          retrievalScore: 0.9 - (i * 0.02),
+        ),
+      );
+
+      final responder = LocalLlmGroundedResponder(engine: engine);
+      final res = await responder.composeAnswer(
+        GroundedResponseRequest(
+          userText: 'Sabır nedir?',
+          detectedThemeCodes: const <String>['hastalik_sabir'],
+          verifiedCitations: citations,
+          approvedEditorCards: const <VerifiedBridgeCard>[],
+          glossaryContext: const <LexiconEntry>[
+            LexiconEntry(
+              entryId: 'LEX-1',
+              headword: 'tevekkül',
+              shortGloss: 'Sebeplere başvurup sonucu Allah’a bırakmak.',
+              sourceLicense: 'TEST',
+            ),
+          ],
+          parallelReferenceExcerpts: <String, AlignedTranslation>{
+            'TR-P-0': AlignedTranslation(
+              alignmentId: 'ALN-1',
+              sourcePassageId: PassageId('TR-P-0'),
+              targetPassageId: PassageId('AR-P-0'),
+              targetLangCode: 'ar',
+              targetScriptCode: 'Arab',
+              targetText: 'اصبر فإن المرض رحمة وحكمة.',
+              publisherName: 'Test AR',
+              relationType: AlignmentRelationType.oneToOne,
+              confidenceScore: 0.95,
+              approvalStatus: AlignmentApprovalStatus.candidate,
+            ),
+          },
+        ),
+      );
+
+      expect(res.isSuccess, isTrue);
+      final prompt = engine.lastPrompt!;
+      expect(prompt.length, lessThanOrEqualTo(LocalLlmGroundedResponder.maxConversationalPayloadChars));
+      expect(prompt, contains('TR-P-0'));
+      expect(prompt, contains('TR-P-6'));
+      expect(prompt, isNot(contains('TR-P-7')));
+      expect(prompt, contains('SOZLUK_ISTILAHLAR:'));
+      expect(prompt, contains('tevekkül'));
+      expect(prompt, contains('PARALEL_DIL_BAGLAMI'));
+      expect(prompt, contains('اصبر فإن المرض'));
+    },
+  );
 }
