@@ -134,31 +134,64 @@ void main() {
       onSuccess: (items) => items,
       onFailure: (f) => fail(f.message),
     );
-    expect(templates.length, greaterThanOrEqualTo(25));
+    expect(templates.length, greaterThanOrEqualTo(110));
 
+    final seenQuestionIds = <String>{};
+    final seenPassageIds = <String>{};
     for (final t in templates) {
+      expect(seenQuestionIds.add(t.questionId), isTrue,
+          reason: 'Duplicate question_id: ${t.questionId}');
+      expect(seenPassageIds.add(t.passageId.value), isTrue,
+          reason: 'Duplicate passage_id: ${t.passageId.value}');
       expect(t.options.length, 4, reason: t.questionId);
       expect(t.options.map((o) => o.id).toSet().length, 4, reason: t.questionId);
-      expect(t.options.any((o) => o.id == t.correctOptionId), isTrue, reason: t.questionId);
-      expect(t.explanationTr.trim().isNotEmpty, isTrue, reason: t.questionId);
+      expect(t.options.map((o) => o.textTr.trim()).toSet().length, 4,
+          reason: 'Duplicate option text in ${t.questionId}');
+      expect(t.options.any((o) => o.id == t.correctOptionId), isTrue,
+          reason: t.questionId);
+      expect(t.conceptKeys, isNotEmpty, reason: t.questionId);
+      expect(t.explanationTr.trim().length, greaterThanOrEqualTo(25),
+          reason: t.questionId);
     }
 
-    final devDbFile = _findRepoFile('services/corpus-packager/out/dev-tr-ar-en-v1.db');
+    final devDbFile =
+        _findRepoFile('services/corpus-packager/out/dev-tr-ar-en-v1.db');
     if (devDbFile.existsSync()) {
       final db = sqlite3.open(devDbFile.path, mode: OpenMode.readOnly);
       try {
-        final missing = <String>[];
+        final validThemes = db
+            .select('SELECT theme_code FROM situation_themes')
+            .map((r) => r['theme_code'] as String)
+            .toSet();
+        final seenHashes = <String, String>{};
+        final errors = <String>[];
+
         for (final t in templates) {
+          if (!validThemes.contains(t.themeCode)) {
+            errors.add('Invalid theme_code: ${t.questionId} -> ${t.themeCode}');
+          }
           if (t.passageId.value.startsWith('SYN-')) continue;
           final rows = db.select(
-            'SELECT passage_id FROM passages WHERE passage_id = ? LIMIT 1',
+            'SELECT work_id, sha256_utf8 FROM passages WHERE passage_id = ? LIMIT 1',
             <Object?>[t.passageId.value],
           );
           if (rows.isEmpty) {
-            missing.add('${t.questionId} -> ${t.passageId.value}');
+            errors.add('Missing passage_id: ${t.questionId} -> ${t.passageId.value}');
+            continue;
+          }
+          final dbWorkId = rows.first['work_id'] as String;
+          final dbHash = rows.first['sha256_utf8'] as String;
+          if (dbWorkId != t.workId) {
+            errors.add('work_id mismatch: ${t.questionId} (${t.workId} != $dbWorkId)');
+          }
+          final prev = seenHashes[dbHash];
+          if (prev != null) {
+            errors.add('Duplicate sha256_utf8: ${t.questionId} == $prev');
+          } else {
+            seenHashes[dbHash] = t.questionId;
           }
         }
-        expect(missing, isEmpty, reason: 'Missing passage_ids: $missing');
+        expect(errors, isEmpty, reason: errors.join('\n'));
       } finally {
         db.dispose();
       }
