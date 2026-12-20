@@ -74,12 +74,15 @@ class _CorrectAnswerPageState extends State<CorrectAnswerPage>
     return Container(
       color: successBg,
       child: CalmContentFrame(
-        child: SingleChildScrollView(
-          key: const Key('correct_list_view'),
-          padding: layout.pagePadding,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
+        child: Column(
+          children: <Widget>[
+            Expanded(
+              child: SingleChildScrollView(
+                key: const Key('correct_list_view'),
+                padding: layout.pagePadding,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
             const SizedBox(height: 12),
             Center(
               child: SizedBox(
@@ -240,45 +243,68 @@ class _CorrectAnswerPageState extends State<CorrectAnswerPage>
                 ),
               ),
             ],
-            const SizedBox(height: 22),
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: OutlinedButton.icon(
-                    key: const Key('correct_page_read_button'),
-                    onPressed: () => widget.onOpenReader(
-                      workId: q.passage.workId,
-                      initialPassageId: q.passage.id,
-                    ),
-                    icon: const Icon(Icons.menu_book_rounded, size: 18),
-                    label: const Text('Külliyatta Oku'),
-                  ),
+            const SizedBox(height: 8),
+                  ],
                 ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: FilledButton.icon(
-                    key: const Key('correct_page_next_button'),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: successColor,
-                      foregroundColor:
-                          isDark ? const Color(0xFF052E16) : Colors.white,
-                    ),
-                    onPressed: widget.onNext,
-                    icon: Icon(
-                      widget.isLastItem
-                          ? Icons.flag_rounded
-                          : Icons.arrow_forward_rounded,
-                      size: 18,
-                    ),
-                    label: Text(
-                      widget.isLastItem ? 'Oturumu Bitir' : 'Sonraki Soru',
-                    ),
-                  ),
-                ),
-              ],
+              ),
             ),
-            ],
-          ),
+            Container(
+              decoration: BoxDecoration(
+                color: successBg,
+                border: Border(
+                  top: BorderSide(
+                    color: theme.colorScheme.outlineVariant.withValues(alpha: 0.5),
+                  ),
+                ),
+              ),
+              padding: EdgeInsets.symmetric(
+                horizontal: layout.pagePadding.horizontal / 2,
+                vertical: 12,
+              ),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      key: const Key('correct_page_read_button'),
+                      onPressed: () => widget.onOpenReader(
+                        workId: q.passage.workId,
+                        initialPassageId: q.passage.id,
+                      ),
+                      icon: const Icon(Icons.menu_book_rounded, size: 18),
+                      label: const Text(
+                        'Külliyatta Oku',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: FilledButton.icon(
+                      key: const Key('correct_page_next_button'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: successColor,
+                        foregroundColor:
+                            isDark ? const Color(0xFF052E16) : Colors.white,
+                      ),
+                      onPressed: widget.onNext,
+                      icon: Icon(
+                        widget.isLastItem
+                            ? Icons.flag_rounded
+                            : Icons.arrow_forward_rounded,
+                        size: 18,
+                      ),
+                      label: Text(
+                        widget.isLastItem ? 'Oturumu Bitir' : 'Sonraki Soru',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );

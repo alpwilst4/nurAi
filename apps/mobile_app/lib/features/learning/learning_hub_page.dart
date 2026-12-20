@@ -36,7 +36,10 @@ class _LearningHubPageState extends State<LearningHubPage> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      context.read<LearningBloc>().add(const LearningDashboardRequested());
+      final bloc = context.read<LearningBloc>();
+      if (bloc.state.dashboard == null && !bloc.state.isLoadingDashboard) {
+        bloc.add(const LearningDashboardRequested());
+      }
     });
   }
 
@@ -64,7 +67,7 @@ class _LearningHubPageState extends State<LearningHubPage> {
         ),
       ),
     );
-    if (mounted) {
+    if (mounted && bloc.state.activeSession != null) {
       bloc.add(const LearningDashboardRequested());
     }
   }
