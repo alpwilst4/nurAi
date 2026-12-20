@@ -374,6 +374,7 @@ final class SyntheticCorpusRepository
     int limit = 5,
     String? langCode,
     Set<PassageId> excludePassageIds = const <PassageId>{},
+    Set<String> workIds = const <String>{},
   }) async {
     final queryTokens = _normalizer.tokenize(query);
     final expandedTokens = <String>{...queryTokens};
@@ -390,6 +391,7 @@ final class SyntheticCorpusRepository
     final scored = <VerifiedCitation>[];
     for (final passage in _passages) {
       if (excludePassageIds.contains(passage.id)) continue;
+      if (workIds.isNotEmpty && !workIds.contains(passage.workId)) continue;
       final passageTokens = _normalizer.tokenize(
         '${passage.chapterPath} ${passage.originalText}',
       );
@@ -402,6 +404,21 @@ final class SyntheticCorpusRepository
       if (combined > 0.0) {
         scored.add(
           VerifiedCitation(passage: passage, retrievalScore: combined),
+        );
+      }
+    }
+
+    if (workIds.isNotEmpty && scored.isEmpty) {
+      final fallback = _passages
+          .where((p) => workIds.contains(p.workId) && !excludePassageIds.contains(p.id))
+          .toList(growable: false)
+        ..sort((a, b) => a.seqNo.compareTo(b.seqNo));
+      for (var i = 0; i < fallback.length && i < limit; i++) {
+        scored.add(
+          VerifiedCitation(
+            passage: fallback[i],
+            retrievalScore: (0.55 - (i * 0.01)).clamp(0.30, 0.55),
+          ),
         );
       }
     }
@@ -470,6 +487,26 @@ final class SyntheticCorpusRepository
           (a) =>
               a.sourcePassageId == sourcePassageId &&
               a.approvalStatus == AlignmentApprovalStatus.approved &&
+              (targetLangCode == null || a.targetLangCode == targetLangCode),
+        )
+        .toList(growable: false);
+    return Success<List<AlignedTranslation>, DomainFailure>(matches);
+  }
+
+  @override
+  Future<Result<List<AlignedTranslation>, DomainFailure>>
+      getHighConfidenceParallelPassages({
+    required PassageId sourcePassageId,
+    String? targetLangCode,
+    double minConfidence = 0.90,
+  }) async {
+    final matches = _alignments
+        .where(
+          (a) =>
+              (a.sourcePassageId == sourcePassageId ||
+                  a.targetPassageId == sourcePassageId) &&
+              a.approvalStatus != AlignmentApprovalStatus.rejected &&
+              a.confidenceScore >= minConfidence &&
               (targetLangCode == null || a.targetLangCode == targetLangCode),
         )
         .toList(growable: false);

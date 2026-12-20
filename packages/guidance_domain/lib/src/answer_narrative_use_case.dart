@@ -5,6 +5,7 @@ import 'follow_up_intent_classifier.dart';
 import 'guidance_models.dart';
 import 'guidance_ports.dart';
 import 'safety_triage_use_case.dart';
+import 'work_and_language_target_detector.dart';
 
 /// Main Orchestrator UseCase implementing the 5-stage Closed-World Narrative-to-Risale pipeline
 /// with Stateless Re-Grounding, multi-turn deepening, and LSP device-tier routing.
@@ -18,8 +19,12 @@ final class AnswerNarrativeUseCase {
     required GroundedResponderPort editorCardResponder,
     required GroundedResponderPort localLlmResponder,
     CorpusReadPort? corpusRead,
+    LexiconLookupPort? lexiconLookup,
+    PassageAlignmentPort? passageAlignment,
     FollowUpIntentClassifier intentClassifier =
         const FollowUpIntentClassifier(),
+    WorkAndLanguageTargetDetector targetDetector =
+        const WorkAndLanguageTargetDetector(),
     this.minRetrievalScoreThreshold = 0.25,
   })  : _safetyTriage = safetyTriage,
         _situationGraph = situationGraph,
@@ -29,7 +34,10 @@ final class AnswerNarrativeUseCase {
         _editorCardResponder = editorCardResponder,
         _localLlmResponder = localLlmResponder,
         _corpusRead = corpusRead,
-        _intentClassifier = intentClassifier;
+        _lexiconLookup = lexiconLookup,
+        _passageAlignment = passageAlignment,
+        _intentClassifier = intentClassifier,
+        _targetDetector = targetDetector;
 
   final SafetyTriageUseCase _safetyTriage;
   final SituationGraphPort _situationGraph;
@@ -39,8 +47,13 @@ final class AnswerNarrativeUseCase {
   final GroundedResponderPort _editorCardResponder;
   final GroundedResponderPort _localLlmResponder;
   final CorpusReadPort? _corpusRead;
+  final LexiconLookupPort? _lexiconLookup;
+  final PassageAlignmentPort? _passageAlignment;
   final FollowUpIntentClassifier _intentClassifier;
+  final WorkAndLanguageTargetDetector _targetDetector;
   final double minRetrievalScoreThreshold;
+
+  static const int _defaultRetrievalLimit = 8;
 
   Future<Result<GroundedAnswer, DomainFailure>> execute({
     required NarrativeQuery query,
@@ -149,6 +162,14 @@ final class AnswerNarrativeUseCase {
             'külliyat dışındaki psikoloji, felsefe veya diğer eserlerden fikir üretmez.'
         : null;
 
+    final glossaryContext = await _hydrateGlossaryContext(
+      userText: query.userText,
+      verifiedCitations: verifiedCitations,
+    );
+    final parallelReferences = await _hydrateParallelReferences(
+      verifiedCitations: verifiedCitations,
+    );
+
     final request = GroundedResponseRequest(
       userText: query.userText,
       detectedThemeCodes: mergedThemes,
@@ -158,6 +179,8 @@ final class AnswerNarrativeUseCase {
       responseIntent: intent,
       anchorUserText: effectiveAnchorUserText,
       onPartialReply: onPartialReply,
+      glossaryContext: glossaryContext,
+      parallelReferenceExcerpts: parallelReferences,
     );
 
     // Stage 5: LSP Device Routing with automatic safe fallback to EditorCardOnlyResponder.
@@ -242,20 +265,21 @@ final class AnswerNarrativeUseCase {
         }
       }
 
-      final remaining = 5 - combined.length;
+      final remaining = _defaultRetrievalLimit - combined.length;
       if (remaining > 0) {
-        final searchRes = await _hybridSearch.searchPassages(
-          query: effectiveAnchorUserText,
+        final target = _targetDetector.detect(effectiveAnchorUserText);
+        final searchRes = await _searchWithFallback(
+          searchQuery: effectiveAnchorUserText,
           themeCodes: mergedThemes,
           limit: remaining,
-          langCode: 'tr',
+          target: target,
           excludePassageIds: pickedIds,
         );
         if (searchRes
             case Success<List<VerifiedCitation>, DomainFailure>(
               :final value
             )) {
-          combined.addAll(_verifySearchHits(value));
+          combined.addAll(value);
         } else if (combined.isEmpty) {
           return searchRes;
         }
@@ -266,44 +290,136 @@ final class AnswerNarrativeUseCase {
 
     // More-sources mode: exclude all previously shown passages and pull unseen passages on the anchor topic.
     if (intent == FollowUpIntent.moreSources) {
-      final searchRes = await _hybridSearch.searchPassages(
-        query: effectiveAnchorUserText,
+      final target = _targetDetector.detect(effectiveAnchorUserText);
+      return _searchWithFallback(
+        searchQuery: effectiveAnchorUserText,
         themeCodes: mergedThemes,
-        limit: 5,
-        langCode: 'tr',
+        limit: _defaultRetrievalLimit,
+        target: target,
         excludePassageIds: excludedSet,
-      );
-      if (searchRes
-          case FailureResult<List<VerifiedCitation>, DomainFailure>(
-            :final failure
-          )) {
-        return FailureResult<List<VerifiedCitation>, DomainFailure>(failure);
-      }
-      final raw =
-          (searchRes as Success<List<VerifiedCitation>, DomainFailure>).value;
-      return Success<List<VerifiedCitation>, DomainFailure>(
-        _verifySearchHits(raw),
       );
     }
 
-    // Standard mode: regular hybrid search strictly on Turkish canonical editions.
-    final searchResult = await _hybridSearch.searchPassages(
-      query: query.userText,
+    // Standard mode: target-aware hybrid search across all 13,197 passages (TR/AR/EN).
+    final target = _targetDetector.detect(query.userText);
+    return _searchWithFallback(
+      searchQuery: query.userText,
       themeCodes: mergedThemes,
-      limit: 5,
-      langCode: 'tr',
+      limit: _defaultRetrievalLimit,
+      target: target,
     );
-    if (searchResult
-        case FailureResult<List<VerifiedCitation>, DomainFailure>(
-          :final failure
-        )) {
-      return FailureResult<List<VerifiedCitation>, DomainFailure>(failure);
+  }
+
+  Future<Result<List<VerifiedCitation>, DomainFailure>> _searchWithFallback({
+    required String searchQuery,
+    required List<String> themeCodes,
+    required int limit,
+    required RetrievalTarget target,
+    Set<PassageId> excludePassageIds = const <PassageId>{},
+  }) async {
+    final merged = <VerifiedCitation>[];
+    final seenIds = <PassageId>{...excludePassageIds};
+    DomainFailure? firstFailure;
+
+    Future<void> runPass({
+      required Set<String> workIds,
+      required String? langCode,
+    }) async {
+      final needed = limit - merged.length;
+      if (needed <= 0) return;
+      final res = await _hybridSearch.searchPassages(
+        query: searchQuery,
+        themeCodes: themeCodes,
+        limit: needed,
+        langCode: langCode,
+        excludePassageIds: seenIds,
+        workIds: workIds,
+      );
+      if (res
+          case FailureResult<List<VerifiedCitation>, DomainFailure>(
+            :final failure
+          )) {
+        firstFailure ??= failure;
+        return;
+      }
+      final verified = _verifySearchHits(
+        (res as Success<List<VerifiedCitation>, DomainFailure>).value,
+      );
+      for (final hit in verified) {
+        if (seenIds.add(hit.passage.id)) {
+          merged.add(hit);
+        }
+      }
     }
-    final rawCitations =
-        (searchResult as Success<List<VerifiedCitation>, DomainFailure>).value;
-    return Success<List<VerifiedCitation>, DomainFailure>(
-      _verifySearchHits(rawCitations),
+
+    // Pass 1: Work-scoped + preferred language
+    await runPass(workIds: target.workIds, langCode: target.preferredLangCode);
+
+    // Pass 2: If a specific work yielded < 3 hits, try all languages for that work
+    if (target.workIds.isNotEmpty && merged.length < 3) {
+      await runPass(workIds: target.workIds, langCode: null);
+    }
+
+    // Pass 3: If still sparse (< 2 hits), widen to full corpus in preferred language
+    if (target.workIds.isNotEmpty && merged.length < 2) {
+      await runPass(workIds: const <String>{}, langCode: target.preferredLangCode);
+    }
+
+    // Pass 4: Final fallback across all 13,197 passages (TR/AR/EN)
+    if (merged.isEmpty) {
+      await runPass(workIds: const <String>{}, langCode: null);
+    }
+
+    if (merged.isEmpty && firstFailure != null) {
+      return FailureResult<List<VerifiedCitation>, DomainFailure>(firstFailure!);
+    }
+    return Success<List<VerifiedCitation>, DomainFailure>(merged);
+  }
+
+  Future<List<LexiconEntry>> _hydrateGlossaryContext({
+    required String userText,
+    required List<VerifiedCitation> verifiedCitations,
+  }) async {
+    final lookup = _lexiconLookup;
+    if (lookup == null) return const <LexiconEntry>[];
+
+    final combined = StringBuffer(userText);
+    for (final c in verifiedCitations.take(4)) {
+      combined.write(' ');
+      final txt = c.passage.originalText;
+      combined.write(txt.length > 900 ? txt.substring(0, 900) : txt);
+    }
+
+    final res = await lookup.findTermsInText(combined.toString(), limit: 12);
+    return res.fold(
+      onSuccess: List<LexiconEntry>.unmodifiable,
+      onFailure: (_) => const <LexiconEntry>[],
     );
+  }
+
+  Future<Map<String, AlignedTranslation>> _hydrateParallelReferences({
+    required List<VerifiedCitation> verifiedCitations,
+  }) async {
+    final alignment = _passageAlignment;
+    if (alignment == null) return const <String, AlignedTranslation>{};
+
+    final references = <String, AlignedTranslation>{};
+    for (final c in verifiedCitations.take(3)) {
+      final isTurkish = c.passage.id.value.startsWith('TR-');
+      final preferredTargetLang = isTurkish ? 'ar' : 'tr';
+      final res = await alignment.getHighConfidenceParallelPassages(
+        sourcePassageId: c.passage.id,
+        targetLangCode: preferredTargetLang,
+        minConfidence: 0.90,
+      );
+      if (res
+          case Success<List<AlignedTranslation>, DomainFailure>(:final value)) {
+        if (value.isNotEmpty) {
+          references[c.passage.id.value] = value.first;
+        }
+      }
+    }
+    return Map<String, AlignedTranslation>.unmodifiable(references);
   }
 
   List<VerifiedCitation> _verifySearchHits(List<VerifiedCitation> raw) {

@@ -22,7 +22,7 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
     required LocalInferenceEnginePort engine,
     ClosedWorldEntailmentGate? entailmentGate,
     this.maxOutputTokens = 384,
-    this.conversationalMaxOutputTokens = 760,
+    this.conversationalMaxOutputTokens = 1150,
   })  : _engine = engine,
         _entailmentGate = entailmentGate ?? const ClosedWorldEntailmentGate();
 
@@ -32,6 +32,10 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
   final int conversationalMaxOutputTokens;
 
   static const int maxPassageContextChars = 1100;
+  static const int conversationalMaxPassages = 7;
+  static const int conversationalMaxPassageContextChars = 2200;
+  static const int maxConversationalPayloadChars = 24000;
+  static const int maxParallelExcerptChars = 550;
 
   static const String closedWorldSystemPrompt =
       'Sen yalnizca verilen Risale-i Nur pasajlarina dayanan kapali-dunya bir aciklama motorusun. '
@@ -56,6 +60,9 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
       '("Bu dönemde şöyle bakabilirsin...", "İçin daraldığında şöyle yapabilirsin...").\n'
       'KESİN SINIRLAR:\n'
       '- Yalnızca IZINLI_PASAJLAR içindeki pasaj ID\'lerine atıf yap; uydurma ID veya uydurma alıntı yazma.\n'
+      '- SOZLUK_ISTILAHLAR bölümü verilmişse Osmanlıca kavramları o doğrulanmış anlamlara sadık kalarak duru günümüz Türkçesiyle açıkla.\n'
+      '- PARALEL_DIL_BAGLAMI bölümü verilmişse onu yalnızca anlamı teyit etmek için kullan; atıf ID\'si olarak yalnızca IZINLI_PASAJLAR içindeki ID\'leri yaz.\n'
+      '- IZINLI_PASAJLAR içinde Arapça veya İngilizce bir eser pasajı yer alıyorsa (ör. Sîre-i Zâtiye, İşârâtü\'l-İ\'câz, Gleams of Truth), anlamını kullanıcının sorduğu dilde (Türkçe sorulduysa sıcak ve açık Türkçeyle) aktar.\n'
       '- Risale-i Nur dışından modern psikoloji/terapi tekniği (nefes egzersizi, meditasyon, BDT, terapist), dış filozof/kitap, '
       'tıbbî/ilaç tavsiyesi veya bağlayıcı kişisel fetva ("boşanmalısın", "nikâhın düştü", "kesinlikle günah", "bence şöyle yapmalısın") ekleme.\n'
       '- Yalnızca şu geçerli JSON nesnesini döndür (başka metin veya markdown kodu ekleme; "reply" anahtarını ilk sırada yaz):\n'
@@ -83,15 +90,9 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
     ConversationalInferenceEnginePort engine,
     GroundedResponseRequest request,
   ) async {
-    final topCitations =
-        request.verifiedCitations.take(4).toList(growable: false);
-    final evidenceBuffer = StringBuffer();
-    for (final c in topCitations) {
-      final excerpt = _truncatePassageExcerpt(c.passage.originalText);
-      evidenceBuffer.writeln(
-        '[${c.passage.id.value}] (${c.passage.workTitle} · ${c.passage.chapterPath}):\n$excerpt\n',
-      );
-    }
+    final topCitations = request.verifiedCitations
+        .take(conversationalMaxPassages)
+        .toList(growable: false);
 
     final topicAnchor = (request.anchorUserText ?? request.userText).trim();
     final modeDirective = switch (request.responseIntent) {
@@ -110,10 +111,13 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
             'aşağıdaki pasajlarda sunduğu bakış açısını ve bu pasajlardan doğan nazik tavsiyeleri sıcak bir sohbet diliyle paylaş.',
     };
 
-    final payload =
-        '$modeDirective\n\n'
-        'KULLANICI MESAJI:\n${request.userText}\n\n'
-        'IZINLI_PASAJLAR:\n$evidenceBuffer';
+    final payload = _buildBoundedConversationalPayload(
+      modeDirective: modeDirective,
+      userText: request.userText,
+      topCitations: topCitations,
+      glossaryContext: request.glossaryContext,
+      parallelReferenceExcerpts: request.parallelReferenceExcerpts,
+    );
 
     final temperature =
         request.responseIntent == FollowUpIntent.simplify ? 0.3 : 0.45;
@@ -451,17 +455,150 @@ ws ::= [ \\t\\n]*
 ''';
   }
 
-  static String _truncatePassageExcerpt(String text) {
+  static String _truncatePassageExcerpt(
+    String text, {
+    int maxChars = maxPassageContextChars,
+  }) {
     final cleaned = text.trim().replaceAll(RegExp(r'\s+'), ' ');
-    if (cleaned.length <= maxPassageContextChars) {
+    if (cleaned.length <= maxChars) {
       return cleaned;
     }
-    var cutoff = cleaned.substring(0, maxPassageContextChars - 3).trimRight();
+    var cutoff = cleaned.substring(0, maxChars - 3).trimRight();
     final lastSpace = cutoff.lastIndexOf(' ');
     if (lastSpace > 0) {
       cutoff = cutoff.substring(0, lastSpace);
     }
     return '$cutoff...';
+  }
+
+  /// Builds the conversational prompt payload while enforcing [maxConversationalPayloadChars]
+  /// so multi-byte UTF-8 Turkish/Arabic JSON stays safely below the Cloud Run 64 KB cap.
+  static String _buildBoundedConversationalPayload({
+    required String modeDirective,
+    required String userText,
+    required List<VerifiedCitation> topCitations,
+    required List<LexiconEntry> glossaryContext,
+    required Map<String, AlignedTranslation> parallelReferenceExcerpts,
+  }) {
+    final glossaryLines = glossaryContext
+        .take(10)
+        .map((e) => '- ${e.headword}: ${e.shortGloss}')
+        .toList(growable: false);
+    final parallelLines = <String>[];
+    for (final c in topCitations.take(3)) {
+      final aligned = parallelReferenceExcerpts[c.passage.id.value];
+      if (aligned == null) continue;
+      final excerpt = _truncatePassageExcerpt(
+        aligned.targetText,
+        maxChars: maxParallelExcerptChars,
+      );
+      final langLabel = aligned.targetLangCode.toUpperCase();
+      final statusLabel =
+          aligned.approvalStatus == AlignmentApprovalStatus.approved
+              ? 'onaylı'
+              : 'yüksek güvenli paralel';
+      parallelLines.add(
+        '[${c.passage.id.value} · $langLabel · $statusLabel]: $excerpt',
+      );
+      if (parallelLines.length >= 3) break;
+    }
+
+    String assemble({
+      required List<String> passageBlocks,
+      required List<String> glossary,
+      required List<String> parallels,
+    }) {
+      final buf = StringBuffer()
+        ..writeln(modeDirective)
+        ..writeln()
+        ..writeln('KULLANICI MESAJI:')
+        ..writeln(userText)
+        ..writeln()
+        ..writeln('IZINLI_PASAJLAR:');
+      for (final block in passageBlocks) {
+        buf.writeln(block);
+      }
+      if (glossary.isNotEmpty) {
+        buf
+          ..writeln('SOZLUK_ISTILAHLAR:')
+          ..writeln(glossary.join('\n'))
+          ..writeln();
+      }
+      if (parallels.isNotEmpty) {
+        buf
+          ..writeln(
+            'PARALEL_DIL_BAGLAMI (yalnızca anlam teyidi içindir; atıf ID\'si IZINLI_PASAJLAR\'dan alınır):',
+          )
+          ..writeln(parallels.join('\n'))
+          ..writeln();
+      }
+      return buf.toString();
+    }
+
+    List<String> buildPassages(int count, int charCap) {
+      return topCitations
+          .take(count)
+          .map(
+            (c) =>
+                '[${c.passage.id.value}] (${c.passage.workTitle} · ${c.passage.chapterPath}):\n'
+                '${_truncatePassageExcerpt(c.passage.originalText, maxChars: charCap)}\n',
+          )
+          .toList(growable: false);
+    }
+
+    var passageCount = topCitations.length;
+    var charCap = conversationalMaxPassageContextChars;
+    var activeGlossary = List<String>.from(glossaryLines);
+    var activeParallels = List<String>.from(parallelLines);
+
+    var payload = assemble(
+      passageBlocks: buildPassages(passageCount, charCap),
+      glossary: activeGlossary,
+      parallels: activeParallels,
+    );
+
+    if (payload.length > maxConversationalPayloadChars &&
+        activeParallels.isNotEmpty) {
+      activeParallels = <String>[];
+      payload = assemble(
+        passageBlocks: buildPassages(passageCount, charCap),
+        glossary: activeGlossary,
+        parallels: activeParallels,
+      );
+    }
+
+    if (payload.length > maxConversationalPayloadChars &&
+        activeGlossary.isNotEmpty) {
+      activeGlossary = <String>[];
+      payload = assemble(
+        passageBlocks: buildPassages(passageCount, charCap),
+        glossary: activeGlossary,
+        parallels: activeParallels,
+      );
+    }
+
+    while (payload.length > maxConversationalPayloadChars && charCap > 800) {
+      charCap -= 300;
+      payload = assemble(
+        passageBlocks: buildPassages(passageCount, charCap),
+        glossary: activeGlossary,
+        parallels: activeParallels,
+      );
+    }
+
+    while (payload.length > maxConversationalPayloadChars && passageCount > 1) {
+      passageCount -= 1;
+      payload = assemble(
+        passageBlocks: buildPassages(passageCount, charCap),
+        glossary: activeGlossary,
+        parallels: activeParallels,
+      );
+    }
+
+    if (payload.length > maxConversationalPayloadChars) {
+      return payload.substring(0, maxConversationalPayloadChars);
+    }
+    return payload;
   }
 
   static String _extractJsonObject(String raw) {

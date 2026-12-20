@@ -39,6 +39,7 @@ abstract interface class HybridSearchPort {
     int limit = 5,
     String? langCode,
     Set<PassageId> excludePassageIds = const <PassageId>{},
+    Set<String> workIds = const <String>{},
   });
 }
 
@@ -77,5 +78,15 @@ abstract interface class PassageAlignmentPort {
       getApprovedAlignments({
     required PassageId sourcePassageId,
     String? targetLangCode,
+  });
+
+  /// Fetches high-confidence parallel passages (including `candidate` alignments)
+  /// strictly for auxiliary RAG meaning-verification context, enforcing R47
+  /// (never returning identical text disguised as a different language).
+  Future<Result<List<AlignedTranslation>, DomainFailure>>
+      getHighConfidenceParallelPassages({
+    required PassageId sourcePassageId,
+    String? targetLangCode,
+    double minConfidence = 0.90,
   });
 }

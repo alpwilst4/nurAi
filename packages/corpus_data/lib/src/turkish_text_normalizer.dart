@@ -45,6 +45,16 @@ final class TurkishTextNormalizer {
     'kimse', 'yildir', 'etti', 'geceleri', 'icim', 'icimdeki',
   };
 
+  static const Set<String> conversationalFillerTokens = <String>{
+    'anlat', 'anlatiyor', 'anlatir', 'soyle', 'soyluyor', 'soyler',
+    'diyor', 'dedi', 'kitabinda', 'kitabi', 'eserinde', 'eseri',
+    'risalesinde', 'risalesi', 'bolumunde', 'konuda', 'said', 'nursi',
+    'bediuzzaman', 'ustad', 'hazretleri', 'efendi', 'bilgi', 'ver',
+    'acikla', 'ozetle', 'geciyor',
+  };
+
+  static final RegExp _arabicScriptRegex = RegExp(r'[\u0600-\u06FF]');
+
   static const List<(String, String)> _irregularStemPrefixes = <(String, String)>[
     ('sabr', 'sabir'),
     ('sukr', 'sukur'),
@@ -77,6 +87,9 @@ final class TurkishTextNormalizer {
   ];
 
   static List<String> expandTurkishStems(String token) {
+    if (_arabicScriptRegex.hasMatch(token)) {
+      return <String>[token];
+    }
     final variants = <String>[token];
     for (final (prefix, root) in _irregularStemPrefixes) {
       if (token.startsWith(prefix) && !variants.contains(root)) {
@@ -119,6 +132,18 @@ final class TurkishTextNormalizer {
       expanded.addAll(expandTurkishStems(tok));
     }
     return expanded;
+  }
+
+  /// High-precision core tokens for FTS5 AND retrieval: strips conversational filler
+  /// words (e.g. "said", "nursi", "kitabinda", "anlatiyor") only when at least one
+  /// substantive term remains.
+  Set<String> tokenizeCoreTerms(String raw) {
+    final stemmed = tokenizeWithStems(raw);
+    if (stemmed.isEmpty) return const <String>{};
+    final core = stemmed
+        .where((t) => !conversationalFillerTokens.contains(t))
+        .toSet();
+    return core.isNotEmpty ? core : stemmed;
   }
 
   /// Word-boundary + Turkish-stem keyword matcher preventing mid-word false positives

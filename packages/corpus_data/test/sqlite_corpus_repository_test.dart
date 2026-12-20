@@ -176,6 +176,50 @@ void main() {
     expect(secondHits, isNotEmpty);
     expect(secondHits.any((c) => c.passage.id == firstId), isFalse);
   });
+
+  test('unlocks non-canonical AR/EN editions without duplicating canonical TR editions', () async {
+    final worksRes = await repo.listWorks();
+    final works = (worksRes as Success<List<WorkSummary>, DomainFailure>).value;
+    final workLangPairs = works.map((w) => '${w.workId}:${w.langCode}').toList();
+    expect(workLangPairs.length, equals(workLangPairs.toSet().length));
+    expect(works.any((w) => w.langCode == 'tr'), isTrue);
+    expect(works.any((w) => w.langCode == 'ar'), isTrue);
+    expect(works.any((w) => w.langCode == 'en'), isTrue);
+
+    final langsRes = await repo.listAvailableLanguagesForWork('SYN-WORK-01');
+    final langs = (langsRes as Success<List<String>, DomainFailure>).value;
+    expect(langs, containsAll(<String>['tr', 'ar', 'en']));
+
+    final arSearch = await repo.searchPassages(
+      query: 'اليأس',
+      themeCodes: const <String>[],
+      langCode: 'ar',
+      limit: 5,
+    );
+    expect(arSearch.isSuccess, isTrue);
+
+    final scopedSearch = await repo.searchPassages(
+      query: 'mantik olmayan genel soru',
+      themeCodes: const <String>[],
+      workIds: const <String>{'SYN-WORK-01'},
+      langCode: 'tr',
+      limit: 2,
+    );
+    final scopedHits =
+        (scopedSearch as Success<List<VerifiedCitation>, DomainFailure>).value;
+    expect(scopedHits, isNotEmpty);
+    expect(scopedHits.every((c) => c.passage.workId == 'SYN-WORK-01'), isTrue);
+
+    final parallelRes = await repo.getHighConfidenceParallelPassages(
+      sourcePassageId: PassageId('SYN-TR-YEIS-001'),
+      targetLangCode: 'ar',
+      minConfidence: 0.90,
+    );
+    final parallels =
+        (parallelRes as Success<List<AlignedTranslation>, DomainFailure>).value;
+    expect(parallels, isNotEmpty);
+    expect(parallels.first.targetLangCode, equals('ar'));
+  });
 }
 
 String _resolveSyntheticPackPath() {

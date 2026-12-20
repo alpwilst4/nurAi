@@ -17,6 +17,8 @@ import 'package:nurai_mobile/services/edge_worker_http_clients.dart';
 import 'package:nurai_mobile/services/native_device_runtime_bridge.dart';
 import 'package:nurai_mobile/services/on_device_speech_service.dart';
 import 'package:nurai_mobile/services/pack_and_model_manager.dart';
+import 'package:updater_data/updater_data.dart';
+import 'package:updater_domain/updater_domain.dart';
 import 'package:vault_domain/vault_domain.dart';
 
 final class _FakeOnDeviceSpeech implements OnDeviceSpeechInputPort {
@@ -638,4 +640,107 @@ void main() {
       expect(find.byIcon(Icons.mic_none_rounded), findsOneWidget);
     },
   );
+
+  test(
+    'PackAndModelManager treats HTTP 404 as up-to-date only when full corpus pack is embedded',
+    () async {
+      final api404 = ManifestApiClient(
+        manifestBaseUri: Uri.parse('https://example.com'),
+        updateGuard: ManifestUpdateGuard(
+          signatureVerifier: Ed25519SignatureVerifier(),
+        ),
+        client: MockClient((_) async => http.Response('not found', 404)),
+      );
+      final endpoints = AppEndpointsConfig(
+        manifestBaseUri: Uri.parse('https://example.com'),
+        cdnBaseUri: Uri.parse('https://cdn.example.com'),
+        embeddedManifestPublicKeyPem: 'DUMMY-PEM',
+      );
+      final downloader = ChunkedPackDownloader(
+        httpClient: const _NoopRangeClient(),
+        atomicSwapper: const _NoopAtomicSwapper(),
+      );
+
+      final fullManager = PackAndModelManager(
+        endpoints: endpoints,
+        telemetryPort: const _FakeTelemetry(
+          DeviceTelemetrySnapshot(
+            totalRamMb: 6144,
+            availableRamMb: 2048,
+            isMemoryUnderPressure: false,
+            isThermallyThrottled: false,
+            batteryPercent: 80,
+            isLowBattery: false,
+            platform: 'android',
+          ),
+        ),
+        modelsDirectory: Directory.systemTemp,
+        stagingDirectory: Directory.systemTemp,
+        activeCorpusPath: 'embedded',
+        activePackSummary: const InstalledPackSummary(
+          packId: 'dev-tr-ar-en-neural-v3',
+          manifestVersion: 3,
+          langCode: 'tr',
+          embeddingRevisions: {'multilingual-e5-small-int8-256'},
+          sqlitePath: 'embedded',
+          fileSizeBytes: 174 * 1024 * 1024,
+        ),
+        manifestApiClient: api404,
+        packDownloader: downloader,
+      );
+
+      final fullRes = await fullManager.checkAndDownloadCorpusUpdate();
+      expect(fullRes.isSuccess, isTrue);
+      expect(
+        (fullRes as Success<String, DomainFailure>).value,
+        contains('gömülüdür'),
+      );
+
+      final starterManager = PackAndModelManager(
+        endpoints: endpoints,
+        telemetryPort: fullManager.telemetryPort,
+        modelsDirectory: Directory.systemTemp,
+        stagingDirectory: Directory.systemTemp,
+        activeCorpusPath: 'starter',
+        activePackSummary: const InstalledPackSummary(
+          packId: 'starter-v1',
+          manifestVersion: 1,
+          langCode: 'tr',
+          embeddingRevisions: {},
+          sqlitePath: 'starter',
+          fileSizeBytes: 256 * 1024,
+        ),
+        manifestApiClient: api404,
+        packDownloader: downloader,
+      );
+
+      final starterRes = await starterManager.checkAndDownloadCorpusUpdate();
+      expect(starterRes.isSuccess, isFalse);
+    },
+  );
+}
+
+final class _NoopRangeClient implements RangeHttpClientPort {
+  const _NoopRangeClient();
+
+  @override
+  Future<RangeDownloadResponse> fetchChunk({
+    required Uri url,
+    required int startByte,
+    String? ifMatchEtag,
+  }) async {
+    throw UnimplementedError('Unexpected download call in 404 test');
+  }
+}
+
+final class _NoopAtomicSwapper implements AtomicPackSwapPort {
+  const _NoopAtomicSwapper();
+
+  @override
+  Future<Result<void, DomainFailure>> validateAndPromoteStagedPack({
+    required String stagedSqlitePath,
+    required Sha256Hex expectedSha256,
+  }) async {
+    return const Success<void, DomainFailure>(null);
+  }
 }

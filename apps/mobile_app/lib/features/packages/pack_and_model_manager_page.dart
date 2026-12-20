@@ -133,12 +133,18 @@ class _PackAndModelManagerPageState extends State<PackAndModelManagerPage> {
       appBar: AppBar(
         title: const Text('Paketler ve Cihaz İçi AI'),
       ),
-      body: CalmContentFrame(
-        maxWidth: 780,
-        child: ListView(
-          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          padding: layout.pagePadding,
-          children: <Widget>[
+      body: SafeArea(
+        top: false,
+        child: CalmContentFrame(
+          maxWidth: 780,
+          child: ListView(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: layout.pagePadding.copyWith(
+              bottom: layout.pagePadding.bottom +
+                  MediaQuery.paddingOf(context).bottom +
+                  16,
+            ),
+            children: <Widget>[
             Card(
               child: Padding(
                 padding: EdgeInsets.all(layout.cardPadding),
@@ -300,7 +306,11 @@ class _PackAndModelManagerPageState extends State<PackAndModelManagerPage> {
                     ),
                   ),
                   const SizedBox(height: 8),
-                  const Text('Bulut AI Gönderimi: Kalıcı Olarak Kapalı (\$0 · %100 Cihaz İçi)'),
+                  Text(
+                    widget.manager.endpoints.isCloudProxyConfigured
+                        ? 'Bulut AI Proxy: Etkin (Ücretsiz Kota Korumalı · İsteğe Bağlı)'
+                        : 'Bulut AI Gönderimi: Kapalı (%100 Cihaz İçi)',
+                  ),
                   Text(
                     'Manifest Sunucusu: ${widget.manager.endpoints.manifestBaseUri?.toString() ?? 'Kapalı (Salt Çevrimdışı)'}',
                   ),
@@ -315,6 +325,7 @@ class _PackAndModelManagerPageState extends State<PackAndModelManagerPage> {
             ),
           ),
         ],
+      ),
       ),
       ),
     );
