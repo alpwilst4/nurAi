@@ -9,17 +9,27 @@ import 'theme/responsive_layout.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  final locator = await MobileBootstrap.initializeProduction();
-  runApp(RisaleNurAiApp(locator: locator));
+  final openLearningTabNotifier = ValueNotifier<int>(0);
+  final locator = await MobileBootstrap.initializeProduction(
+    onOpenLearningTab: () => openLearningTabNotifier.value++,
+  );
+  runApp(
+    RisaleNurAiApp(
+      locator: locator,
+      openLearningTabListenable: openLearningTabNotifier,
+    ),
+  );
 }
 
 class RisaleNurAiApp extends StatefulWidget {
   const RisaleNurAiApp({
     super.key,
     required this.locator,
+    this.openLearningTabListenable,
   });
 
   final GetIt locator;
+  final ValueNotifier<int>? openLearningTabListenable;
 
   @override
   State<RisaleNurAiApp> createState() => _RisaleNurAiAppState();
@@ -58,6 +68,7 @@ class _RisaleNurAiAppState extends State<RisaleNurAiApp> {
           home: AppShell(
             locator: widget.locator,
             settingsController: _settingsController,
+            openLearningTabListenable: widget.openLearningTabListenable,
           ),
         );
       },

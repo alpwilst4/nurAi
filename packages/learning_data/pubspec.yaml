@@ -1,0 +1,20 @@
+name: learning_data
+description: Local SQLite persistence (user_vault.db) and JSON curated question bank adapter for the offline Külliyat learning game.
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.6.0
+
+dependencies:
+  core_domain: any
+  corpus_domain: any
+  learning_domain: any
+  sqlite3: ^2.7.5
+
+dev_dependencies:
+  lints: ^5.1.1
+  test: ^1.25.0
+  vault_data: any
+  vault_domain: any

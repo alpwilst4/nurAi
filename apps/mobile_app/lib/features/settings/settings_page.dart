@@ -17,6 +17,7 @@ class SettingsPage extends StatefulWidget {
     this.chatGptOAuthService,
     this.switchableEngine,
     this.onOpenPackManager,
+    this.onOpenLearningNotifications,
   });
 
   final ReadingSettingsController settingsController;
@@ -24,6 +25,7 @@ class SettingsPage extends StatefulWidget {
   final ChatGptOAuthService? chatGptOAuthService;
   final SwitchableInferenceEngine? switchableEngine;
   final VoidCallback? onOpenPackManager;
+  final VoidCallback? onOpenLearningNotifications;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -370,6 +372,27 @@ class _SettingsPageState extends State<SettingsPage> {
                     builder: (context, aiCfg, _) {
                       return _buildAiProviderCard(context, theme, aiCfg);
                     },
+                  ),
+                ],
+
+                if (widget.onOpenLearningNotifications != null) ...<Widget>[
+                  const SizedBox(height: 22),
+                  _SectionHeader(title: 'Öğrenme ve Günlük Bildirimler'),
+                  const SizedBox(height: 8),
+                  Card(
+                    child: ListTile(
+                      key: const Key('settings_learning_notifications_tile'),
+                      leading: Icon(
+                        Icons.notifications_active_outlined,
+                        color: theme.colorScheme.primary,
+                      ),
+                      title: const Text('Günlük Ders Hatırlatmaları'),
+                      subtitle: const Text(
+                        'Sabah, öğle ve akşam yerel bildirim saatlerini düzenle',
+                      ),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: widget.onOpenLearningNotifications,
+                    ),
                   ),
                 ],
 

@@ -14,9 +14,12 @@ dependencies:
   corpus_data: any
   corpus_domain: any
   feature_guidance: any
+  feature_learning: any
   get_it: ^8.0.3
   guidance_data: any
   guidance_domain: any
+  learning_data: any
+  learning_domain: any
   updater_data: any
   updater_domain: any
   vault_data: any

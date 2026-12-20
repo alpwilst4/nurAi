@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../../theme/app_theme.dart';
 import '../../theme/responsive_layout.dart';
+import '../learning/widgets/home_streak_card.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({
@@ -17,6 +18,7 @@ class HomePage extends StatefulWidget {
     required this.onOpenReader,
     required this.onOpenGuidanceTab,
     required this.onOpenLibraryTab,
+    required this.onOpenLearningTab,
     required this.onOpenSettings,
   });
 
@@ -31,6 +33,7 @@ class HomePage extends StatefulWidget {
   }) onOpenReader;
   final void Function({String? initialPrompt}) onOpenGuidanceTab;
   final VoidCallback onOpenLibraryTab;
+  final VoidCallback onOpenLearningTab;
   final VoidCallback onOpenSettings;
 
   @override
@@ -454,7 +457,11 @@ class _HomePageState extends State<HomePage> {
           ),
           const SizedBox(height: 16),
 
-          // 3. Direct Invitation to Ask (Sor)
+          // 3. Daily Streak & Quick-Start RLL Learning Card
+          HomeStreakCard(onOpenLearningTab: widget.onOpenLearningTab),
+          const SizedBox(height: 16),
+
+          // 4. Direct Invitation to Ask (Sor)
           Card(
             color: theme.colorScheme.primaryContainer.withValues(alpha: 0.45),
             child: Padding(

@@ -1,0 +1,16 @@
+name: learning_domain
+description: Pure Dart domain entities, RLL + SRS scheduler, streak calculator, hybrid question pool builder, and ports for the offline Külliyat learning game.
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.6.0
+
+dependencies:
+  core_domain: any
+  corpus_domain: any
+
+dev_dependencies:
+  lints: ^5.1.1
+  test: ^1.25.0

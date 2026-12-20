@@ -214,6 +214,17 @@ final class AppThemeBuilder {
         indicatorColor: scheme.primaryContainer,
         labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
         height: settings.easyView ? 76 : 68,
+        labelTextStyle: WidgetStateProperty.resolveWith((states) {
+          final isSelected = states.contains(WidgetState.selected);
+          return TextStyle(
+            fontSize: 11.0,
+            fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+            color: isSelected
+                ? scheme.onSurface
+                : scheme.onSurfaceVariant,
+            overflow: TextOverflow.ellipsis,
+          );
+        }),
       ),
       cardTheme: CardThemeData(
         color: isNight ? const Color(0xFF16242D) : Colors.white,

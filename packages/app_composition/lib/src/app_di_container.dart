@@ -3,13 +3,36 @@ import 'package:audio_domain/audio_domain.dart';
 import 'package:corpus_data/corpus_data.dart';
 import 'package:corpus_domain/corpus_domain.dart';
 import 'package:feature_guidance/feature_guidance.dart';
+import 'package:feature_learning/feature_learning.dart';
 import 'package:get_it/get_it.dart';
 import 'package:guidance_data/guidance_data.dart';
 import 'package:guidance_domain/guidance_domain.dart';
+import 'package:learning_data/learning_data.dart';
+import 'package:learning_domain/learning_domain.dart';
 import 'package:updater_data/updater_data.dart';
 import 'package:updater_domain/updater_domain.dart';
 import 'package:vault_data/vault_data.dart';
 import 'package:vault_domain/vault_domain.dart';
+
+/// Default no-op notification scheduler used in headless tests and previews.
+final class NoOpLocalNotificationScheduler
+    implements LocalNotificationSchedulerPort {
+  const NoOpLocalNotificationScheduler();
+
+  @override
+  Future<void> cancelAll() async {}
+
+  @override
+  Future<bool> requestPermission() async => false;
+
+  @override
+  Future<void> syncRollingSchedule({
+    required NotificationScheduleSettings settings,
+    required StreakSnapshot streak,
+    required DateTime nowLocal,
+    int horizonDays = 14,
+  }) async {}
+}
 
 /// Clean Architecture Composition Root (DIP Wiring via GetIt).
 /// Concrete adapters are bound to pure Domain Ports ONLY in this layer.
@@ -30,6 +53,10 @@ final class AppDiContainer {
     AudioCatalogPort? audioCatalogOverride,
     PlatformAudioDriverPort? audioDriverOverride,
     SyntheticCorpusRepository? corpusOverride,
+    LearningProgressPort? learningProgressOverride,
+    CuratedQuestionBankPort? curatedQuestionBankOverride,
+    LocalNotificationSchedulerPort? notificationSchedulerOverride,
+    ClockPort? clockOverride,
   }) {
     final fallbackCorpus = corpusOverride ?? SyntheticCorpusRepository();
     final vault =
@@ -116,6 +143,102 @@ final class AppDiContainer {
       )
       ..registerFactory<GuidanceBloc>(
         () => GuidanceBloc(answerNarrative: locator<AnswerNarrativeUseCase>()),
+      );
+
+    registerLearningModule(
+      locator: locator,
+      learningProgressOverride: learningProgressOverride,
+      curatedQuestionBankOverride: curatedQuestionBankOverride,
+      notificationSchedulerOverride: notificationSchedulerOverride,
+      clockOverride: clockOverride,
+    );
+  }
+
+  /// Registers the 100% offline RLL learning game ports, use cases, and BLoC.
+  static void registerLearningModule({
+    required GetIt locator,
+    LearningProgressPort? learningProgressOverride,
+    CuratedQuestionBankPort? curatedQuestionBankOverride,
+    LocalNotificationSchedulerPort? notificationSchedulerOverride,
+    ClockPort? clockOverride,
+  }) {
+    final clock = clockOverride ?? const SystemClock();
+    final progress =
+        learningProgressOverride ?? SqliteLearningProgressRepository.inMemory();
+    final bank = curatedQuestionBankOverride ??
+        JsonCuratedQuestionBank.defaultSynthetic();
+    final notifier = notificationSchedulerOverride ??
+        const NoOpLocalNotificationScheduler();
+
+    locator
+      ..registerSingleton<ClockPort>(clock)
+      ..registerSingleton<LearningProgressPort>(progress)
+      ..registerSingleton<CuratedQuestionBankPort>(bank)
+      ..registerSingleton<LocalNotificationSchedulerPort>(notifier)
+      ..registerSingleton<StreakCalculator>(const StreakCalculator())
+      ..registerSingleton<RecursiveLearningScheduler>(
+        const RecursiveLearningScheduler(),
+      )
+      ..registerSingleton<HybridQuestionPoolBuilder>(
+        HybridQuestionPoolBuilder(
+          curatedBank: locator<CuratedQuestionBankPort>(),
+          corpusRead: locator<CorpusReadPort>(),
+          hybridSearch: locator<HybridSearchPort>(),
+          situationGraph: locator<SituationGraphPort>(),
+          lexiconLookup: locator<LexiconLookupPort>(),
+          integrityVerifier: locator<CitationIntegrityVerifier>(),
+        ),
+      )
+      ..registerFactory<GetLearningDashboardUseCase>(
+        () => GetLearningDashboardUseCase(
+          poolBuilder: locator<HybridQuestionPoolBuilder>(),
+          progressPort: locator<LearningProgressPort>(),
+          corpusRead: locator<CorpusReadPort>(),
+          clock: locator<ClockPort>(),
+          streakCalculator: locator<StreakCalculator>(),
+        ),
+      )
+      ..registerFactory<StartLearningSessionUseCase>(
+        () => StartLearningSessionUseCase(
+          poolBuilder: locator<HybridQuestionPoolBuilder>(),
+          progressPort: locator<LearningProgressPort>(),
+          clock: locator<ClockPort>(),
+          scheduler: locator<RecursiveLearningScheduler>(),
+        ),
+      )
+      ..registerFactory<SubmitAnswerUseCase>(
+        () => SubmitAnswerUseCase(
+          progressPort: locator<LearningProgressPort>(),
+          clock: locator<ClockPort>(),
+          scheduler: locator<RecursiveLearningScheduler>(),
+        ),
+      )
+      ..registerFactory<CompleteLearningSessionUseCase>(
+        () => CompleteLearningSessionUseCase(
+          progressPort: locator<LearningProgressPort>(),
+          notificationScheduler: locator<LocalNotificationSchedulerPort>(),
+          clock: locator<ClockPort>(),
+          streakCalculator: locator<StreakCalculator>(),
+        ),
+      )
+      ..registerFactory<UpdateNotificationSettingsUseCase>(
+        () => UpdateNotificationSettingsUseCase(
+          progressPort: locator<LearningProgressPort>(),
+          notificationScheduler: locator<LocalNotificationSchedulerPort>(),
+          clock: locator<ClockPort>(),
+          streakCalculator: locator<StreakCalculator>(),
+        ),
+      )
+      ..registerFactory<LearningBloc>(
+        () => LearningBloc(
+          getDashboard: locator<GetLearningDashboardUseCase>(),
+          startSession: locator<StartLearningSessionUseCase>(),
+          submitAnswer: locator<SubmitAnswerUseCase>(),
+          completeSession: locator<CompleteLearningSessionUseCase>(),
+          updateNotificationSettings:
+              locator<UpdateNotificationSettingsUseCase>(),
+          scheduler: locator<RecursiveLearningScheduler>(),
+        ),
       );
   }
 }
