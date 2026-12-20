@@ -66,8 +66,11 @@ class _AppShellState extends State<AppShell> {
   void initState() {
     super.initState();
     _guidanceBloc = widget.locator<GuidanceBloc>();
-    _learningBloc = widget.locator<LearningBloc>()
-      ..add(const LearningDashboardRequested());
+    _learningBloc = widget.locator<LearningBloc>();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _learningBloc.add(const LearningDashboardRequested());
+    });
     widget.openLearningTabListenable?.addListener(_onExternalOpenLearning);
   }
 

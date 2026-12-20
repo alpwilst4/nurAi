@@ -15,7 +15,7 @@ import 'ports.dart';
 /// - Tier 2 (`themeContext`): Theme/context questions derived deterministically from
 ///   `SituationGraphPort` themes and linked passages.
 final class HybridQuestionPoolBuilder {
-  const HybridQuestionPoolBuilder({
+  HybridQuestionPoolBuilder({
     required CuratedQuestionBankPort curatedBank,
     required CorpusReadPort corpusRead,
     required HybridSearchPort hybridSearch,
@@ -35,6 +35,11 @@ final class HybridQuestionPoolBuilder {
   final SituationGraphPort _situationGraph;
   final LexiconLookupPort _lexiconLookup;
   final CitationIntegrityVerifier _verifier;
+  final Map<String, List<LearningQuestion>> _poolCache =
+      <String, List<LearningQuestion>>{};
+
+  /// Clears cached question pools (e.g., after a corpus pack update).
+  void clearCache() => _poolCache.clear();
 
   /// Fallback glossary definitions used ONLY as distractors when a tiny pack
   /// (e.g., synthetic test fixtures) has fewer than 4 lexicon entries.
@@ -62,7 +67,13 @@ final class HybridQuestionPoolBuilder {
     String langCode = 'tr',
     int maxGeneratedPerTier = 24,
   }) async {
+    final cacheKey =
+        '${workIdFilter?.trim() ?? ''}|${themeCodeFilter?.trim() ?? ''}|$langCode|$maxGeneratedPerTier';
+    final cached = _poolCache[cacheKey];
+    if (cached != null) return cached;
+
     final questions = <LearningQuestion>[];
+    final passageTermsCache = <String, List<LexiconEntry>>{};
     final workIds = (workIdFilter != null && workIdFilter.trim().isNotEmpty)
         ? <String>{workIdFilter.trim()}
         : const <String>{};
@@ -102,14 +113,21 @@ final class HybridQuestionPoolBuilder {
         if (passage == null) continue;
         final verified = _verifier.verifyPassage(passage);
         if (verified is! Success<Passage, DomainFailure>) continue;
-        final lexRes = await _lexiconLookup.findTermsInText(
-          passage.originalText,
-          limit: 5,
-        );
-        final terms = lexRes.fold(
-          onSuccess: (items) => items,
-          onFailure: (_) => const <LexiconEntry>[],
-        );
+        List<LexiconEntry> terms;
+        final cachedTerms = passageTermsCache[passage.id.value];
+        if (cachedTerms != null) {
+          terms = cachedTerms;
+        } else {
+          final lexRes = await _lexiconLookup.findTermsInText(
+            passage.originalText,
+            limit: 6,
+          );
+          terms = lexRes.fold(
+            onSuccess: (items) => items,
+            onFailure: (_) => const <LexiconEntry>[],
+          );
+          passageTermsCache[passage.id.value] = terms;
+        }
         questions.add(
           LearningQuestion(
             questionId: tpl.questionId,
@@ -124,7 +142,7 @@ final class HybridQuestionPoolBuilder {
             options: tpl.options,
             correctOptionId: tpl.correctOptionId,
             explanationTr: tpl.explanationTr,
-            passageLexiconTerms: terms,
+            passageLexiconTerms: terms.take(5).toList(growable: false),
           ),
         );
       }
@@ -146,17 +164,32 @@ final class HybridQuestionPoolBuilder {
 
     for (final theme in targetThemes) {
       if (generatedTier2 >= maxGeneratedPerTier) break;
-      final hitsRes = await _hybridSearch.searchPassages(
-        query: theme.risaleConcepts.take(2).join(' '),
+      // Query the indexed situation_passage_links graph first (empty query
+      // skips expensive full-table FTS5 + INT8 vector scans).
+      final graphRes = await _hybridSearch.searchPassages(
+        query: '',
         themeCodes: <String>[theme.themeCode],
         limit: 2,
         langCode: langCode,
         workIds: workIds,
       );
-      final hits = hitsRes.fold(
+      var hits = graphRes.fold(
         onSuccess: (items) => items,
         onFailure: (_) => const <VerifiedCitation>[],
       );
+      if (hits.isEmpty && questions.length < 10) {
+        final fallbackRes = await _hybridSearch.searchPassages(
+          query: theme.risaleConcepts.take(2).join(' '),
+          themeCodes: <String>[theme.themeCode],
+          limit: 2,
+          langCode: langCode,
+          workIds: workIds,
+        );
+        hits = fallbackRes.fold(
+          onSuccess: (items) => items,
+          onFailure: (_) => const <VerifiedCitation>[],
+        );
+      }
       for (final hit in hits) {
         if (generatedTier2 >= maxGeneratedPerTier) break;
         final passage = hit.passage;
@@ -179,14 +212,21 @@ final class HybridQuestionPoolBuilder {
         );
         if (distractors.length < 3) continue;
 
-        final lexRes = await _lexiconLookup.findTermsInText(
-          passage.originalText,
-          limit: 5,
-        );
-        final terms = lexRes.fold(
-          onSuccess: (items) => items,
-          onFailure: (_) => const <LexiconEntry>[],
-        );
+        List<LexiconEntry> terms;
+        final cachedTerms = passageTermsCache[passage.id.value];
+        if (cachedTerms != null) {
+          terms = cachedTerms;
+        } else {
+          final lexRes = await _lexiconLookup.findTermsInText(
+            passage.originalText,
+            limit: 6,
+          );
+          terms = lexRes.fold(
+            onSuccess: (items) => items,
+            onFailure: (_) => const <LexiconEntry>[],
+          );
+          passageTermsCache[passage.id.value] = terms;
+        }
 
         final conceptKeys = <String>[
           ...theme.risaleConcepts.take(2).map(_normConcept),
@@ -213,7 +253,7 @@ final class HybridQuestionPoolBuilder {
             explanationTr:
                 'Bu bölüm "${theme.displayTitleTr}" temasıyla bağlantılıdır; '
                 'öne çıkan temel kavramlar: ${theme.risaleConcepts.take(4).join(', ')}.',
-            passageLexiconTerms: terms,
+            passageLexiconTerms: terms.take(5).toList(growable: false),
           ),
         );
         generatedTier2++;
@@ -221,23 +261,24 @@ final class HybridQuestionPoolBuilder {
     }
 
     // 4. Build Tier 1 (Lexicon & Concept Anchor) deterministically from passages
-    final sampledRes = await _hybridSearch.sampleDiversePassages(
-      count: 7,
-      workIds: workIds,
-      langCode: langCode,
-      seed: workIdFilter.hashCode ^ themeCodeFilter.hashCode,
-    );
-    final samplePassages = sampledRes.fold(
-      onSuccess: (hits) => hits.map((h) => h.passage).toList(),
-      onFailure: (_) => <Passage>[],
-    );
-
-    // Also inspect curated passages so every Tier 3 concept gets a Tier 1 anchor for RLL spiral!
+    // Reuse curated passages so every Tier 3 concept gets a Tier 1 anchor for RLL spiral!
     final curatedPassages = <String, Passage>{
       for (final q in questions)
         if (q.sourceKind == QuestionSourceKind.curated)
           q.passage.id.value: q.passage,
     };
+    final samplePassages = curatedPassages.length < maxGeneratedPerTier
+        ? (await _hybridSearch.sampleDiversePassages(
+            count: 7,
+            workIds: workIds,
+            langCode: langCode,
+            seed: workIdFilter.hashCode ^ themeCodeFilter.hashCode,
+          ))
+            .fold(
+            onSuccess: (hits) => hits.map((h) => h.passage).toList(),
+            onFailure: (_) => <Passage>[],
+          )
+        : const <Passage>[];
     final candidatePassages = <Passage>[
       ...curatedPassages.values,
       ...samplePassages,
@@ -249,14 +290,21 @@ final class HybridQuestionPoolBuilder {
       if (passageToTerms.containsKey(p.id.value)) continue;
       final verified = _verifier.verifyPassage(p);
       if (verified is! Success<Passage, DomainFailure>) continue;
-      final lexRes = await _lexiconLookup.findTermsInText(
-        p.originalText,
-        limit: 6,
-      );
-      final terms = lexRes.fold(
-        onSuccess: (items) => items,
-        onFailure: (_) => const <LexiconEntry>[],
-      );
+      List<LexiconEntry> terms;
+      final cachedTerms = passageTermsCache[p.id.value];
+      if (cachedTerms != null) {
+        terms = cachedTerms;
+      } else {
+        final lexRes = await _lexiconLookup.findTermsInText(
+          p.originalText,
+          limit: 6,
+        );
+        terms = lexRes.fold(
+          onSuccess: (items) => items,
+          onFailure: (_) => const <LexiconEntry>[],
+        );
+        passageTermsCache[p.id.value] = terms;
+      }
       if (terms.isNotEmpty) {
         passageToTerms[p.id.value] = terms;
         for (final t in terms) {
@@ -338,7 +386,9 @@ final class HybridQuestionPoolBuilder {
       }
     }
 
-    return questions;
+    final frozen = List<LearningQuestion>.unmodifiable(questions);
+    _poolCache[cacheKey] = frozen;
+    return frozen;
   }
 
   SituationTheme? _findBestThemeForTerms(

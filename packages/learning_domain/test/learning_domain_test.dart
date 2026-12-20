@@ -293,6 +293,43 @@ void main() {
       expect(notifier.lastCompletedToday, isTrue);
     });
   });
+
+  group('HybridQuestionPoolBuilder caching & fast graph query', () {
+    test('caches built pool, invalidates via clearCache, and queries graph with empty query first', () async {
+      final bank = _CountingCuratedBank();
+      final corpus = _StubCorpusRead();
+      final search = _SpyHybridSearch(corpus.passage);
+      final graph = _StubSituationGraph();
+      final lexicon = _StubLexiconLookup();
+
+      final builder = HybridQuestionPoolBuilder(
+        curatedBank: bank,
+        corpusRead: corpus,
+        hybridSearch: search,
+        situationGraph: graph,
+        lexiconLookup: lexicon,
+        integrityVerifier: const CitationIntegrityVerifier(),
+      );
+
+      final first = await builder.buildPool();
+      expect(first, isNotEmpty);
+      expect(bank.loadCount, 1);
+      expect(search.queries, isNotEmpty);
+      expect(search.queries.first, '');
+
+      // Second call must hit cache without re-querying bank or search.
+      final second = await builder.buildPool();
+      expect(identical(first, second), isTrue);
+      expect(bank.loadCount, 1);
+      final searchCallsAfterFirst = search.queries.length;
+
+      // Invalidating cache forces a rebuild.
+      builder.clearCache();
+      await builder.buildPool();
+      expect(bank.loadCount, 2);
+      expect(search.queries.length, greaterThan(searchCallsAfterFirst));
+    });
+  });
 }
 
 final class _InMemoryProgressPort implements LearningProgressPort {
@@ -382,4 +419,167 @@ final class _InMemoryProgressPort implements LearningProgressPort {
     QuestionProgress progress,
   ) async =>
       const Success<void, DomainFailure>(null);
+}
+
+final class _CountingCuratedBank implements CuratedQuestionBankPort {
+  int loadCount = 0;
+
+  @override
+  Future<Result<List<CuratedQuestionTemplate>, DomainFailure>>
+      loadTemplates() async {
+    loadCount++;
+    return Success<List<CuratedQuestionTemplate>, DomainFailure>(
+      <CuratedQuestionTemplate>[
+        CuratedQuestionTemplate(
+          questionId: 'Q-T3-1',
+          passageId: PassageId('P-1'),
+          workId: 'W-1',
+          tier: QuestionTier.deepComprehension,
+          themeCode: 'sabir_musibet',
+          conceptKeys: const <String>['sabir'],
+          promptTr: 'Burada ne anlatılmak istenmiş?',
+          options: const <QuestionOption>[
+            QuestionOption(id: 'a', textTr: 'Doğru'),
+            QuestionOption(id: 'b', textTr: 'Yanlış 1'),
+            QuestionOption(id: 'c', textTr: 'Yanlış 2'),
+            QuestionOption(id: 'd', textTr: 'Yanlış 3'),
+          ],
+          correctOptionId: 'a',
+          explanationTr: 'İzah',
+        ),
+      ],
+    );
+  }
+}
+
+final class _StubCorpusRead implements CorpusReadPort {
+  _StubCorpusRead() {
+    const verifier = CitationIntegrityVerifier();
+    const text =
+        'İnsan bu dünyada misafirdir; sabır ve şükür ile hikmeti müşahede eder ve teslimiyetle huzur bulur.';
+    passage = Passage(
+      id: PassageId('P-1'),
+      editionId: 'ED-1',
+      workId: 'W-1',
+      workTitle: 'Sözler',
+      publisherName: 'Test',
+      chapterPath: 'Birinci Söz',
+      seqNo: 1,
+      pageRef: 's. 1',
+      originalText: text,
+      sha256Utf8: verifier.computeUtf8Sha256(text),
+      speakerRole: SpeakerRole.author,
+      speakerName: 'Müellif',
+    );
+  }
+
+  late final Passage passage;
+
+  @override
+  Future<Result<List<Passage>, DomainFailure>> getNeighborPassages({
+    required PassageId centerId,
+    int window = 1,
+  }) async =>
+      Success<List<Passage>, DomainFailure>(<Passage>[passage]);
+
+  @override
+  Future<Result<Passage, DomainFailure>> getPassageById(PassageId id) async =>
+      Success<Passage, DomainFailure>(passage);
+
+  @override
+  Future<Result<List<Passage>, DomainFailure>> getPassagesByIds(
+    List<PassageId> ids,
+  ) async =>
+      Success<List<Passage>, DomainFailure>(<Passage>[passage]);
+
+  @override
+  Future<Result<List<String>, DomainFailure>> listAvailableLanguagesForWork(
+    String workId,
+  ) async =>
+      const Success<List<String>, DomainFailure>(<String>['tr']);
+
+  @override
+  Future<Result<List<Passage>, DomainFailure>> listPassagesForWork(
+    String workId, {
+    String? langCode,
+  }) async =>
+      Success<List<Passage>, DomainFailure>(<Passage>[passage]);
+
+  @override
+  Future<Result<List<WorkSummary>, DomainFailure>> listWorks({
+    String? langCode,
+  }) async =>
+      const Success<List<WorkSummary>, DomainFailure>(<WorkSummary>[]);
+}
+
+final class _SpyHybridSearch implements HybridSearchPort {
+  _SpyHybridSearch(this._passage);
+
+  final Passage _passage;
+  final List<String> queries = <String>[];
+
+  @override
+  Future<Result<List<VerifiedCitation>, DomainFailure>> searchPassages({
+    required String query,
+    required List<String> themeCodes,
+    int limit = 5,
+    String? langCode,
+    Set<PassageId> excludePassageIds = const <PassageId>{},
+    Set<String> workIds = const <String>{},
+    List<String> chapterFilters = const <String>[],
+  }) async {
+    queries.add(query);
+    return Success<List<VerifiedCitation>, DomainFailure>(<VerifiedCitation>[
+      VerifiedCitation(passage: _passage, retrievalScore: 0.9),
+    ]);
+  }
+
+  @override
+  Future<Result<List<VerifiedCitation>, DomainFailure>> sampleDiversePassages({
+    int count = 5,
+    Set<String> workIds = const <String>{},
+    List<String> chapterFilters = const <String>[],
+    String? langCode,
+    Set<PassageId> excludePassageIds = const <PassageId>{},
+    int seed = 0,
+  }) async =>
+      Success<List<VerifiedCitation>, DomainFailure>(<VerifiedCitation>[
+        VerifiedCitation(passage: _passage, retrievalScore: 0.9),
+      ]);
+}
+
+final class _StubSituationGraph implements SituationGraphPort {
+  @override
+  Future<Result<List<VerifiedBridgeCard>, DomainFailure>>
+      getActiveCardsForThemes(List<String> themeCodes) async =>
+          const Success<List<VerifiedBridgeCard>, DomainFailure>(
+            <VerifiedBridgeCard>[],
+          );
+
+  @override
+  Future<Result<List<SituationTheme>, DomainFailure>> getAllThemes() async =>
+      const Success<List<SituationTheme>, DomainFailure>(<SituationTheme>[
+        SituationTheme(
+          themeCode: 'sabir_musibet',
+          parentCategory: 'ahlak',
+          displayTitleTr: 'Sabır ve Musibet',
+          risaleConcepts: <String>['sabır', 'hikmet'],
+          triggerKeywordsNormalized: <String>['sabir'],
+        ),
+      ]);
+}
+
+final class _StubLexiconLookup implements LexiconLookupPort {
+  @override
+  Future<Result<List<LexiconEntry>, DomainFailure>> findTermsInText(
+    String text, {
+    int limit = 10,
+  }) async =>
+      const Success<List<LexiconEntry>, DomainFailure>(<LexiconEntry>[]);
+
+  @override
+  Future<Result<List<LexiconEntry>, DomainFailure>> lookupTerm(
+    String rawTerm,
+  ) async =>
+      const Success<List<LexiconEntry>, DomainFailure>(<LexiconEntry>[]);
 }
