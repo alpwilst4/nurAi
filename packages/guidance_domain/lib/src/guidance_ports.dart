@@ -20,6 +20,11 @@ final class GroundedResponseRequest {
     required this.approvedEditorCards,
     this.boundaryNotice,
     this.responseIntent = FollowUpIntent.standard,
+    this.responseArchetype = QueryResponseArchetype.emotionalCompanion,
+    this.requestedPassageCount,
+    this.isMixedSelection = false,
+    this.clarificationTargetTerm,
+    this.turnCount = 0,
     this.anchorUserText,
     this.onPartialReply,
     this.glossaryContext = const <LexiconEntry>[],
@@ -33,6 +38,11 @@ final class GroundedResponseRequest {
   final List<VerifiedBridgeCard> approvedEditorCards;
   final String? boundaryNotice;
   final FollowUpIntent responseIntent;
+  final QueryResponseArchetype responseArchetype;
+  final int? requestedPassageCount;
+  final bool isMixedSelection;
+  final String? clarificationTargetTerm;
+  final int turnCount;
   final String? anchorUserText;
 
   /// Optional live preview callback invoked as verified-safe reply text streams in.

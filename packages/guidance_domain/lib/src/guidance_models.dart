@@ -10,6 +10,26 @@ enum ResponseSpeedProfile {
   high,
 }
 
+/// High-level rhetorical & structural archetype of a grounded response.
+/// Prevents forcing a repetitive emotional-counseling template onto anthology,
+/// chapter-study, clarification, or direct conceptual queries.
+enum QueryResponseArchetype {
+  /// Personal struggle, grief, anxiety, fatigue, or life situation requiring warm empathy.
+  emotionalCompanion,
+
+  /// Direct conceptual/theological inquiry without personal distress ("Tevekkül nedir?").
+  conceptInquiry,
+
+  /// Count-based curated or mixed passage selection ("bu kitapta en güzel 3 tane", "karışık 3 tane ver").
+  curatedSelection,
+
+  /// Study of a specific work or numbered treatise/chapter ("2. Mektup'tan anlat", "16. Mektup 1. Nokta").
+  chapterOrWorkStudy,
+
+  /// Explanation/simplification of an unclear passage, quote, metaphor, or Ottoman term ("anlamadım", "buradaki ... ne demek?").
+  passageClarification,
+}
+
 /// Intent of the current user turn within a Stateless Re-Grounding conversation.
 enum FollowUpIntent {
   /// Standard fresh question or specific topical follow-up.
@@ -34,10 +54,12 @@ final class NarrativeQuery {
     this.anchorThemeCodes = const <String>[],
     this.anchorUserText,
     this.alreadyShownPassageIds = const <PassageId>[],
+    this.lastTurnPassageIds = const <PassageId>[],
     this.alreadyShownCardIds = const <String>[],
     this.continuationPivotPassageId,
     this.explicitIntent,
     this.speedProfile = ResponseSpeedProfile.medium,
+    this.turnCount = 0,
   });
 
   final String userText;
@@ -51,6 +73,10 @@ final class NarrativeQuery {
   /// Canonical DB passage IDs already displayed earlier in this chat (never AI text).
   final List<PassageId> alreadyShownPassageIds;
 
+  /// Canonical DB passage IDs displayed in the immediately preceding turn
+  /// (enables "2. pasajı anlamadım" or "bu kitapta en güzel 3 tane" scoping).
+  final List<PassageId> lastTurnPassageIds;
+
   /// Editorial bridge card IDs already displayed earlier in this chat so they are not repeated.
   final List<String> alreadyShownCardIds;
 
@@ -62,6 +88,9 @@ final class NarrativeQuery {
 
   /// Speed/depth profile tuning prompt context size & token budget (full corpus always searched).
   final ResponseSpeedProfile speedProfile;
+
+  /// Zero-based index of the current turn in the active conversation (rotates opening styles).
+  final int turnCount;
 }
 
 enum SafetyCategory {
@@ -147,6 +176,7 @@ final class VerifiedBridgeAnswer extends GroundedAnswer {
     this.boundaryNotice,
     this.droppedClaimCount = 0,
     this.responseIntent = FollowUpIntent.standard,
+    this.responseArchetype = QueryResponseArchetype.emotionalCompanion,
   });
 
   final List<String> detectedThemeCodes;
@@ -160,6 +190,7 @@ final class VerifiedBridgeAnswer extends GroundedAnswer {
   final String? boundaryNotice;
   final int droppedClaimCount;
   final FollowUpIntent responseIntent;
+  final QueryResponseArchetype responseArchetype;
 }
 
 /// 3-4 GB RAM default or automatic degradation when AI output fails closed-world verification.
@@ -171,6 +202,7 @@ final class EditorCardOnlyAnswer extends GroundedAnswer {
     required this.degradationReason,
     this.boundaryNotice,
     this.responseIntent = FollowUpIntent.standard,
+    this.responseArchetype = QueryResponseArchetype.emotionalCompanion,
   });
 
   final List<String> detectedThemeCodes;
@@ -179,6 +211,7 @@ final class EditorCardOnlyAnswer extends GroundedAnswer {
   final String degradationReason;
   final String? boundaryNotice;
   final FollowUpIntent responseIntent;
+  final QueryResponseArchetype responseArchetype;
 }
 
 /// Honest refusal when retrieved passages fall below confidence threshold.

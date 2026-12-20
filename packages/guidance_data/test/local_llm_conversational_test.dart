@@ -211,4 +211,79 @@ void main() {
       expect(prompt, contains('اصبر فإن المرض'));
     },
   );
+
+  test(
+    'adapts prompt directives to responseArchetype, expands instant budget for N curated selections, and rotates opening angles across turns',
+    () async {
+      final verifier = const CitationIntegrityVerifier();
+      final citations = List<VerifiedCitation>.generate(
+        5,
+        (i) {
+          final body = 'Seçkin Risale-i Nur pasajı numara $i hikmet ve tefekkür.';
+          return VerifiedCitation(
+            passage: Passage(
+              id: PassageId('TR-SEL-$i'),
+              editionId: 'ED-TR-$i',
+              workId: 'WORK-$i',
+              workTitle: 'Eser $i',
+              publisherName: 'Test',
+              chapterPath: 'Bölüm $i',
+              seqNo: i + 1,
+              pageRef: 's. ${i + 1}',
+              originalText: body,
+              sha256Utf8: verifier.computeUtf8Sha256(body),
+              speakerRole: SpeakerRole.author,
+              speakerName: 'Bediüzzaman Said Nursî',
+            ),
+            retrievalScore: 0.90,
+          );
+        },
+      );
+
+      final engine = _FakeConversationalEngine(
+        'Beş seçkin pasaj sunumu.\n'
+        '<NURAI_META>{"detected_theme_codes":[],"cited_passage_ids":["TR-SEL-0","TR-SEL-1","TR-SEL-2","TR-SEL-3","TR-SEL-4"],"abstain":false}</NURAI_META>',
+      );
+      final responder = LocalLlmGroundedResponder(engine: engine);
+
+      // Even on ResponseSpeedProfile.instant (default 4 passages), requesting 5 curated passages
+      // must include all 5 passages in IZINLI_PASAJLAR and suppress emotional counseling clichés.
+      final res = await responder.composeAnswer(
+        GroundedResponseRequest(
+          userText: 'karışık 5 tane ver',
+          detectedThemeCodes: const <String>[],
+          verifiedCitations: citations,
+          approvedEditorCards: const <VerifiedBridgeCard>[],
+          responseArchetype: QueryResponseArchetype.curatedSelection,
+          requestedPassageCount: 5,
+          isMixedSelection: true,
+          speedProfile: ResponseSpeedProfile.instant,
+          turnCount: 1,
+        ),
+      );
+      expect(res.isSuccess, isTrue);
+      final answer =
+          (res as Success<GroundedAnswer, DomainFailure>).value
+              as VerifiedBridgeAnswer;
+      expect(
+        answer.responseArchetype,
+        equals(QueryResponseArchetype.curatedSelection),
+      );
+      final curatedPrompt = engine.lastPrompt!;
+      expect(curatedPrompt, contains('SEÇKİ / ANTOLOJİ SUNUMU — 5 PASAJ'));
+      expect(curatedPrompt, contains('TR-SEL-4'));
+      expect(curatedPrompt, contains('GIRIS_CESITLILIGI_KURALI'));
+
+      // Consecutive turns with identical userText produce different opening angle instructions.
+      final angles = <String>{
+        for (var turn = 1; turn <= 5; turn++)
+          LocalLlmGroundedResponder.buildOpeningVarietyDirective(
+            turnCount: turn,
+            userText: '2. Mektup ne anlatıyor?',
+            archetype: QueryResponseArchetype.chapterOrWorkStudy,
+          ),
+      };
+      expect(angles.length, equals(5));
+    },
+  );
 }

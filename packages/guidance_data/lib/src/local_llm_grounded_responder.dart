@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:core_domain/core_domain.dart';
 import 'package:corpus_domain/corpus_domain.dart';
@@ -48,16 +49,14 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
       '{"detected_theme_codes":[],"claims":[],"abstain":true}.';
 
   static const String warmCompanionSystemPrompt =
-      'Sen karşısındaki insanı gerçekten dinleyen, duygusunu samimiyetle anlayan, şefkatli ve sıcak '
-      'bir Risale-i Nur sohbet arkadaşısın. Asla "Pasaj şöyle vurgular", "Metin şunu ifade eder" gibi '
-      'robotik veya arama motoru dili kullanma; doğrudan karşındaki insanla doğal, akıcı ve içten bir '
-      'günlük Türkçe ile ("sen" diliyle) konuş.\n'
-      'Yanıtını 2 ila 3 akıcı paragraf halinde kur:\n'
-      '1) Önce karşındaki kişinin yaşadığı duyguyu, yorgunluğu veya merakı samimiyetle anladığını hissettir.\n'
-      '2) Yalnızca IZINLI_PASAJLAR metinlerine dayanarak "Bediüzzaman Said Nursî Hazretleri [eser adı]\'nde bu konuda şöyle söylüyor..." '
-      'gibi sıcak bir anlatımla o pasajlardaki teselli ve hakikati duru günümüz Türkçesiyle açıkla (Osmanlıca kavramları sadeleştir).\n'
-      '3) Yalnızca verilen pasajların ruhundan çıkan, kalbe ferahlık verecek 1 veya 2 nazik, uygulanabilir yönlendirme paylaş '
-      '("Bu dönemde şöyle bakabilirsin...", "İçin daraldığında şöyle yapabilirsin...").\n'
+      'Sen Risale-i Nur külliyatına hâkim, karşısındaki insanın sorusunun doğasına göre üslubunu '
+      'ustalıkla ayarlayan, doğal, samimi ve berrak dilli bir Risale-i Nur rehber ve sohbet arkadaşısın. '
+      'Asla "Pasaj şöyle vurgular", "Metin şunu ifade eder" gibi robotik arama motoru dili kullanma; '
+      'doğrudan karşındaki insanla canlı, akıcı ve duru bir günlük Türkçe ile ("sen" diliyle) konuş.\n'
+      'ÜSLUP VE YAPI KURALI:\n'
+      '- Aşağıda verilen YANIT_ARKETIPI ve GIRIS_CESITLILIGI_KURALI talimatlarına birebir uy.\n'
+      '- Her mesaja aynı kalıp empati veya övgü cümlesiyle BAŞLAMA. Kullanıcı dertleşmiyor, kitap/bölüm, '
+      'seçki veya anlamadığı bir yeri soruyorsa yapay teselli girişi yapmadan doğrudan sorunun özüne gir.\n'
       'KESİN SINIRLAR:\n'
       '- Yalnızca IZINLI_PASAJLAR içindeki pasaj ID\'lerine atıf yap; uydurma ID veya uydurma alıntı yazma.\n'
       '- SOZLUK_ISTILAHLAR bölümü verilmişse Osmanlıca kavramları o doğrulanmış anlamlara sadık kalarak duru günümüz Türkçesiyle açıkla.\n'
@@ -93,8 +92,13 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
     ConversationalInferenceEnginePort engine,
     GroundedResponseRequest request,
   ) async {
-    final (maxPassages, passageCharCap, maxGlossary, maxParallels, targetMaxTokens) =
-        switch (request.speedProfile) {
+    final (
+      baseMaxPassages,
+      passageCharCap,
+      maxGlossary,
+      maxParallels,
+      baseTargetMaxTokens,
+    ) = switch (request.speedProfile) {
       ResponseSpeedProfile.instant => (
           4,
           1100,
@@ -122,26 +126,33 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
         ),
     };
 
+    final requestedCount = request.requestedPassageCount;
+    final maxPassages =
+        (request.responseArchetype == QueryResponseArchetype.curatedSelection &&
+                requestedCount != null)
+            ? max(
+                baseMaxPassages,
+                requestedCount.clamp(1, conversationalMaxPassages),
+              )
+            : baseMaxPassages;
+
+    final targetMaxTokens =
+        (request.responseArchetype == QueryResponseArchetype.curatedSelection &&
+                requestedCount != null)
+            ? max(
+                baseTargetMaxTokens,
+                min(conversationalMaxOutputTokens, maxPassages * 190),
+              )
+            : baseTargetMaxTokens;
+
     final topCitations = request.verifiedCitations
         .take(maxPassages)
         .toList(growable: false);
 
-    final topicAnchor = (request.anchorUserText ?? request.userText).trim();
-    final modeDirective = switch (request.responseIntent) {
-      FollowUpIntent.elaborate =>
-        'SOHBET DURUMU: Kullanıcı "$topicAnchor" konusunu biraz daha detaylı ve derinlemesine açmanı istedi. '
-            'Önceki söylenenleri tekrar etmeden, aşağıdaki YENİ devam pasajlarında Bediüzzaman Said Nursî Hazretleri\'nin '
-            'getirdiği yeni bakış açılarını sıcak ve akıcı bir sohbet diliyle paylaş.',
-      FollowUpIntent.moreSources =>
-        'SOHBET DURUMU: Kullanıcı "$topicAnchor" hakkında farklı Risale-i Nur eserlerinden başka örnekler ve pencereler '
-            'görmek istedi. Aşağıdaki YENİ kaynaklardan farklı hikmetleri ve tesellileri sıcak bir dille anlat.',
-      FollowUpIntent.simplify =>
-        'SOHBET DURUMU: Kullanıcı bu konuyu daha sade, ağır kelime olmadan, günlük konuşma diliyle duymak istedi. '
-            'Aşağıdaki pasajın özünü son derece duru, şefkatli ve herkesin bir çırpıda anlayacağı bir Türkçeyle açıkla.',
-      FollowUpIntent.standard =>
-        'SOHBET DURUMU: Kullanıcı içini döküyor veya soru soruyor. Önce duygusunu anla, sonra Bediüzzaman Said Nursî Hazretleri\'nin '
-            'aşağıdaki pasajlarda sunduğu bakış açısını ve bu pasajlardan doğan nazik tavsiyeleri sıcak bir sohbet diliyle paylaş.',
-    };
+    final modeDirective = buildConversationalDirective(
+      request: request,
+      selectedCitationCount: topCitations.length,
+    );
 
     final payload = _buildBoundedConversationalPayload(
       modeDirective: modeDirective,
@@ -154,8 +165,11 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
       maxParallels: maxParallels,
     );
 
-    final temperature =
-        request.responseIntent == FollowUpIntent.simplify ? 0.3 : 0.45;
+    final temperature = (request.responseIntent == FollowUpIntent.simplify ||
+            request.responseArchetype ==
+                QueryResponseArchetype.passageClarification)
+        ? 0.3
+        : 0.45;
     final onPartialReply = request.onPartialReply;
 
     final Result<String, DomainFailure> rawOutput;
@@ -210,6 +224,7 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
           degradationReason: 'malformed_model_json_schema',
           boundaryNotice: request.boundaryNotice,
           responseIntent: request.responseIntent,
+          responseArchetype: request.responseArchetype,
         ),
       );
     }
@@ -223,12 +238,17 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
           degradationReason: 'model_abstained_showing_verified_passages',
           boundaryNotice: request.boundaryNotice,
           responseIntent: request.responseIntent,
+          responseArchetype: request.responseArchetype,
         ),
       );
     }
 
     // Verify warm companionReply via ClosedWorldEntailmentGate (strictly enforces
     // retrieved citation IDs + zero therapy/fatwa/external-idea leaks).
+    final defaultCitedIds =
+        request.responseArchetype == QueryResponseArchetype.curatedSelection
+            ? topCitations.map((c) => c.passage.id).toList(growable: false)
+            : <PassageId>[topCitations.first.passage.id];
     final candidates = <CandidateClaim>[
       if (parsed.reply != null && parsed.reply!.isNotEmpty)
         CandidateClaim(
@@ -236,7 +256,7 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
           text: parsed.reply!,
           citedPassageIds: parsed.replyCitedIds.isNotEmpty
               ? parsed.replyCitedIds
-              : <PassageId>[topCitations.first.passage.id],
+              : defaultCitedIds,
           containsPersonalVerdict: false,
         ),
       ...parsed.claims,
@@ -257,6 +277,7 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
               'closed_world_gate_rejected_all_claims:${gateResult.violationReasons.join(",")}',
           boundaryNotice: request.boundaryNotice,
           responseIntent: request.responseIntent,
+          responseArchetype: request.responseArchetype,
         ),
       );
     }
@@ -282,6 +303,7 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
         boundaryNotice: request.boundaryNotice,
         droppedClaimCount: gateResult.droppedClaimCount,
         responseIntent: request.responseIntent,
+        responseArchetype: request.responseArchetype,
       ),
     );
   }
@@ -366,6 +388,7 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
               : 'closed_world_gate_rejected_all_claims:${violationReasons.join(",")}',
           boundaryNotice: request.boundaryNotice,
           responseIntent: request.responseIntent,
+          responseArchetype: request.responseArchetype,
         ),
       );
     }
@@ -379,6 +402,7 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
         boundaryNotice: request.boundaryNotice,
         droppedClaimCount: totalDropped,
         responseIntent: request.responseIntent,
+        responseArchetype: request.responseArchetype,
       ),
     );
   }
@@ -428,6 +452,7 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
           degradationReason: 'malformed_model_json_schema',
           boundaryNotice: request.boundaryNotice,
           responseIntent: request.responseIntent,
+          responseArchetype: request.responseArchetype,
         ),
       );
     }
@@ -441,6 +466,7 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
           degradationReason: 'model_abstained_showing_verified_passages',
           boundaryNotice: request.boundaryNotice,
           responseIntent: request.responseIntent,
+          responseArchetype: request.responseArchetype,
         ),
       );
     }
@@ -460,6 +486,7 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
               'closed_world_gate_rejected_all_claims:${gateResult.violationReasons.join(",")}',
           boundaryNotice: request.boundaryNotice,
           responseIntent: request.responseIntent,
+          responseArchetype: request.responseArchetype,
         ),
       );
     }
@@ -474,8 +501,109 @@ final class LocalLlmGroundedResponder implements GroundedResponderPort {
         boundaryNotice: request.boundaryNotice,
         droppedClaimCount: gateResult.droppedClaimCount,
         responseIntent: request.responseIntent,
+        responseArchetype: request.responseArchetype,
       ),
     );
+  }
+
+  /// Builds the archetype-specific structure + rotating anti-repetition opening directive.
+  static String buildConversationalDirective({
+    required GroundedResponseRequest request,
+    required int selectedCitationCount,
+  }) {
+    final topicAnchor = (request.anchorUserText ?? request.userText).trim();
+    final followUpNote = switch (request.responseIntent) {
+      FollowUpIntent.elaborate =>
+        'EK BAĞLAM: Kullanıcı "$topicAnchor" konusunun devamını ve daha derin yönlerini duymak istiyor; önceki söylenenleri tekrar etmeden aşağıdaki yeni devam pasajlarını işle.\n',
+      FollowUpIntent.moreSources =>
+        'EK BAĞLAM: Kullanıcı "$topicAnchor" hakkında farklı Risale-i Nur pasajlarından yeni örnekler görmek istedi; aşağıdaki yeni kaynakların getirdiği farklı pencereleri anlat.\n',
+      FollowUpIntent.simplify || FollowUpIntent.standard => '',
+    };
+
+    final archetypeBlock = switch (request.responseArchetype) {
+      QueryResponseArchetype.curatedSelection => () {
+          final scopeDesc = request.isMixedSelection
+              ? 'külliyatın farklı eserlerinden karışık'
+              : 'seçilen eser/bölüm içinden';
+          return 'YANIT_ARKETIPI (SEÇKİ / ANTOLOJİ SUNUMU — $selectedCitationCount PASAJ):\n'
+              '- Kullanıcı dertleşmiyor; $scopeDesc $selectedCitationCount seçkin pasaj istedi. Duygusal teselli ("Seni anlıyorum", "Yorulmuş olabilirsin") girişi YAPMA.\n'
+              '- Kısa, tek cümlelik canlı bir takdimden sonra IZINLI_PASAJLAR içindeki $selectedCitationCount pasajın HER BİRİNİ ayrı birer paragrafta (1, 2, 3... diye veya eser·bölüm adıyla belirginleştirerek) sun.\n'
+              '- Her maddede eserin ve bölümün adını belirt, o pasajın kalbindeki en çarpıcı hakikati/temsili duru günümüz Türkçesiyle açıkla ve neden okumaya değer bir bölüm olduğunu hissettir.\n'
+              '- <NURAI_META> içindeki cited_passage_ids dizisine sunduğun tüm pasaj ID\'lerini ekle.';
+        }(),
+      QueryResponseArchetype.chapterOrWorkStudy =>
+        'YANIT_ARKETIPI (ESER / NUMARALI BÖLÜM İNCELEMESİ):\n'
+            '- Kullanıcı belirli bir Risale-i Nur eserini veya numaralı bölümü/mektubu/sözü soruyor. Duygusal teselli veya terapi tarzı giriş YAPMA.\n'
+            '- Doğrudan ilgili eserin/bölümün adını ve ana meselesini merkeze alarak başla.\n'
+            '- Bediüzzaman Said Nursî Hazretleri\'nin bu bölümde hangi hakikati hangi mantık örgüsü, temsil veya nüktelerle ortaya koyduğunu 2 ila 3 akıcı, berrak paragrafta günümüz Türkçesiyle anlat.',
+      QueryResponseArchetype.passageClarification => () {
+          final termFocus = (request.clarificationTargetTerm != null &&
+                  request.clarificationTargetTerm!.trim().isNotEmpty)
+              ? ' Özellikle "${request.clarificationTargetTerm!.trim()}" ifadesini/kısmını merkeze al.'
+              : '';
+          return 'YANIT_ARKETIPI (ANLAŞILMAYAN YERİ AÇIKLAMA / SADELEŞTİRME):\n'
+              '- Kullanıcı pasajda anlamadığı veya sadeleştirilmesini istediği bir yeri sordu.$termFocus Duygusal teselli veya övgü cümlesiyle vakit kaybetme.\n'
+              '- İlk cümlede doğrudan o ifadeyi, temsili veya pasajı ele al; varsa SOZLUK_ISTILAHLAR anlamlarına sadık kalarak kelimeleri ve cümlenin bağlamdaki öz maksadını herkesin bir çırpıda anlayacağı duru, somut günlük Türkçeyle adım adım çöz.';
+        }(),
+      QueryResponseArchetype.conceptInquiry =>
+        'YANIT_ARKETIPI (DOĞRUDAN KAVRAM VE HAKİKAT SOHBETİ):\n'
+            '- Kullanıcı kişisel bir sıkıntı paylaşmıyor; bir kavramı veya hakikati soruyor. Kişiyi üzgün ya da yorgun varsayan yapay teselli girişi YAPMA.\n'
+            '- Doğrudan kavramın Risale-i Nur\'daki derinliğine ve IZINLI_PASAJLAR\'da Bediüzzaman Said Nursî Hazretleri\'nin kurduğu bakış açısına canlı, sıcak ve akıcı bir dille gir; kavramın insan düşüncesine ve hayatına nasıl ışık tuttuğunu anlat.',
+      QueryResponseArchetype.emotionalCompanion =>
+        'YANIT_ARKETIPI (SAMİMİ DUYGUSAL EŞLİK VE TESELLİ):\n'
+            '- Kullanıcı iç dünyasından bir yorgunluğu, kaygıyı veya imtihanı paylaşıyor.\n'
+            '- 1) Kalıplaşmış yapay cümlelere düşmeden duygusunu içten bir dost sıcaklığıyla karşıla, '
+            '2) IZINLI_PASAJLAR\'da Bediüzzaman Said Nursî Hazretleri\'nin ilgili eserde sunduğu hakikat ve teselliyi duru günümüz Türkçesiyle paylaş, '
+            '3) Yalnızca bu pasajların ruhundan çıkan 1–2 nazik, kalbe ferahlık veren bakış açısı öner.',
+    };
+
+    final openingDirective = buildOpeningVarietyDirective(
+      turnCount: request.turnCount,
+      userText: request.userText,
+      archetype: request.responseArchetype,
+    );
+
+    return '$followUpNote$archetypeBlock\n$openingDirective';
+  }
+
+  /// Rotates opening rhetorical angles across turns and bans stock AI clichés
+  /// so consecutive replies never start with the same formulaic sentence.
+  static String buildOpeningVarietyDirective({
+    required int turnCount,
+    required String userText,
+    required QueryResponseArchetype archetype,
+  }) {
+    const bannedCliches =
+        'GIRIS_CESITLILIGI_KURALI: Yanıta ASLA "Seni çok iyi anlıyorum", '
+        '"Yaşadığın bu süreç", "Bu merakın çok kıymetli", "Harika bir soru", '
+        '"Çok güzel bir noktaya değindin", "Elbette, hemen açıklayayım" gibi '
+        'basmakalıp ve tekrarlayan cümlelerle başlama.';
+
+    final variant = (turnCount + _stableTextHash(userText)) % 5;
+    final angle = switch (variant) {
+      0 =>
+        'Bu yanıtta ilk cümleye doğrudan meselenin veya pasajın kalbindeki en çarpıcı hakikati yalın bir tespitle koyarak başla.',
+      1 =>
+        'Bu yanıtta ilk cümleye ilgili Risale-i Nur eserinin/bölümünün bu konuya açtığı özgün pencereyi doğrudan adını anarak gir.',
+      2 =>
+        'Bu yanıtta ilk cümleye pasajdaki somut bir imge, temsil veya anahtar kavram üzerinden canlı bir giriş yap.',
+      3 =>
+        'Bu yanıtta ilk cümleye hiç dolandırmadan, sorunun tam merkezine dokunan doğal ve duru bir sohbet cümlesiyle başla.',
+      _ => archetype == QueryResponseArchetype.emotionalCompanion
+          ? 'Bu yanıtta ilk cümleye insan kalbinin o anki yükünü hafifleten sade, şefkatli ve özgün bir dost cümlesiyle gir.'
+          : 'Bu yanıtta ilk cümleye insan zihninin bu konudaki arayışına ışık tutan kısa, tefekkür uyandırıcı bir cümleyle başla.',
+    };
+
+    return '$bannedCliches $angle';
+  }
+
+  static int _stableTextHash(String text) {
+    var hash = 0x811C9DC5;
+    for (final unit in text.codeUnits) {
+      hash ^= unit;
+      hash = (hash * 0x01000193) & 0x7FFFFFFF;
+    }
+    return hash;
   }
 
   static String _buildSinglePassageSummaryGbnf(PassageId passageId) {

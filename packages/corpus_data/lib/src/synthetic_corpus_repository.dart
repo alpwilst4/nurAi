@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:core_domain/core_domain.dart';
 import 'package:corpus_domain/corpus_domain.dart';
 
@@ -375,6 +377,7 @@ final class SyntheticCorpusRepository
     String? langCode,
     Set<PassageId> excludePassageIds = const <PassageId>{},
     Set<String> workIds = const <String>{},
+    List<String> chapterFilters = const <String>[],
   }) async {
     final queryTokens = _normalizer.tokenize(query);
     final expandedTokens = <String>{...queryTokens};
@@ -388,8 +391,28 @@ final class SyntheticCorpusRepository
       for (final code in themeCodes) ...?_themeToPassageIds[code],
     };
 
+    final cleanChapters = chapterFilters
+        .map((c) => c.trim())
+        .where((c) => c.isNotEmpty)
+        .toList(growable: false);
+
+    final chapterMatched = cleanChapters.isEmpty
+        ? const <Passage>[]
+        : _passages
+            .where(
+              (p) =>
+                  !excludePassageIds.contains(p.id) &&
+                  (workIds.isEmpty || workIds.contains(p.workId)) &&
+                  _normalizer.matchesChapterFilters(p.chapterPath, cleanChapters),
+            )
+            .toList(growable: false);
+
+    final candidatePool = chapterMatched.isNotEmpty ? chapterMatched : _passages;
+    final hasChapterPin = chapterMatched.isNotEmpty;
+
     final scored = <VerifiedCitation>[];
-    for (final passage in _passages) {
+    for (var i = 0; i < candidatePool.length; i++) {
+      final passage = candidatePool[i];
       if (excludePassageIds.contains(passage.id)) continue;
       if (workIds.isNotEmpty && !workIds.contains(passage.workId)) continue;
       final passageTokens = _normalizer.tokenize(
@@ -400,7 +423,10 @@ final class SyntheticCorpusRepository
           ? 0.0
           : overlap / expandedTokens.length;
       final themeScore = themeBoostedIds.contains(passage.id.value) ? 0.65 : 0.0;
-      final combined = (themeScore + lexicalScore).clamp(0.0, 1.0);
+      final chapterScore =
+          hasChapterPin ? (0.85 - (i * 0.01)).clamp(0.70, 0.85) : 0.0;
+      final combined =
+          (chapterScore + themeScore + lexicalScore).clamp(0.0, 1.0);
       if (combined > 0.0) {
         scored.add(
           VerifiedCitation(passage: passage, retrievalScore: combined),
@@ -427,6 +453,77 @@ final class SyntheticCorpusRepository
     return Success<List<VerifiedCitation>, DomainFailure>(
       scored.take(limit).toList(growable: false),
     );
+  }
+
+  @override
+  Future<Result<List<VerifiedCitation>, DomainFailure>> sampleDiversePassages({
+    required int count,
+    Set<String> workIds = const <String>{},
+    List<String> chapterFilters = const <String>[],
+    String? langCode,
+    Set<PassageId> excludePassageIds = const <PassageId>{},
+    int seed = 0,
+  }) async {
+    final targetCount = count.clamp(1, 7);
+    final cleanChapters = chapterFilters
+        .map((c) => c.trim())
+        .where((c) => c.isNotEmpty)
+        .toList(growable: false);
+
+    final eligible = _passages
+        .where(
+          (p) =>
+              !excludePassageIds.contains(p.id) &&
+              (workIds.isEmpty || workIds.contains(p.workId)) &&
+              (cleanChapters.isEmpty ||
+                  _normalizer.matchesChapterFilters(
+                    p.chapterPath,
+                    cleanChapters,
+                  )),
+        )
+        .toList(growable: false);
+    if (eligible.isEmpty) {
+      return const Success<List<VerifiedCitation>, DomainFailure>(
+        <VerifiedCitation>[],
+      );
+    }
+
+    final rng = Random(seed ^ (excludePassageIds.length * 0x9E3779B9));
+    final isScoped = workIds.isNotEmpty || cleanChapters.isNotEmpty;
+    final buckets = <String, List<Passage>>{};
+    for (final p in eligible) {
+      final key = isScoped ? p.chapterPath : p.workId;
+      (buckets[key] ??= <Passage>[]).add(p);
+    }
+    final keys = buckets.keys.toList()..shuffle(rng);
+    for (final k in keys) {
+      buckets[k]!.shuffle(rng);
+    }
+
+    final selected = <Passage>[];
+    final cursors = <String, int>{for (final k in keys) k: 0};
+    var progress = true;
+    while (selected.length < targetCount && progress) {
+      progress = false;
+      for (final k in keys) {
+        if (selected.length >= targetCount) break;
+        final list = buckets[k]!;
+        final idx = cursors[k]!;
+        if (idx < list.length) {
+          selected.add(list[idx]);
+          cursors[k] = idx + 1;
+          progress = true;
+        }
+      }
+    }
+
+    return Success<List<VerifiedCitation>, DomainFailure>(<VerifiedCitation>[
+      for (var i = 0; i < selected.length; i++)
+        VerifiedCitation(
+          passage: selected[i],
+          retrievalScore: (0.92 - (i * 0.02)).clamp(0.75, 0.92),
+        ),
+    ]);
   }
 
   @override

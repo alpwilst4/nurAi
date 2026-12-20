@@ -59,4 +59,39 @@ void main() {
     expect(defaultTrTarget.workIds, isEmpty);
     expect(defaultTrTarget.preferredLangCode, equals('tr'));
   });
+
+  test('resolves digit and Turkish word ordinals (1..100) to workIds and chapterFilters without conflating curation counts', () {
+    final secondLetter = detector.detect('2. mektuptan bir şeyler anlatır mısın?');
+    expect(secondLetter.workIds, contains('WORK-MEKTUBAT'));
+    expect(secondLetter.chapterFilters, equals(<String>['ikinci mektup|2 mektup']));
+
+    final secondLetterGenitive = detector.detect('2. mektubun ana konusu nedir?');
+    expect(secondLetterGenitive.workIds, contains('WORK-MEKTUBAT'));
+    expect(secondLetterGenitive.chapterFilters, equals(<String>['ikinci mektup|2 mektup']));
+
+    final sixteenthFirstPoint = detector.detect('16. Mektup 1. Nokta ne anlatıyor?');
+    expect(sixteenthFirstPoint.workIds, contains('WORK-MEKTUBAT'));
+    expect(
+      sixteenthFirstPoint.chapterFilters,
+      equals(<String>['on altinci mektup|16 mektup', 'birinci nokta|1 nokta']),
+    );
+
+    final wordOrdinalDeva = detector.detect("Yirmi Beşinci Lem'a İkinci Deva'da ne diyor?");
+    expect(wordOrdinalDeva.workIds, contains('WORK-LEM-ALAR'));
+    expect(
+      wordOrdinalDeva.chapterFilters,
+      equals(<String>['yirmi besinci lema|25 lema', 'ikinci deva|2 deva']),
+    );
+
+    final cevsenBab = detector.detect('2. Bâb hangi isimleri zikreder?');
+    expect(cevsenBab.workIds, contains('WORK-BUYUK-CEVSEN'));
+    expect(
+      cevsenBab.chapterFilters,
+      equals(<String>['ikinci bab|2 bab|الباب 2']),
+    );
+
+    // Bare cardinal count in a curation prompt ("en güzel 3 söz ver") must NOT be treated as 3. Söz!
+    final curationCountQuery = detector.detect('bu kitapta en güzel 3 söz ver');
+    expect(curationCountQuery.chapterFilters, isEmpty);
+  });
 }

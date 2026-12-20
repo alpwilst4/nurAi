@@ -40,6 +40,20 @@ abstract interface class HybridSearchPort {
     String? langCode,
     Set<PassageId> excludePassageIds = const <PassageId>{},
     Set<String> workIds = const <String>{},
+    List<String> chapterFilters = const <String>[],
+  });
+
+  /// Samples [count] substantive, non-duplicate author passages either across
+  /// distinct works (when [workIds] is empty) or across distinct chapters within
+  /// [workIds] / [chapterFilters], prioritizing curated gems while respecting
+  /// [excludePassageIds] and deterministic [seed] variation.
+  Future<Result<List<VerifiedCitation>, DomainFailure>> sampleDiversePassages({
+    required int count,
+    Set<String> workIds = const <String>{},
+    List<String> chapterFilters = const <String>[],
+    String? langCode,
+    Set<PassageId> excludePassageIds = const <PassageId>{},
+    int seed = 0,
   });
 }
 

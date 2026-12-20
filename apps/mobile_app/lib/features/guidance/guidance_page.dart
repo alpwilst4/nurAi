@@ -1054,7 +1054,14 @@ class _GuidancePageState extends State<GuidancePage>
             EditorCardOnlyAnswer(:final editorCards) => editorCards.isNotEmpty,
             _ => true,
           };
-          if (!hasBubbleProse) {
+          final isCuratedSelection = switch (answer) {
+            VerifiedBridgeAnswer(:final responseArchetype) =>
+              responseArchetype == QueryResponseArchetype.curatedSelection,
+            EditorCardOnlyAnswer(:final responseArchetype) =>
+              responseArchetype == QueryResponseArchetype.curatedSelection,
+            _ => false,
+          };
+          if (!hasBubbleProse || isCuratedSelection) {
             _expandedSourceTurns.add(resolvedTurnIndex);
           }
         });
@@ -2097,6 +2104,7 @@ class _GuidancePageState extends State<GuidancePage>
         :final companionReply,
         :final boundaryNotice,
         :final responseIntent,
+        :final responseArchetype,
       ) =>
         _buildCompanionChatTurn(
           context: context,
@@ -2109,6 +2117,7 @@ class _GuidancePageState extends State<GuidancePage>
           editorCards: editorCards,
           citations: verifiedCitations,
           responseIntent: responseIntent,
+          responseArchetype: responseArchetype,
           showQuickFollowUps: showQuickFollowUps,
         ),
       EditorCardOnlyAnswer(
@@ -2116,6 +2125,7 @@ class _GuidancePageState extends State<GuidancePage>
         :final editorCards,
         :final boundaryNotice,
         :final responseIntent,
+        :final responseArchetype,
       ) =>
         _buildCompanionChatTurn(
           context: context,
@@ -2128,6 +2138,7 @@ class _GuidancePageState extends State<GuidancePage>
           editorCards: editorCards,
           citations: verifiedCitations,
           responseIntent: responseIntent,
+          responseArchetype: responseArchetype,
           showQuickFollowUps: showQuickFollowUps,
         ),
     };
@@ -2144,14 +2155,21 @@ class _GuidancePageState extends State<GuidancePage>
     required List<VerifiedBridgeCard> editorCards,
     required List<VerifiedCitation> citations,
     required FollowUpIntent responseIntent,
+    required QueryResponseArchetype responseArchetype,
     required bool showQuickFollowUps,
   }) {
     final isSourcesExpanded = _expandedSourceTurns.contains(turnIndex);
-    final modeTag = switch (responseIntent) {
-      FollowUpIntent.elaborate => 'Devam · Derinleştirme',
-      FollowUpIntent.moreSources => 'Farklı Kaynaklar',
-      FollowUpIntent.simplify => 'Sade Anlatım',
-      FollowUpIntent.standard => null,
+    final modeTag = switch (responseArchetype) {
+      QueryResponseArchetype.curatedSelection =>
+        'Seçki · ${citations.length} Pasaj',
+      QueryResponseArchetype.chapterOrWorkStudy => 'Bölüm İncelemesi',
+      QueryResponseArchetype.passageClarification => 'Açıklama · Sade Anlatım',
+      _ => switch (responseIntent) {
+          FollowUpIntent.elaborate => 'Devam · Derinleştirme',
+          FollowUpIntent.moreSources => 'Farklı Kaynaklar',
+          FollowUpIntent.simplify => 'Sade Anlatım',
+          FollowUpIntent.standard => null,
+        },
     };
 
     // Prepare warm readable paragraphs for the chat bubble, stripping any raw internal ID tags.
@@ -2297,7 +2315,14 @@ class _GuidancePageState extends State<GuidancePage>
                         runSpacing: 6,
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: <Widget>[
-                          ...citations.take(2).map(
+                          ...citations
+                              .take(
+                                responseArchetype ==
+                                        QueryResponseArchetype.curatedSelection
+                                    ? citations.length
+                                    : 2,
+                              )
+                              .map(
                                 (cit) => ActionChip(
                                   visualDensity: VisualDensity.compact,
                                   avatar: Icon(

@@ -7,6 +7,7 @@ sealed class GuidanceState {
     this.turnCount = 0,
     this.anchorUserText,
     this.shownPassageIds = const <PassageId>[],
+    this.lastTurnPassageIds = const <PassageId>[],
     this.shownCardIds = const <String>[],
     this.continuationPivotPassageId,
   });
@@ -17,6 +18,7 @@ sealed class GuidanceState {
   final int turnCount;
   final String? anchorUserText;
   final List<PassageId> shownPassageIds;
+  final List<PassageId> lastTurnPassageIds;
   final List<String> shownCardIds;
   final PassageId? continuationPivotPassageId;
 }
@@ -33,6 +35,7 @@ final class GuidanceRestored extends GuidanceState {
     required super.turnCount,
     super.anchorUserText,
     super.shownPassageIds = const <PassageId>[],
+    super.lastTurnPassageIds = const <PassageId>[],
     super.shownCardIds = const <String>[],
     super.continuationPivotPassageId,
   });
@@ -44,6 +47,7 @@ final class GuidanceProcessing extends GuidanceState {
     required super.turnCount,
     super.anchorUserText,
     super.shownPassageIds = const <PassageId>[],
+    super.lastTurnPassageIds = const <PassageId>[],
     super.shownCardIds = const <String>[],
     super.continuationPivotPassageId,
     this.streamingReply = '',
@@ -61,6 +65,7 @@ final class GuidanceAnswered extends GuidanceState {
     required super.turnCount,
     super.anchorUserText,
     super.shownPassageIds = const <PassageId>[],
+    super.lastTurnPassageIds = const <PassageId>[],
     super.shownCardIds = const <String>[],
     super.continuationPivotPassageId,
   });
@@ -75,6 +80,7 @@ final class GuidanceError extends GuidanceState {
     required super.turnCount,
     super.anchorUserText,
     super.shownPassageIds = const <PassageId>[],
+    super.lastTurnPassageIds = const <PassageId>[],
     super.shownCardIds = const <String>[],
     super.continuationPivotPassageId,
   });
