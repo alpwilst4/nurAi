@@ -88,7 +88,7 @@ void main() {
       final bridge = answer as VerifiedBridgeAnswer;
       expect(bridge.companionReply, contains('Bediüzzaman Said Nursî'));
       expect(bridge.companionReply, contains('bugüne odaklayabilirsin'));
-      expect(engine.lastTemperature, closeTo(0.45, 0.01));
+      expect(engine.lastTemperature, closeTo(0.55, 0.01));
     },
   );
 
@@ -296,6 +296,9 @@ void main() {
       expect(sys, contains('Pasaj şöyle ifade eder'));
       expect(sys, contains('lügat gibi kelime tanımları yapma'));
       expect(sys, contains('SOZLUK_ISTILAHLAR'));
+      expect(sys, contains('"sen" dili'));
+      expect(sys, contains('ÜSLUP VE YAKINLIK PUSULASI'));
+      expect(sys, contains('SORU VE CEVAPLA BAĞLANTILI SICAK KAPANIŞ'));
       expect(sys, contains('günlük hayat adımı'));
       expect(sys, contains('KÜLLİYATTA DOĞRUDAN CEVABI YOKSA'));
       expect(sys, contains('yanıtın hemen başında nazik'));
@@ -304,7 +307,7 @@ void main() {
       final conceptDirective =
           LocalLlmGroundedResponder.buildConversationalDirective(
         request: GroundedResponseRequest(
-          userText: "Said Nursî'ye göre en büyük günahlar nedir?",
+          userText: "Said Nursî'ye göre sünnetlere neden uyulmalıdır?",
           detectedThemeCodes: const <String>[],
           verifiedCitations: <VerifiedCitation>[_sampleCitation()],
           approvedEditorCards: const <VerifiedBridgeCard>[],
@@ -316,11 +319,20 @@ void main() {
       expect(conceptDirective, contains('Bediüzzaman Said Nursî Hazretleri'));
       expect(conceptDirective, contains('SOZLUK_ISTILAHLAR'));
       expect(conceptDirective, contains('günlük hayata taşıyan'));
+      expect(conceptDirective, contains('"sen" dili'));
+      expect(
+        conceptDirective,
+        contains('soru ve anlattığın cevapla doğrudan bağlantılı'),
+      );
       expect(conceptDirective, contains('Pasajda şöyle deniyor'));
       expect(conceptDirective, contains('Lügat anlamı'));
       expect(
         conceptDirective,
         isNot(contains('"Bediüzzaman Said Nursî Hazretleri",')),
+      );
+      expect(
+        conceptDirective,
+        isNot(contains('"Bu merakın çok kıymetli"')),
       );
       expect(conceptDirective, isNot(contains('DOGRUDAN_KAYNAK_UYARISI')));
 

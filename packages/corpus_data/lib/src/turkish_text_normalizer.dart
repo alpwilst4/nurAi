@@ -43,6 +43,7 @@ final class TurkishTextNormalizer {
     'istiyorum', 'misin', 'musun', 'midir', 'mudur', 'sozu', 'ifade', 'eder',
     'anlatilir', 'aciklaniyor', 'izah', 'edilir', 'birlikte', 'onerir', 'karsilastirir',
     'kimse', 'yildir', 'etti', 'geceleri', 'icim', 'icimdeki',
+    'ye', 'ya', 'yi', 'yu', 'nin', 'nun', 'in', 'un', 'en',
   };
 
   static const Set<String> conversationalFillerTokens = <String>{
@@ -215,7 +216,7 @@ final class TurkishTextNormalizer {
     }
     if (hasAny(const <String>['sunnet'])) {
       bridged.addAll(const <String>[
-        'sunnet', 'seniyye', 'ittiba', 'resul', 'ahmediye',
+        'sunnet', 'seniyye', 'muhabbetullah', 'ittiba', 'resul', 'ahmediye',
       ]);
     }
     if (hasAny(const <String>['olum', 'olmek', 'olunce'])) {

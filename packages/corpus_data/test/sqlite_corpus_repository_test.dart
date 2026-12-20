@@ -374,6 +374,22 @@ void main() {
     );
     expect(gunahBridge, containsAll(<String>['kebair', 'masiyet', 'takva']));
 
+    final detachedSunnetCore = normalizer.tokenizeCoreTerms(
+      'Said Nursi ye gore sunnetlere neden uyulmalidir?',
+    );
+    expect(detachedSunnetCore, isNot(contains('said')));
+    expect(detachedSunnetCore, isNot(contains('nursi')));
+    expect(detachedSunnetCore, isNot(contains('ye')));
+    expect(detachedSunnetCore.any((t) => t.startsWith('sunnet')), isTrue);
+
+    final sunnetBridge = normalizer.expandConceptualRisaleTerms(
+      'Said Nursi ye gore sunnetlere neden uyulmalidir?',
+    );
+    expect(
+      sunnetBridge,
+      containsAll(<String>['sunnet', 'seniyye', 'muhabbetullah', 'ittiba']),
+    );
+
     // Verify in-memory SQLite ranks doctrinal kebâir passage ahead of Lahika mentioning Said Nursî
     final tempDir = await Directory.systemTemp.createTemp('nurai_doctrinal_test_');
     final dbPath = '${tempDir.path}${Platform.pathSeparator}doctrinal.db';
