@@ -22,29 +22,45 @@ import '../common/plain_turkish_explanation_box.dart';
 import '../feedback/zero_pii_feedback_dialog.dart';
 import 'chat_history_sheet.dart';
 
+final class _QueuedPrompt {
+  const _QueuedPrompt({
+    required this.id,
+    required this.text,
+    this.explicitIntent,
+  });
+
+  final int id;
+  final String text;
+  final FollowUpIntent? explicitIntent;
+}
+
 final class _GuidanceTurn {
   const _GuidanceTurn({
     required this.question,
     this.answer,
     this.error,
     this.isPending = false,
+    this.isInterrupted = false,
   });
 
   final String question;
   final GroundedAnswer? answer;
   final String? error;
   final bool isPending;
+  final bool isInterrupted;
 
   _GuidanceTurn copyWith({
     GroundedAnswer? answer,
     String? error,
     bool? isPending,
+    bool? isInterrupted,
   }) {
     return _GuidanceTurn(
       question: question,
       answer: answer ?? this.answer,
       error: error ?? this.error,
       isPending: isPending ?? this.isPending,
+      isInterrupted: isInterrupted ?? this.isInterrupted,
     );
   }
 }
@@ -129,7 +145,13 @@ class _GuidancePageState extends State<GuidancePage>
   final Object _composerTapRegionGroupId = Object();
 
   final List<_GuidanceTurn> _turns = <_GuidanceTurn>[];
+  final List<_QueuedPrompt> _queuedPrompts = <_QueuedPrompt>[];
+  int _nextQueueId = 0;
+  String? _lastDispatchedText;
+  DateTime? _lastDispatchedAt;
   final Set<int> _expandedSourceTurns = <int>{};
+
+  bool get _hasPendingTurn => _turns.any((t) => t.isPending);
   final Map<String, PlainTurkishExplanation> _explanations =
       <String, PlainTurkishExplanation>{};
   final Set<String> _loadingExplanations = <String>{};
@@ -727,6 +749,7 @@ class _GuidancePageState extends State<GuidancePage>
       _turns
         ..clear()
         ..addAll(restoredTurns);
+      _queuedPrompts.clear();
       _expandedSourceTurns.clear();
       _turnKeys.clear();
       for (var i = 0; i < restoredTurns.length; i++) {
@@ -869,9 +892,33 @@ class _GuidancePageState extends State<GuidancePage>
     }
   }
 
+  bool _isDuplicateTap(String trimmed, {bool fromQuickAction = false}) {
+    final now = DateTime.now();
+    final recentDispatch = _lastDispatchedAt != null &&
+        now.difference(_lastDispatchedAt!) < const Duration(milliseconds: 1200);
+    if (_hasPendingTurn && _turns.last.question.trim() == trimmed) {
+      if (fromQuickAction ||
+          (_lastDispatchedAt != null &&
+              now.difference(_lastDispatchedAt!) <
+                  const Duration(milliseconds: 1500))) {
+        return true;
+      }
+    }
+    if (recentDispatch && _lastDispatchedText == trimmed) {
+      return true;
+    }
+    if (fromQuickAction &&
+        _queuedPrompts.isNotEmpty &&
+        _queuedPrompts.last.text == trimmed) {
+      return true;
+    }
+    return false;
+  }
+
   void _startFreshAndSubmit(String text) {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return;
+    if (_isDuplicateTap(trimmed, fromQuickAction: true)) return;
 
     _dismissKeyboard();
     final hadVoiceActivity = _isListeningVoice ||
@@ -882,6 +929,8 @@ class _GuidancePageState extends State<GuidancePage>
       _cancelVoiceTimers();
       widget.speechInputPort?.stopListening();
     }
+    _lastDispatchedText = trimmed;
+    _lastDispatchedAt = DateTime.now();
     setState(() {
       if (hadVoiceActivity) {
         _voicePhase = VoiceInputPhase.idle;
@@ -894,6 +943,7 @@ class _GuidancePageState extends State<GuidancePage>
       _activeSessionTitle = null;
       _highlightedTurnIndex = null;
       _turnKeys.clear();
+      _queuedPrompts.clear();
       _turns
         ..clear()
         ..add(_GuidanceTurn(question: trimmed, isPending: true));
@@ -911,7 +961,11 @@ class _GuidancePageState extends State<GuidancePage>
     _scrollToBottom();
   }
 
-  void _submitMessage([String? overrideText, FollowUpIntent? explicitIntent]) {
+  void _submitMessage([
+    String? overrideText,
+    FollowUpIntent? explicitIntent,
+    bool fromQuickAction = false,
+  ]) {
     final text = (overrideText ?? _inputController.text).trim();
     final hadVoiceActivity = _isListeningVoice ||
         (widget.speechInputPort?.isListening ?? false) ||
@@ -924,29 +978,93 @@ class _GuidancePageState extends State<GuidancePage>
       return;
     }
 
+    if (_isDuplicateTap(text, fromQuickAction: fromQuickAction)) {
+      _dismissKeyboard();
+      return;
+    }
+
     _dismissKeyboard();
     if (hadVoiceActivity) {
       _voiceUiSessionId++;
       _cancelVoiceTimers();
       widget.speechInputPort?.stopListening();
     }
+
+    final bloc = context.read<GuidanceBloc>();
+    final isBusy = _hasPendingTurn || bloc.state is GuidanceProcessing;
+    if (isBusy) {
+      setState(() {
+        if (hadVoiceActivity) {
+          _voicePhase = VoiceInputPhase.idle;
+          _voiceSoundLevel = 0.0;
+          _voiceElapsedSeconds = 0;
+          _voiceStatusMessage = null;
+        }
+        if (_queuedPrompts.isEmpty || _queuedPrompts.last.text != text) {
+          _queuedPrompts.add(
+            _QueuedPrompt(
+              id: ++_nextQueueId,
+              text: text,
+              explicitIntent: explicitIntent,
+            ),
+          );
+        }
+        if (overrideText == null) {
+          _inputController.clear();
+        }
+      });
+      return;
+    }
+
+    _dispatchPromptNow(
+      text,
+      explicitIntent: explicitIntent,
+      clearVoiceUi: hadVoiceActivity,
+      clearInput: overrideText == null,
+    );
+  }
+
+  void _dispatchPromptNow(
+    String text, {
+    FollowUpIntent? explicitIntent,
+    bool interruptPending = false,
+    bool clearVoiceUi = false,
+    bool clearInput = false,
+  }) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+    _lastDispatchedText = trimmed;
+    _lastDispatchedAt = DateTime.now();
+
     final useFollowUp = explicitIntent != null || _hasGroundedHistory;
     setState(() {
-      if (hadVoiceActivity) {
+      if (clearVoiceUi) {
         _voicePhase = VoiceInputPhase.idle;
         _voiceSoundLevel = 0.0;
         _voiceElapsedSeconds = 0;
         _voiceStatusMessage = null;
       }
-      _turns.add(_GuidanceTurn(question: text, isPending: true));
-      _inputController.clear();
+      if (interruptPending) {
+        for (var i = 0; i < _turns.length; i++) {
+          if (_turns[i].isPending) {
+            _turns[i] = _turns[i].copyWith(
+              isPending: false,
+              isInterrupted: true,
+            );
+          }
+        }
+      }
+      _turns.add(_GuidanceTurn(question: trimmed, isPending: true));
+      if (clearInput) {
+        _inputController.clear();
+      }
     });
 
     final bloc = context.read<GuidanceBloc>();
     if (useFollowUp) {
       bloc.add(
         FollowUpSubmitted(
-          followUpText: text,
+          followUpText: trimmed,
           deviceStatus: _effectiveDeviceStatus,
           explicitIntent: explicitIntent,
           speedProfile: _currentSpeedProfile,
@@ -955,13 +1073,47 @@ class _GuidancePageState extends State<GuidancePage>
     } else {
       bloc.add(
         NarrativeSubmitted(
-          userText: text,
+          userText: trimmed,
           deviceStatus: _effectiveDeviceStatus,
           speedProfile: _currentSpeedProfile,
         ),
       );
     }
     _scrollToBottom();
+  }
+
+  void _drainNextQueuedPrompt() {
+    if (!mounted || _hasPendingTurn || _queuedPrompts.isEmpty) return;
+    final next = _queuedPrompts.removeAt(0);
+    setState(() {});
+    _dispatchPromptNow(next.text, explicitIntent: next.explicitIntent);
+  }
+
+  void _sendQueuedPromptImmediately() {
+    if (_queuedPrompts.isEmpty) return;
+    final next = _queuedPrompts.removeAt(0);
+    _dispatchPromptNow(
+      next.text,
+      explicitIntent: next.explicitIntent,
+      interruptPending: true,
+    );
+  }
+
+  void _editQueuedPrompt() {
+    if (_queuedPrompts.isEmpty) return;
+    final next = _queuedPrompts.removeAt(0);
+    setState(() {
+      _inputController.text = next.text;
+      _inputController.selection = TextSelection.collapsed(
+        offset: next.text.length,
+      );
+    });
+    _inputFocusNode.requestFocus();
+  }
+
+  void _cancelQueuedPrompt() {
+    if (_queuedPrompts.isEmpty) return;
+    setState(() => _queuedPrompts.removeAt(0));
   }
 
   void _resetChat() {
@@ -976,6 +1128,7 @@ class _GuidancePageState extends State<GuidancePage>
       _highlightedTurnIndex = null;
       _turnKeys.clear();
       _turns.clear();
+      _queuedPrompts.clear();
       _expandedSourceTurns.clear();
       _inputController.clear();
       _voicePhase = VoiceInputPhase.idle;
@@ -1011,7 +1164,7 @@ class _GuidancePageState extends State<GuidancePage>
   void _handleBlocState(BuildContext context, GuidanceState state) {
     switch (state) {
       case GuidanceIdle():
-        if (_turns.isNotEmpty) {
+        if (_turns.isNotEmpty || _queuedPrompts.isNotEmpty) {
           setState(() {
             _activeSessionId = null;
             _activeSessionCreatedAtUtc = null;
@@ -1019,6 +1172,7 @@ class _GuidancePageState extends State<GuidancePage>
             _highlightedTurnIndex = null;
             _turnKeys.clear();
             _turns.clear();
+            _queuedPrompts.clear();
             _expandedSourceTurns.clear();
           });
         }
@@ -1078,6 +1232,11 @@ class _GuidancePageState extends State<GuidancePage>
             _explainExpandedCitations(citations, answer: answer);
           }
         }
+        if (_queuedPrompts.isNotEmpty) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            _drainNextQueuedPrompt();
+          });
+        }
       case GuidanceError(:final message):
         setState(() {
           if (_turns.isNotEmpty && _turns.last.isPending) {
@@ -1090,6 +1249,11 @@ class _GuidancePageState extends State<GuidancePage>
           }
         });
         _scrollToBottom();
+        if (_queuedPrompts.isNotEmpty) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            _drainNextQueuedPrompt();
+          });
+        }
     }
   }
 
@@ -1637,7 +1801,7 @@ class _GuidancePageState extends State<GuidancePage>
             child: Card(
               clipBehavior: Clip.antiAlias,
               child: InkWell(
-                onTap: () => _submitMessage(example.prompt),
+                onTap: () => _submitMessage(example.prompt, null, true),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 14,
@@ -1814,6 +1978,29 @@ class _GuidancePageState extends State<GuidancePage>
                     ),
                   ),
                 )
+            else if (turn.isInterrupted)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Icon(
+                      Icons.info_outline_rounded,
+                      size: 14,
+                      color: theme.colorScheme.outline,
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        'Yeni soru gönderildiği için bu yanıt beklenmedi.',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.outline,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              )
             else if (turn.error != null)
               Card(
                 child: Padding(
@@ -2412,6 +2599,7 @@ class _GuidancePageState extends State<GuidancePage>
                 onPressed: () => _submitMessage(
                   'Daha detaylı açıklar mısın?',
                   FollowUpIntent.elaborate,
+                  true,
                 ),
               ),
               ActionChip(
@@ -2425,6 +2613,7 @@ class _GuidancePageState extends State<GuidancePage>
                 onPressed: () => _submitMessage(
                   'Başka pasajlarda ne diyor?',
                   FollowUpIntent.moreSources,
+                  true,
                 ),
               ),
               ActionChip(
@@ -2438,6 +2627,7 @@ class _GuidancePageState extends State<GuidancePage>
                 onPressed: () => _submitMessage(
                   'Bunu daha sade anlatır mısın?',
                   FollowUpIntent.simplify,
+                  true,
                 ),
               ),
             ],
@@ -2720,6 +2910,12 @@ class _GuidancePageState extends State<GuidancePage>
               compactComposer: compactComposer,
               isProcessing: isProcessing,
             ),
+          if (_queuedPrompts.isNotEmpty)
+            _buildQueuedPromptBar(
+              theme,
+              layout: layout,
+              compactComposer: compactComposer,
+            ),
           TapRegion(
             groupId: _composerTapRegionGroupId,
             child: Row(
@@ -2776,7 +2972,7 @@ class _GuidancePageState extends State<GuidancePage>
                         });
                       }
                     },
-                    onSubmitted: isProcessing ? null : (_) => _submitMessage(),
+                    onSubmitted: (_) => _submitMessage(),
                     decoration: InputDecoration(
                       hintText: _isListeningVoice
                           ? 'Konuşabilirsin, sözlerin burada belirecek...'
@@ -2805,13 +3001,142 @@ class _GuidancePageState extends State<GuidancePage>
                   padding: const EdgeInsets.only(bottom: 2),
                   child: IconButton.filled(
                     key: const Key('guidance_submit_button'),
-                    tooltip: 'Gönder',
-                    onPressed: isProcessing ? null : () => _submitMessage(),
-                    icon: const Icon(Icons.arrow_upward_rounded),
+                    tooltip: isProcessing ? 'Sıraya Ekle' : 'Gönder',
+                    onPressed: () => _submitMessage(),
+                    icon: Icon(
+                      isProcessing
+                          ? Icons.schedule_send_rounded
+                          : Icons.arrow_upward_rounded,
+                    ),
                   ),
                 ),
               ],
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildQueuedPromptBar(
+    ThemeData theme, {
+    required AppResponsive layout,
+    required bool compactComposer,
+  }) {
+    final next = _queuedPrompts.first;
+    final count = _queuedPrompts.length;
+    return Container(
+      key: const Key('guidance_queued_prompt_bar'),
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: EdgeInsets.fromLTRB(
+        layout.isExtraCompact ? 10 : 12,
+        compactComposer ? 6 : 8,
+        6,
+        compactComposer ? 4 : 6,
+      ),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.secondaryContainer.withValues(alpha: 0.48),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: theme.colorScheme.secondary.withValues(alpha: 0.35),
+        ),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Icon(
+                  Icons.schedule_send_rounded,
+                  size: 15,
+                  color: theme.colorScheme.secondary,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      count > 1 ? 'Sıradaki soru ($count)' : 'Sıradaki soru',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: theme.colorScheme.secondary,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      next.text,
+                      key: const Key('guidance_queued_prompt_text'),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSecondaryContainer,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                key: const Key('guidance_queue_cancel_button'),
+                tooltip: 'Sıradan Kaldır',
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                padding: EdgeInsets.zero,
+                onPressed: _cancelQueuedPrompt,
+                icon: Icon(
+                  Icons.close_rounded,
+                  size: 16,
+                  color: theme.colorScheme.onSecondaryContainer,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: <Widget>[
+              TextButton.icon(
+                key: const Key('guidance_queue_edit_button'),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  minimumSize: const Size(0, 30),
+                ),
+                onPressed: _editQueuedPrompt,
+                icon: const Icon(Icons.edit_outlined, size: 15),
+                label: const Text(
+                  'Düzenle',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: FilledButton.tonalIcon(
+                  key: const Key('guidance_queue_send_now_button'),
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    minimumSize: const Size(0, 30),
+                  ),
+                  onPressed: _sendQueuedPromptImmediately,
+                  icon: const Icon(Icons.send_rounded, size: 14),
+                  label: Text(
+                    layout.isExtraCompact ? 'Şimdi Gönder' : 'Beklemeden Gönder',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+            ],
           ),
         ],
       ),
