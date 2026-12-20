@@ -86,7 +86,8 @@ final class LocalNotificationService implements LocalNotificationSchedulerPort {
 
   Future<String> _resolveLocalTimezoneName() async {
     try {
-      final raw = await FlutterTimezone.getLocalTimezone();
+      final raw = await FlutterTimezone.getLocalTimezone()
+          .timeout(const Duration(seconds: 3));
       if (raw.trim().isNotEmpty) {
         return raw.trim();
       }
@@ -237,8 +238,12 @@ final class LocalNotificationService implements LocalNotificationSchedulerPort {
   }
 
   Future<void> _cancelManagedNotifications() async {
-    for (var i = 0; i < _maxManagedSlots; i++) {
-      await _plugin.cancel(_baseNotificationId + i);
+    final pending = await _plugin.pendingNotificationRequests();
+    for (final req in pending) {
+      if (req.id >= _baseNotificationId &&
+          req.id < _baseNotificationId + _maxManagedSlots) {
+        await _plugin.cancel(req.id);
+      }
     }
   }
 
