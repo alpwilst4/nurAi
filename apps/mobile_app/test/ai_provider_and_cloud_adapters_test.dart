@@ -312,7 +312,7 @@ void main() {
         'api.openai.com/v1/models',
         'api.openai.com/v1/responses',
         'api.openai.com/v1/chat/completions',
-        'generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent',
+        'generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent',
         'api.anthropic.com/v1/messages',
       ]),
     );
@@ -522,8 +522,10 @@ void main() {
       await reloaded.saveByokConfig(vendor: ByokVendor.gemini, apiKey: 'AIza-x');
       await reloaded.setModelTier(ChatModelTier.instant);
       expect(reloaded.value.effectiveByokModel, equals('gemini-3.5-flash-lite'));
+      await reloaded.setModelTier(ChatModelTier.medium);
+      expect(reloaded.value.effectiveByokModel, equals('gemini-3-flash-preview'));
       await reloaded.setModelTier(ChatModelTier.high);
-      expect(reloaded.value.effectiveByokModel, equals('gemini-3.1-flash-lite'));
+      expect(reloaded.value.effectiveByokModel, equals('gemini-4-helium'));
     } finally {
       await dir.delete(recursive: true);
     }

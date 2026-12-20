@@ -45,15 +45,15 @@ test('POST /v1/generate routes instant/medium/high via Gemini API, uses thinking
       hasSignal: Boolean(init.signal),
     });
     if (forceHighMultiHop) {
-      if (url.includes('gemini-3.5-flash-lite')) {
+      if (url.includes('gemini-4-helium')) {
         return new Response('overloaded', { status: 503 });
       }
-      if (url.includes('gemini-3.1-flash-lite')) {
+      if (url.includes('gemini-3-flash-preview')) {
         throw new Error('upstream_timeout_10000ms');
       }
       forceHighMultiHop = false;
     }
-    if (forceMedium429 && url.includes('gemini-3.5-flash-lite')) {
+    if (forceMedium429 && url.includes('gemini-3-flash-preview')) {
       forceMedium429 = false;
       return new Response('quota exceeded', { status: 429 });
     }
@@ -104,7 +104,7 @@ test('POST /v1/generate routes instant/medium/high via Gemini API, uses thinking
         assert.equal(data.model, undefined);
       }
 
-      // High: gemini-4-hydrogen (503) -> gemini-4-helium (timeout) -> gemini-3-flash-preview (200)
+      // High: gemini-4-helium (503) -> gemini-3-flash-preview (timeout) -> gemini-3.5-flash-lite (200)
       forceHighMultiHop = true;
       const highFallbackResp = await fetch(`${baseUrl}/v1/generate`, {
         method: 'POST',
@@ -122,7 +122,7 @@ test('POST /v1/generate routes instant/medium/high via Gemini API, uses thinking
       });
       assert.equal(highFallbackResp.status, 200);
 
-      // Medium: gemini-4-hydrogen (429) -> gemini-3-flash-preview (low, 200)
+      // Medium: gemini-3-flash-preview (429) -> gemini-4-helium (minimal, 200)
       forceMedium429 = true;
       const medFallbackResp = await fetch(`${baseUrl}/v1/generate`, {
         method: 'POST',
@@ -152,29 +152,29 @@ test('POST /v1/generate routes instant/medium/high via Gemini API, uses thinking
   assert.equal(seenCalls[0].body.generationConfig.responseMimeType, 'application/json');
   assert.equal(seenCalls[0].apiKey, 'AIza-server-only');
 
-  // medium -> gemini-3.5-flash-lite (thinkingBudget 256, +256 headroom)
-  assert.match(seenCalls[1].url, /gemini-3\.5-flash-lite:generateContent$/);
-  assert.equal(seenCalls[1].body.generationConfig.thinkingConfig.thinkingBudget, 256);
-  assert.equal(seenCalls[1].body.generationConfig.maxOutputTokens, 512);
+  // medium -> gemini-3-flash-preview (thinkingLevel minimal, +0 headroom)
+  assert.match(seenCalls[1].url, /gemini-3-flash-preview:generateContent$/);
+  assert.equal(seenCalls[1].body.generationConfig.thinkingConfig.thinkingLevel, 'minimal');
+  assert.equal(seenCalls[1].body.generationConfig.maxOutputTokens, 256);
 
-  // high -> gemini-3.5-flash-lite (thinkingBudget 512, +512 headroom)
-  assert.match(seenCalls[2].url, /gemini-3\.5-flash-lite:generateContent$/);
-  assert.equal(seenCalls[2].body.generationConfig.thinkingConfig.thinkingBudget, 512);
-  assert.equal(seenCalls[2].body.generationConfig.maxOutputTokens, 768);
+  // high -> gemini-4-helium (thinkingLevel low, +768 headroom)
+  assert.match(seenCalls[2].url, /gemini-4-helium:generateContent$/);
+  assert.equal(seenCalls[2].body.generationConfig.thinkingConfig.thinkingLevel, 'low');
+  assert.equal(seenCalls[2].body.generationConfig.maxOutputTokens, 1024);
 
-  // high multi-hop: 3.5-flash-lite (503) -> 3.1-flash-lite (timeout) -> flash-lite-latest (200)
-  assert.match(seenCalls[3].url, /gemini-3\.5-flash-lite:generateContent$/);
-  assert.match(seenCalls[4].url, /gemini-3\.1-flash-lite:generateContent$/);
-  assert.equal(seenCalls[4].body.generationConfig.thinkingConfig.thinkingBudget, 512);
-  assert.match(seenCalls[5].url, /gemini-flash-lite-latest:generateContent$/);
-  assert.equal(seenCalls[5].body.generationConfig.thinkingConfig, undefined);
-  assert.equal(seenCalls[5].body.generationConfig.maxOutputTokens, 256);
+  // high multi-hop: 4-helium (503) -> 3-flash-preview (timeout) -> 3.5-flash-lite (thinkingBudget 512, 200)
+  assert.match(seenCalls[3].url, /gemini-4-helium:generateContent$/);
+  assert.match(seenCalls[4].url, /gemini-3-flash-preview:generateContent$/);
+  assert.equal(seenCalls[4].body.generationConfig.thinkingConfig.thinkingLevel, 'low');
+  assert.match(seenCalls[5].url, /gemini-3\.5-flash-lite:generateContent$/);
+  assert.equal(seenCalls[5].body.generationConfig.thinkingConfig.thinkingBudget, 512);
+  assert.equal(seenCalls[5].body.generationConfig.maxOutputTokens, 768);
 
-  // medium fallback: 3.5-flash-lite (429) -> 3.1-flash-lite (thinkingBudget 256)
-  assert.match(seenCalls[6].url, /gemini-3\.5-flash-lite:generateContent$/);
-  assert.match(seenCalls[7].url, /gemini-3\.1-flash-lite:generateContent$/);
-  assert.equal(seenCalls[7].body.generationConfig.thinkingConfig.thinkingBudget, 256);
-  assert.equal(seenCalls[7].body.generationConfig.maxOutputTokens, 512);
+  // medium fallback: 3-flash-preview (429) -> 4-helium (thinkingLevel minimal)
+  assert.match(seenCalls[6].url, /gemini-3-flash-preview:generateContent$/);
+  assert.match(seenCalls[7].url, /gemini-4-helium:generateContent$/);
+  assert.equal(seenCalls[7].body.generationConfig.thinkingConfig.thinkingLevel, 'minimal');
+  assert.equal(seenCalls[7].body.generationConfig.maxOutputTokens, 256);
 });
 
 test('enforces app token auth (401), rate limits (429), body cap (413), and upstream errors (502)', async () => {
@@ -540,9 +540,9 @@ test('POST /v1/stream streams SSE deltas, omits responseMimeType for text format
   );
 
   assert.equal(seenUrls.length, 3);
-  assert.match(seenUrls[0], /gemini-3\.5-flash-lite:streamGenerateContent\?alt=sse$/);
-  assert.match(seenUrls[1], /gemini-3\.1-flash-lite:streamGenerateContent\?alt=sse$/);
-  assert.match(seenUrls[2], /gemini-flash-lite-latest:streamGenerateContent\?alt=sse$/);
+  assert.match(seenUrls[0], /gemini-4-helium:streamGenerateContent\?alt=sse$/);
+  assert.match(seenUrls[1], /gemini-3-flash-preview:streamGenerateContent\?alt=sse$/);
+  assert.match(seenUrls[2], /gemini-3\.5-flash-lite:streamGenerateContent\?alt=sse$/);
   assert.equal(seenBodies[0].generationConfig.responseMimeType, undefined);
   assert.equal(seenBodies[2].generationConfig.responseMimeType, undefined);
 });
