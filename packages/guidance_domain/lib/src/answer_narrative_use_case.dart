@@ -698,17 +698,22 @@ final class AnswerNarrativeUseCase {
     final lookup = _lexiconLookup;
     if (lookup == null) return const <LexiconEntry>[];
 
-    // Hydrate lexicon definitions ONLY when the user actually asked for clarification,
-    // simplification, or a specific term's meaning — never turn normal hitabet into a dictionary.
-    final wantsLexicon =
+    // Hydrate verified lexicon definitions for explicit clarification/simplification
+    // turns AND doctrinal concept inquiries (e.g. "Said Nursî'ye göre en büyük günahlar nedir?").
+    // Keep chapter/work studies, curated selections, greetings, and everyday chats lean.
+    final isExplicitClarification =
         archetype == QueryResponseArchetype.passageClarification ||
             intent == FollowUpIntent.simplify ||
             (clarificationTargetTerm != null &&
                 clarificationTargetTerm.trim().isNotEmpty);
+    final wantsLexicon = isExplicitClarification ||
+        archetype == QueryResponseArchetype.conceptInquiry;
     if (!wantsLexicon) {
       return const <LexiconEntry>[];
     }
 
+    final maxEntries = isExplicitClarification ? 14 : 8;
+    final findLimit = isExplicitClarification ? 12 : 8;
     final entriesById = <String, LexiconEntry>{};
 
     if (clarificationTargetTerm != null &&
@@ -729,10 +734,13 @@ final class AnswerNarrativeUseCase {
       combined.write(txt.length > 900 ? txt.substring(0, 900) : txt);
     }
 
-    final res = await lookup.findTermsInText(combined.toString(), limit: 12);
+    final res = await lookup.findTermsInText(
+      combined.toString(),
+      limit: findLimit,
+    );
     if (res case Success<List<LexiconEntry>, DomainFailure>(:final value)) {
       for (final entry in value) {
-        if (entriesById.length >= 14) break;
+        if (entriesById.length >= maxEntries) break;
         entriesById.putIfAbsent(entry.entryId, () => entry);
       }
     }

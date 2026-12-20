@@ -382,4 +382,41 @@ void main() {
     expect(repo.sampleCalls, equals(1));
     expect(repo.lexiconCalls, equals(0));
   });
+
+  test('conceptInquiry hydrates compact lexicon context without affecting everyday or chapter studies', () async {
+    final repo = _CountingCorpusRepo(<Passage>[
+      makePassage(
+        'TR-MEK-22',
+        'WORK-MEKTUBAT',
+        'Yirmi İkinci Mektup',
+        'Kebâir ve mâsiyet karşısında takva kalkanı önemlidir.',
+      ),
+    ]);
+    final responder = _CountingResponder();
+    final useCase = AnswerNarrativeUseCase(
+      safetyTriage: SafetyTriageUseCase(),
+      situationGraph: repo,
+      themeExtractor: const _EmptyThemeExtractor(),
+      hybridSearch: repo,
+      integrityVerifier: verifier,
+      editorCardResponder: responder,
+      localLlmResponder: responder,
+      corpusRead: repo,
+      lexiconLookup: repo,
+    );
+
+    final res = await useCase.execute(
+      query: const NarrativeQuery(
+        userText: "Said Nursî'ye göre en büyük günahlar nedir?",
+        turnCount: 1,
+      ),
+      deviceStatus: device,
+    );
+    expect(res.isSuccess, isTrue);
+    expect(
+      responder.lastRequest!.responseArchetype,
+      equals(QueryResponseArchetype.conceptInquiry),
+    );
+    expect(repo.lexiconCalls, greaterThan(0));
+  });
 }

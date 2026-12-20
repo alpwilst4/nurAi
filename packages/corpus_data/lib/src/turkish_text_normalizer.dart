@@ -51,7 +51,30 @@ final class TurkishTextNormalizer {
     'risalesinde', 'risalesi', 'bolumunde', 'konuda', 'said', 'nursi',
     'bediuzzaman', 'ustad', 'hazretleri', 'efendi', 'bilgi', 'ver',
     'acikla', 'ozetle', 'geciyor',
+    'dusunce', 'dusunceleri', 'dusuncelerine', 'dusuncesi', 'dusuncesine',
+    'gorus', 'gorusu', 'gorusune', 'gorusleri', 'goruslerine',
+    'fikri', 'fikrine', 'yaklasim', 'yaklasimi', 'bakis', 'bakisi',
+    'acisindan',
   };
+
+  static const Set<String> _inflectedSaidTokens = <String>{
+    'said', 'saide', 'saidi', 'saidin', 'saidden', 'saidde', 'saidte',
+  };
+
+  static bool _isAuthorOrFillerToken(String token, List<String> stems) {
+    if (conversationalFillerTokens.contains(token) ||
+        stems.any(conversationalFillerTokens.contains)) {
+      return true;
+    }
+    if (token.startsWith('nursi') ||
+        token.startsWith('bediuzzaman') ||
+        token.startsWith('ustad') ||
+        token.startsWith('hazret') ||
+        _inflectedSaidTokens.contains(token)) {
+      return true;
+    }
+    return false;
+  }
 
   static final RegExp _arabicScriptRegex = RegExp(r'[\u0600-\u06FF]');
 
@@ -135,15 +158,125 @@ final class TurkishTextNormalizer {
   }
 
   /// High-precision core tokens for FTS5 AND retrieval: strips conversational filler
-  /// words (e.g. "said", "nursi", "kitabinda", "anlatiyor") only when at least one
-  /// substantive term remains.
+  /// and inflected author/honorific words (e.g. "said", "nursiye", "bediuzzamana",
+  /// "ustada", "kitabinda", "anlatiyor") along with all of their stems only when at
+  /// least one substantive term remains.
   Set<String> tokenizeCoreTerms(String raw) {
-    final stemmed = tokenizeWithStems(raw);
-    if (stemmed.isEmpty) return const <String>{};
-    final core = stemmed
-        .where((t) => !conversationalFillerTokens.contains(t))
-        .toSet();
-    return core.isNotEmpty ? core : stemmed;
+    final rawTokens = tokenize(raw);
+    if (rawTokens.isEmpty) return const <String>{};
+    final filtered = rawTokens
+        .where((t) => !turkishStopwords.contains(t))
+        .toList(growable: false);
+    final chosen = filtered.isNotEmpty ? filtered : rawTokens;
+    final core = <String>{};
+    for (final tok in chosen) {
+      final stems = expandTurkishStems(tok);
+      if (_isAuthorOrFillerToken(tok, stems)) continue;
+      core.addAll(stems);
+    }
+    if (core.isNotEmpty) return core;
+    return tokenizeWithStems(raw);
+  }
+
+  /// Returns a filler- and author-name-stripped query string suitable for dense
+  /// vector embedding, falling back to [normalize] when nothing substantive remains.
+  String buildCoreSearchQuery(String raw) {
+    final core = tokenizeCoreTerms(raw);
+    if (core.isEmpty) return normalize(raw);
+    return core.join(' ');
+  }
+
+  /// Deterministically maps common modern Turkish doctrinal queries to canonical
+  /// ASCII-normalized Risale-i Nur / lügat terms for recall bridging.
+  Set<String> expandConceptualRisaleTerms(String raw) {
+    final norm = normalize(raw);
+    if (norm.isEmpty) return const <String>{};
+    final core = tokenizeCoreTerms(raw);
+    bool hasAny(Iterable<String> roots) {
+      for (final root in roots) {
+        if (core.contains(root)) return true;
+        if (root.length >= 4 && core.any((t) => t.startsWith(root))) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    final bridged = <String>{};
+    if ((hasAny(const <String>['buyuk']) && hasAny(const <String>['gunah'])) ||
+        hasAny(const <String>['kebair'])) {
+      bridged.addAll(const <String>[
+        'kebair', 'masiyet', 'fisk', 'takva', 'giybet', 'sirk', 'zulum',
+      ]);
+    } else if (hasAny(const <String>['gunah', 'haram'])) {
+      bridged.addAll(const <String>[
+        'kebair', 'masiyet', 'takva', 'istigfar', 'tevbe',
+      ]);
+    }
+    if (hasAny(const <String>['sunnet'])) {
+      bridged.addAll(const <String>[
+        'sunnet', 'seniyye', 'ittiba', 'resul', 'ahmediye',
+      ]);
+    }
+    if (hasAny(const <String>['olum', 'olmek', 'olunce'])) {
+      bridged.addAll(const <String>[
+        'mevt', 'kabir', 'berzah', 'beka', 'ahiret',
+      ]);
+    }
+    if (hasAny(const <String>['kiyamet', 'ahiret', 'dirilis'])) {
+      bridged.addAll(const <String>['hasir', 'ahiret', 'beka', 'mizan']);
+    }
+    if (hasAny(const <String>['kader', 'irade', 'ozgur'])) {
+      bridged.addAll(const <String>['kader', 'cuzi', 'ihtiyari', 'kesb']);
+    }
+    if (hasAny(const <String>['ego', 'kibir', 'gurur', 'bencil'])) {
+      bridged.addAll(const <String>[
+        'ene', 'enaniyet', 'gurur', 'tevazu', 'ucub', 'riya',
+      ]);
+    }
+    if (hasAny(const <String>['umutsuzluk', 'umitsizlik', 'karamsar'])) {
+      bridged.addAll(const <String>['yeis', 'reca', 'umit', 'rahmet']);
+    }
+    if (hasAny(const <String>['kiskanclik', 'haset', 'hased', 'kin', 'dusmanlik'])) {
+      bridged.addAll(const <String>['hased', 'adavat', 'uhuvvet', 'ihlas']);
+    }
+    if (hasAny(const <String>['dedikodu', 'giybet'])) {
+      bridged.addAll(const <String>['giybet', 'uhuvvet']);
+    }
+    if (hasAny(const <String>['hastalik', 'hasta', 'sifa'])) {
+      bridged.addAll(const <String>['hastalik', 'safi', 'sabir', 'sukur']);
+    }
+    if (hasAny(const <String>['genclik', 'nefis', 'sehvet'])) {
+      bridged.addAll(const <String>[
+        'genclik', 'heves', 'nefis', 'iffet', 'takva',
+      ]);
+    }
+    if (hasAny(const <String>['sukur', 'nimet', 'bereket'])) {
+      bridged.addAll(const <String>['sukur', 'nimet', 'munim', 'hamd', 'iktisat']);
+    }
+    if (hasAny(const <String>['ihlas', 'samimiyet', 'gosteris'])) {
+      bridged.addAll(const <String>['ihlas', 'riya', 'uhuvvet', 'riza']);
+    }
+    if (hasAny(const <String>['dua', 'ibadet', 'namaz'])) {
+      bridged.addAll(const <String>['dua', 'ubudiyet', 'namaz', 'salat']);
+    }
+    if (hasAny(const <String>['vesvese', 'takinti', 'kuruntu'])) {
+      bridged.addAll(const <String>['vesvese', 'evham', 'vehim']);
+    }
+    if (hasAny(const <String>['evren', 'doga', 'tabiat', 'yaratilis', 'tesaduf'])) {
+      bridged.addAll(const <String>[
+        'kainat', 'tabiat', 'tevhid', 'sanat', 'esma',
+      ]);
+    }
+    if (hasAny(const <String>['ask', 'sevgi', 'muhabbet'])) {
+      bridged.addAll(const <String>['muhabbet', 'sevk', 'cemal', 'mahbub']);
+    }
+    if (hasAny(const <String>['zekat', 'faiz', 'israf', 'tasarruf'])) {
+      bridged.addAll(const <String>[
+        'zekat', 'riba', 'iktisat', 'israf', 'kanaat',
+      ]);
+    }
+    return bridged;
   }
 
   /// Word-boundary + Turkish-stem keyword matcher preventing mid-word false positives

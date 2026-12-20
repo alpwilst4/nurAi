@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:core_domain/core_domain.dart';
 import 'package:corpus_data/corpus_data.dart';
 import 'package:corpus_domain/corpus_domain.dart';
+import 'package:sqlite3/sqlite3.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -343,6 +344,153 @@ void main() {
       } finally {
         v3Repo.close();
       }
+    }
+  });
+
+  test('strips inflected author names and bridges modern Turkish doctrinal queries to Risale terms', () async {
+    const normalizer = TurkishTextNormalizer();
+
+    final gunahCore = normalizer.tokenizeCoreTerms(
+      "Said Nursî'ye göre en büyük günahlar nedir?",
+    );
+    expect(gunahCore, isNot(contains('said')));
+    expect(gunahCore, isNot(contains('nursiye')));
+    expect(gunahCore, isNot(contains('nursi')));
+    expect(gunahCore, contains('buyuk'));
+    expect(gunahCore.any((t) => t.startsWith('gunah')), isTrue);
+
+    final sunnetCore = normalizer.tokenizeCoreTerms(
+      "Bediüzzaman'a göre ve Üstad'ın düşüncelerine göre sünnet nedir?",
+    );
+    expect(sunnetCore, isNot(contains('bediuzzaman')));
+    expect(sunnetCore, isNot(contains('bediuzzamana')));
+    expect(sunnetCore, isNot(contains('ustad')));
+    expect(sunnetCore, isNot(contains('ustadin')));
+    expect(sunnetCore, isNot(contains('dusuncelerine')));
+    expect(sunnetCore, contains('sunnet'));
+
+    final gunahBridge = normalizer.expandConceptualRisaleTerms(
+      "Said Nursî'ye göre en büyük günahlar nedir?",
+    );
+    expect(gunahBridge, containsAll(<String>['kebair', 'masiyet', 'takva']));
+
+    // Verify in-memory SQLite ranks doctrinal kebâir passage ahead of Lahika mentioning Said Nursî
+    final tempDir = await Directory.systemTemp.createTemp('nurai_doctrinal_test_');
+    final dbPath = '${tempDir.path}${Platform.pathSeparator}doctrinal.db';
+    try {
+      final db = sqlite3.open(dbPath);
+      db.execute('''
+        CREATE TABLE works (
+          work_id TEXT PRIMARY KEY,
+          canonical_title TEXT NOT NULL,
+          sort_order INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE editions (
+          edition_id TEXT PRIMARY KEY,
+          work_id TEXT NOT NULL,
+          lang_code TEXT NOT NULL,
+          publisher_name TEXT NOT NULL,
+          publication_year INTEGER,
+          is_canonical INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE TABLE rights_matrix (
+          edition_id TEXT PRIMARY KEY,
+          allow_display INTEGER NOT NULL,
+          allow_fts_index INTEGER NOT NULL,
+          allow_vector_index INTEGER NOT NULL,
+          license_doc_ref TEXT
+        );
+        CREATE TABLE passages (
+          passage_id TEXT PRIMARY KEY,
+          edition_id TEXT NOT NULL,
+          work_id TEXT NOT NULL,
+          chapter_path TEXT NOT NULL,
+          seq_no INTEGER NOT NULL,
+          page_ref TEXT NOT NULL,
+          original_text TEXT NOT NULL,
+          sha256_utf8 TEXT NOT NULL,
+          speaker_role TEXT NOT NULL,
+          speaker_name TEXT NOT NULL,
+          recipient_name TEXT,
+          duplicate_cluster_id TEXT
+        );
+        CREATE VIRTUAL TABLE passages_fts USING fts5(
+          passage_id UNINDEXED,
+          chapter_path,
+          normalized_text
+        );
+        CREATE TABLE lexicon_entries (
+          entry_id TEXT PRIMARY KEY,
+          headword TEXT NOT NULL,
+          normalized_headword TEXT NOT NULL,
+          short_gloss TEXT NOT NULL,
+          source_license TEXT NOT NULL
+        );
+        CREATE TABLE lexicon_synonyms (
+          entry_id TEXT NOT NULL,
+          synonym_normalized TEXT NOT NULL
+        );
+      ''');
+
+      db.execute(
+        '''
+        INSERT INTO works (work_id, canonical_title, sort_order) VALUES
+          ('WORK-MEKTUBAT', 'Mektubat', 1),
+          ('WORK-LAHIKA', 'Emirdağ Lâhikası', 2);
+        ''',
+      );
+      db.execute(
+        '''
+        INSERT INTO editions (edition_id, work_id, lang_code, publisher_name, is_canonical) VALUES
+          ('ED-MEK', 'WORK-MEKTUBAT', 'tr', 'Test', 1),
+          ('ED-LAH', 'WORK-LAHIKA', 'tr', 'Test', 1);
+        ''',
+      );
+      db.execute(
+        '''
+        INSERT INTO rights_matrix (edition_id, allow_display, allow_fts_index, allow_vector_index) VALUES
+          ('ED-MEK', 1, 1, 1),
+          ('ED-LAH', 1, 1, 1);
+        ''',
+      );
+      db.execute(
+        '''
+        INSERT INTO passages VALUES
+          ('P-KEBAIR', 'ED-MEK', 'WORK-MEKTUBAT', 'Yirmi İkinci Mektup', 1, 's. 1',
+           'Bu zamanda kebâir ve mâsiyet o kadar çoğalmış ki takva ile korunmak zaruridir.',
+           '0000000000000000000000000000000000000000000000000000000000000001', 'author', 'Bediüzzaman', NULL, NULL),
+          ('P-LAHIKA', 'ED-LAH', 'WORK-LAHIKA', 'Mektup', 1, 's. 2',
+           'Bediüzzaman Said Nursî hazretleri bu sabah şehre selam gönderdi.',
+           '0000000000000000000000000000000000000000000000000000000000000002', 'recipient', 'Talebe', NULL, NULL);
+        ''',
+      );
+      db.execute(
+        '''
+        INSERT INTO passages_fts VALUES
+          ('P-KEBAIR', 'yirmi ikinci mektup', 'bu zamanda kebair ve masiyet o kadar cogalmis ki takva ile korunmak zaruridir'),
+          ('P-LAHIKA', 'mektup', 'bediuzzaman said nursi hazretleri bu sabah sehre selam gonderdi');
+        ''',
+      );
+      db.dispose();
+
+      final memRepo = SqliteCorpusRepository.openReadOnly(dbPath);
+      try {
+        final searchRes = await memRepo.searchPassages(
+          query: "Said Nursî'ye göre en büyük günahlar nedir?",
+          themeCodes: const <String>[],
+          langCode: 'tr',
+          limit: 5,
+        );
+        expect(searchRes.isSuccess, isTrue, reason: '$searchRes');
+        final hits =
+            (searchRes as Success<List<VerifiedCitation>, DomainFailure>).value;
+        expect(hits, isNotEmpty);
+        expect(hits.first.passage.id.value, equals('P-KEBAIR'));
+      } finally {
+        memRepo.close();
+      }
+    } finally {
+      await tempDir.delete(recursive: true);
     }
   });
 }
