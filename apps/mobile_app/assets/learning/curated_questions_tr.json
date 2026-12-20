@@ -1,0 +1,546 @@
+{
+  "schema_version": 1,
+  "description": "Copyright-clean curated Tier 3 (deep comprehension) question bank referencing canonical passage_ids loaded strictly from corpus_pack.db at runtime.",
+  "questions": [
+    {
+      "question_id": "CUR-SYN-001",
+      "passage_id": "SYN-TR-YEIS-001",
+      "work_id": "SYN-WORK-01",
+      "theme_code": "umutsuzluk_basarisizlik",
+      "concept_keys": ["yes", "umit", "hikmet"],
+      "tier": "deep_comprehension",
+      "difficulty": 1,
+      "prompt_tr": "Bu pasajda temel olarak ne anlatılmak istenmiştir?",
+      "options": [
+        { "id": "a", "text_tr": "Yeis ve ümitsizlik gayreti kıran bir engeldir; zorluklara hikmet ve ümit nazarıyla bakılmalıdır." },
+        { "id": "b", "text_tr": "Zorluklar karşısında bütün çalışmayı bırakıp yalnızca sonucun kendiliğinden değişmesini beklemek gerekir." },
+        { "id": "c", "text_tr": "İnsan karşılaştığı her sıkıntıda ümitsizliğe kapılarak geçmiş hatalarına odaklanmalıdır." },
+        { "id": "d", "text_tr": "Hikmetli bakış açısı yalnızca rahat zamanlarda geçerlidir, imtihan anında anlamını yitirir." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "Pasajda yeis ve ümitsizliğin insanın azmini kıran bir engel olduğu vurgulanır; doğru tutum zorluklara hikmet ve ümit nazarıyla bakmaktır."
+    },
+    {
+      "question_id": "CUR-SYN-002",
+      "passage_id": "SYN-TR-SABR-002",
+      "work_id": "SYN-WORK-01",
+      "theme_code": "umutsuzluk_basarisizlik",
+      "concept_keys": ["sabir", "metanet"],
+      "tier": "deep_comprehension",
+      "difficulty": 2,
+      "prompt_tr": "Pasaja göre sabır kuvveti nasıl kullanıldığında darlık hafifler?",
+      "options": [
+        { "id": "a", "text_tr": "Geçmiş ve gelecek endişelerine dağıtılmayıp bulunulan ana odaklandığında." },
+        { "id": "b", "text_tr": "Gelecekte çıkabilecek bütün ihtimalleri şimdiden hesaplayıp kaygılanıldığında." },
+        { "id": "c", "text_tr": "Geçmişte yaşanan her sıkıntı sürekli zihinde taze tutulduğunda." },
+        { "id": "d", "text_tr": "Sabır yerine şikâyet ederek sıkıntının başkalarına aktarılmasıyla." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "Metinde sabır kuvvetinin geçmişe ve geleceğe dağıtılmayıp bulunulan ana teksif edildiğinde darlığın hafifleyeceği açıkça ifade edilir."
+    },
+    {
+      "question_id": "CUR-SYN-003",
+      "passage_id": "SYN-TR-RIZK-003",
+      "work_id": "SYN-WORK-02",
+      "theme_code": "gecim_rizik_kaygisi",
+      "concept_keys": ["tevekkul", "iktisat", "rizik"],
+      "tier": "deep_comprehension",
+      "difficulty": 1,
+      "prompt_tr": "Bu pasajda tevekkül kavramı hangi doğru çerçeveyle anlatılmıştır?",
+      "options": [
+        { "id": "a", "text_tr": "İktisat ve çalışma ile sebeplere riayet edip sonucu Rahmete bırakmaktır." },
+        { "id": "b", "text_tr": "Sebepleri tamamen reddedip hiçbir gayret göstermeden beklemektir." },
+        { "id": "c", "text_tr": "Rızkı yalnızca kendi gücüyle garanti altına almaya çalışıp neticeden kaygılanmaktır." },
+        { "id": "d", "text_tr": "İktisadı bırakarak kazancın tamamını anında tüketmektir." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "Pasaj tevekkülün sebepleri bütün bütün reddetmek olmadığını; iktisat ve çalışma ile sebeplere uyup neticeyi Rahmete bırakmak olduğunu belirtir."
+    },
+    {
+      "question_id": "CUR-SYN-004",
+      "passage_id": "SYN-TR-UHUV-004",
+      "work_id": "SYN-WORK-03",
+      "theme_code": "kirginlik_kuskunluk_kin",
+      "concept_keys": ["uhuvvet", "insaf"],
+      "tier": "deep_comprehension",
+      "difficulty": 2,
+      "prompt_tr": "Bu pasaja göre kalbe huzur veren tutum aşağıdakilerden hangisidir?",
+      "options": [
+        { "id": "a", "text_tr": "Kırgınlık ve düşmanlık yerine kardeşlik bağlarını gözetip insaflı davranmak." },
+        { "id": "b", "text_tr": "Kırgınlığı uzun süre koruyarak karşı tarafın hatalarını büyütmek." },
+        { "id": "c", "text_tr": "Ortak bağları tamamen kesip kendi haklılığını ispatlamaya çalışmak." },
+        { "id": "d", "text_tr": "İnsaf ölçüsünü bir kenara bırakıp sert tepki göstermek." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "Metinde kırgınlık ve adavet yerine uhuvvet bağlarını gözetmenin ve insaf ölçüsüyle hareket etmenin kalbe huzur vereceği anlatılır."
+    },
+    {
+      "question_id": "CUR-SYN-005",
+      "passage_id": "SYN-TR-VESV-005",
+      "work_id": "SYN-WORK-04",
+      "theme_code": "vesvese_takinti_suphe",
+      "concept_keys": ["vesvese", "ehemmiyet"],
+      "tier": "deep_comprehension",
+      "difficulty": 1,
+      "prompt_tr": "Pasajda vesvesenin büyüme ve sönme sebebi neye bağlanır?",
+      "options": [
+        { "id": "a", "text_tr": "Önem verildikçe büyür; önem vermeyip geçildiğinde küçülür ve kaybolur." },
+        { "id": "b", "text_tr": "Üzerinde saatlerce düşünüp tartışıldıkça kendiliğinden yok olur." },
+        { "id": "c", "text_tr": "Görmezden gelindikçe mutlaka daha tehlikeli hâle gelir." },
+        { "id": "d", "text_tr": "Vesvesenin büyümesi yalnızca dış çevredeki seslere bağlıdır." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "Pasajda vesvesenin ehemmiyet verildikçe büyüdüğü, ehemmiyet vermeyip geçildiğinde ise küçülüp kaybolduğu belirtilir."
+    },
+    {
+      "question_id": "CUR-TR-001",
+      "passage_id": "TR-SOZLER-00006",
+      "work_id": "WORK-SOZLER",
+      "theme_code": "ibadet_namaz_sevk",
+      "concept_keys": ["namaz", "tesbih", "sukur"],
+      "tier": "deep_comprehension",
+      "difficulty": 1,
+      "prompt_tr": "Bu pasajda namazın özü hangi üç temel mana üzerine kurulmuştur?",
+      "options": [
+        { "id": "a", "text_tr": "Cenab-ı Hakk’ı tesbih (Sübhanallah), tazim (Allahu ekber) ve şükür (Elhamdülillah)." },
+        { "id": "b", "text_tr": "Yalnızca dünyevî istekleri sıralamak ve gelecekteki kazançları dilemek." },
+        { "id": "c", "text_tr": "İnsanın sadece geçmiş günahlarını sayarak ümitsizliğe düşmesi." },
+        { "id": "d", "text_tr": "Toplum içindeki itibarı artırmak için yapılan şekilsel hareketler." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "Dokuzuncu Söz'ün bu nüktesinde tesbih, tekbir ve hamd namazın çekirdekleri olarak tanıtılır; namazdan sonraki 33'lü tesbihat da bu üç manayı pekiştirir."
+    },
+    {
+      "question_id": "CUR-TR-002",
+      "passage_id": "TR-SOZLER-00169",
+      "work_id": "WORK-SOZLER",
+      "theme_code": "adalet_hak_ahiret",
+      "concept_keys": ["adalet", "hikmet", "hasir"],
+      "tier": "deep_comprehension",
+      "difficulty": 2,
+      "prompt_tr": "Pasajdaki hikmet ve adalet vurgusundan çıkarılan temel sonuç nedir?",
+      "options": [
+        { "id": "a", "text_tr": "Dünyada tam tecelli etmeyen hikmet ve adalet, büyük bir ahiret mahkemesinin varlığını gösterir." },
+        { "id": "b", "text_tr": "Yeryüzünde her suçun tam karşılığı anında ve eksiksiz olarak verilmektedir." },
+        { "id": "c", "text_tr": "Kâinatta adalet ve hikmet bulunmadığı için düzensizlik esastır." },
+        { "id": "d", "text_tr": "Saltanatın haşmeti, suçluların hiçbir şekilde hesap vermemesini gerektirir." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "Pasaj, kâinattaki yüksek intizam ve adalet ölçüsünün dünyada tam karşılık bulamadığını; dolayısıyla hesabın bir mahkeme-i kübraya bırakıldığını ifade eder."
+    },
+    {
+      "question_id": "CUR-TR-003",
+      "passage_id": "TR-SOZLER-00224",
+      "work_id": "WORK-SOZLER",
+      "theme_code": "tevhid_tefekkur",
+      "concept_keys": ["tevhid", "ehadiyet", "hikmet"],
+      "tier": "deep_comprehension",
+      "difficulty": 2,
+      "prompt_tr": "Bu pasajda her bir insan yüzünün birbirinden farklı ve ölçülü yaratılması neyi ispat eder?",
+      "options": [
+        { "id": "a", "text_tr": "Sonsuz ihtimaller içinden seçilip düzenlendiğini ve bir Sâni’-i Hakîm’in ehadiyet sikkesini taşıdığını." },
+        { "id": "b", "text_tr": "İnsan yüzlerinin yalnızca çevresel tesadüflerle şekillendiğini." },
+        { "id": "c", "text_tr": "Her insanın fiziksel olarak bütün insanlarla tamamen aynı olduğunu." },
+        { "id": "d", "text_tr": "Duyguların ve yüz çizgilerinin hiçbir hikmet taşımadığını." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "Otuz Üçüncü Söz'ün İkinci Penceresinde her insan yüzündeki ayırt edici alâmetlerin ve hikmetli duyguların bir Sâni’-i Hakîm’in vücuduna ve vahdetine parlak bir mühür olduğu anlatılır."
+    },
+    {
+      "question_id": "CUR-TR-004",
+      "passage_id": "TR-SOZLER-00336",
+      "work_id": "WORK-SOZLER",
+      "theme_code": "ibadet_namaz_sevk",
+      "concept_keys": ["namaz", "omur", "nefis"],
+      "tier": "deep_comprehension",
+      "difficulty": 1,
+      "prompt_tr": "Pasaja göre insana ibadetlerde usanç veren asıl yanılgı nedir?",
+      "options": [
+        { "id": "a", "text_tr": "Dünyada ebedî kalacağını zannetmesi (tevehhüm-ü ebediyet)." },
+        { "id": "b", "text_tr": "Ömrünün çok kısa ve geçici olduğunu sık sık hatırlaması." },
+        { "id": "c", "text_tr": "Ebedî hayatın saadetine değer vermesi." },
+        { "id": "d", "text_tr": "Günün yirmi dört saatte bir kısmını ibadete ayırması." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "Yirmi Birinci Söz'de nefse usanç veren şeyin ebedî kalma vehmi olduğu; ömrün kısalığını bilenin ise yirmi dörtten birini ebedî saadete vesile bir hizmete zevkle ayıracağı vurgulanır."
+    },
+    {
+      "question_id": "CUR-TR-005",
+      "passage_id": "TR-SOZLER-00372",
+      "work_id": "WORK-SOZLER",
+      "theme_code": "tevhid_tefekkur",
+      "concept_keys": ["kudret", "hikmet", "tevhid"],
+      "tier": "deep_comprehension",
+      "difficulty": 1,
+      "prompt_tr": "Şuursuz küçük bir çekirdeğin ağır yükleri taşıyıp hikmetli işler yapması pasajda neyle açıklanır?",
+      "options": [
+        { "id": "a", "text_tr": "Kendi başına işlemediği; onları işlettiren gizli bir kudret sahibinin bulunduğu." },
+        { "id": "b", "text_tr": "Çekirdeğin kendi içinde gizli bir bilinç ve mühendislik bilgisine sahip olduğu." },
+        { "id": "c", "text_tr": "Her şeyin kendi kendine mu'cize yapabilecek bağımsız bir güç taşıdığı." },
+        { "id": "d", "text_tr": "Doğa olaylarında hikmet ve düzen aramanın gereksiz olduğu." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "Pasajda kuvveti ve şuuru olmayan varlıkların hikmetli işler görmesinin, onların arkasında gizli bir kudret elinin işlediğine delil olduğu belirtilir."
+    },
+    {
+      "question_id": "CUR-TR-006",
+      "passage_id": "TR-SOZLER-00115",
+      "work_id": "WORK-SOZLER",
+      "theme_code": "tevhid_tefekkur",
+      "concept_keys": ["rahmet", "melaike", "mirac"],
+      "tier": "deep_comprehension",
+      "difficulty": 3,
+      "prompt_tr": "Pasajda gökyüzü ile yeryüzü arasındaki ilişki nasıl tasvir edilmiştir?",
+      "options": [
+        { "id": "a", "text_tr": "Bir yönetimin birbirine bağlı iki memleketi gibi aralarında sürekli irtibat ve gönderim bulunan iki âlem olarak." },
+        { "id": "b", "text_tr": "Birbirinden tamamen kopuk, hiçbir alışverişi olmayan iki ayrı mekân olarak." },
+        { "id": "c", "text_tr": "Sadece yeryüzünden gökyüzüne tek yönlü madde akışı olan bir yapı olarak." },
+        { "id": "d", "text_tr": "Göklerden gelen rahmet ve bereketin yeryüzündeki canlılıkla ilgisi bulunmadığı." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "On Beşinci Söz'ün bu basamağında zemin ve gökler bir hükûmetin iki memleketine benzetilir; ziya, hararet ve rahmet gibi ihtiyaçların semadan gönderilmesi aradaki canlı irtibatı gösterir."
+    },
+    {
+      "question_id": "CUR-TR-007",
+      "passage_id": "TR-LEM-ALAR-00016",
+      "work_id": "WORK-LEM-ALAR",
+      "theme_code": "sabir_musibet",
+      "concept_keys": ["musibet", "hastalik", "terakki"],
+      "tier": "deep_comprehension",
+      "difficulty": 1,
+      "prompt_tr": "Bu pasajda musibet ve hastalıkların insan hayatındaki rolü nasıl değerlendirilir?",
+      "options": [
+        { "id": "a", "text_tr": "Hayat musibetlerle arınır, kuvvet bulur ve olgunlaşır; sürekli hareketsiz rahatlık yokluğa yaklaştırır." },
+        { "id": "b", "text_tr": "Tekdüze ve zahmetsiz istirahat hâli insanın bütün yönleriyle en hızlı geliştiği dönemdir." },
+        { "id": "c", "text_tr": "Hastalık ve sıkıntılar insanın hayat görevini bütünüyle anlamsızlaştırır." },
+        { "id": "d", "text_tr": "İnsanın kemal bulması yalnızca hiç zorluk yaşamamasına bağlıdır." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "İkinci Lem'a'da hayatın musibet ve hastalıklarla tasaffi edip kemal bulduğu; yeknesak istirahat içindeki bir hayatın ise varlıktan ziyade yokluğa yaklaştığı anlatılır."
+    },
+    {
+      "question_id": "CUR-TR-008",
+      "passage_id": "TR-HASTALAR-RISALESI-00022",
+      "work_id": "WORK-HASTALAR-RISALESI",
+      "theme_code": "hastalik_sabir",
+      "concept_keys": ["hastalik", "sabir", "omur"],
+      "tier": "deep_comprehension",
+      "difficulty": 1,
+      "prompt_tr": "Birinci Deva'da hastalığın ömür sermayesi açısından nasıl bir fayda sağladığı belirtilir?",
+      "options": [
+        { "id": "a", "text_tr": "Gafletle çabuk tükenen ömrü yavaşlatarak büyük kârlarla meyvedar kılar." },
+        { "id": "b", "text_tr": "Ömrü hiçbir iz bırakmadan hızlandırıp tüketir." },
+        { "id": "c", "text_tr": "Rahatlık zamanını uzatarak insanı düşünmekten tamamen alıkoyar." },
+        { "id": "d", "text_tr": "Hastalık yalnızca derttir ve hiçbir manevî kazanç taşımaz." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "Hastalar Risalesi'nin Birinci Deva'sında ömür bir sermayeye benzetilir; hastalığın bu sermayeyi gafletle zayi olmaktan koruyup manevî meyveler verdirdiği vurgulanır."
+    },
+    {
+      "question_id": "CUR-TR-009",
+      "passage_id": "TR-HASTALAR-RISALESI-00023",
+      "work_id": "WORK-HASTALAR-RISALESI",
+      "theme_code": "hastalik_sabir",
+      "concept_keys": ["ibadet", "hastalik", "sukur"],
+      "tier": "deep_comprehension",
+      "difficulty": 2,
+      "prompt_tr": "Pasajda açıklanan 'menfî ibadet' kavramı neyi ifade eder?",
+      "options": [
+        { "id": "a", "text_tr": "Hastalık ve musibetlerle aczini ve zaafını hissedip Allah’a sığınarak yapılan riyasız ibadeti." },
+        { "id": "b", "text_tr": "Namaz ve dua gibi bilinen bütün ibadetleri tamamen terk etmeyi." },
+        { "id": "c", "text_tr": "Hastalık sırasında sürekli şikâyet ederek teselli aramayı." },
+        { "id": "d", "text_tr": "Yalnızca sağlık ve bolluk zamanlarında yapılan gösterişli amelleri." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "İkinci Deva'ya göre hastalık ve musibet, şikâyet etmemek şartıyla insanı aczini hissedip Rahîm Hâlık’ına iltica etmeye yönelterek hâlis bir menfî ibadete dönüştürür."
+    },
+    {
+      "question_id": "CUR-TR-010",
+      "passage_id": "TR-HASTALAR-RISALESI-00045",
+      "work_id": "WORK-HASTALAR-RISALESI",
+      "theme_code": "yalnizlik_gurbet",
+      "concept_keys": ["rahmet", "sefkat", "gurbet"],
+      "tier": "deep_comprehension",
+      "difficulty": 2,
+      "prompt_tr": "Yirmi Üçüncü Deva'da gurbette ve kimsesiz kalan hastaya verilen en temel teselli nedir?",
+      "options": [
+        { "id": "a", "text_tr": "Katı kalpleri bile merhamete getiren kimsesizlik hâlinin, sonsuz şefkat sahibi Hâlık-ı Rahîm’in rahmetini celbettiğini bilmek." },
+        { "id": "b", "text_tr": "Kimsesizliğin bütün ümit kapılarını kapattığını kabul edip içine kapanmak." },
+        { "id": "c", "text_tr": "Yalnızca insanların geçici ilgisine güvenerek manevî dayanakları unutmak." },
+        { "id": "d", "text_tr": "Doğadaki merhamet örneklerinin insanın hâliyle hiçbir ilgisinin olmadığı." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "Pasaj, annelerin şefkati ve baharın nimetlerini rahmetin küçük cilveleri olarak göstererek kimsesiz hastayı sonsuz merhamet sahibi Hâlık’ına yöneltir."
+    },
+    {
+      "question_id": "CUR-TR-011",
+      "passage_id": "TR-I-HLAS-RISALESI-00008",
+      "work_id": "WORK-I-HLAS-RISALESI",
+      "theme_code": "is_kariyer_stresi",
+      "concept_keys": ["ihlas", "riza"],
+      "tier": "deep_comprehension",
+      "difficulty": 1,
+      "prompt_tr": "İhlas Risalesi'nin Birinci Düsturuna göre hizmet ve amelde asıl ölçü ne olmalıdır?",
+      "options": [
+        { "id": "a", "text_tr": "Yalnızca Allah’ın rızasını esas almak; O razı olduktan sonra insanların küsmesinin önemi olmadığını bilmek." },
+        { "id": "b", "text_tr": "Önce bütün insanların beğenisini kazanıp ardından niyeti düzeltmeye çalışmak." },
+        { "id": "c", "text_tr": "Başkaları takdir etmediğinde yapılan hayırlı işleri hemen bırakmak." },
+        { "id": "d", "text_tr": "Toplumun kabulünü ilahî rızadan daha öncelikli hedef hâline getirmek." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "Birinci Düstur, amelde yalnız rıza-yı İlahî'yi hedeflemeyi öğütler; O razı olunca isterse halkın gönlünü de zaten çevirecektir."
+    },
+    {
+      "question_id": "CUR-TR-012",
+      "passage_id": "TR-I-HLAS-RISALESI-00026",
+      "work_id": "WORK-I-HLAS-RISALESI",
+      "theme_code": "kirginlik_kuskunluk_kin",
+      "concept_keys": ["ittifak", "ihtilaf", "ihlas"],
+      "tier": "deep_comprehension",
+      "difficulty": 2,
+      "prompt_tr": "Bu pasajda sorulan temel ve düşündürücü soru aşağıdakilerden hangisidir?",
+      "options": [
+        { "id": "a", "text_tr": "Dünya ehli rekabetsiz birlik kurarken, hak ve birlik ehlinin neden rekabetli ihtilafa düştüğü." },
+        { "id": "b", "text_tr": "İlim ehlinin hiçbir konuda görüş bildirmemesinin gerekip gerekmediği." },
+        { "id": "c", "text_tr": "Ehl-i dünyanın neden birbirleriyle sürekli rekabet hâlinde bulunduğu." },
+        { "id": "d", "text_tr": "İttifakın yalnızca maddî kazanç elde edilen alanlarda mümkün olduğu." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "Yirminci Lem'a'nın başında ittifakın hak ehlinin tabii hakkı iken neden rekabetli ayrılıklara düşüldüğü sorgulanır ve bunun sebepleri incelenir."
+    },
+    {
+      "question_id": "CUR-TR-013",
+      "passage_id": "TR-UHUVVET-RISALESI-00019",
+      "work_id": "WORK-UHUVVET-RISALESI",
+      "theme_code": "kirginlik_kuskunluk_kin",
+      "concept_keys": ["uhuvvet", "muhabbet", "af"],
+      "tier": "deep_comprehension",
+      "difficulty": 1,
+      "prompt_tr": "Müellif bu pasajda kardeşlerinden birbirlerinin kırıcı sözleri karşısında nasıl davranmalarını rica ediyor?",
+      "options": [
+        { "id": "a", "text_tr": "Kırıcı sözleri gurur meselesi yapıp küsmemelerini; aradaki muhabbet ve samimiyeti her şeyin üstünde tutmalarını." },
+        { "id": "b", "text_tr": "Her sert söze aynı ağırlıkta karşılık vererek haklarını savunmalarını." },
+        { "id": "c", "text_tr": "Ruh darlığı yaşayan arkadaşlarla bütün bağı koparmalarını." },
+        { "id": "d", "text_tr": "Şahsî haysiyetlerini kardeşlik bağından üstün görmelerini." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "Pasajda sıkıntı veya nefsin tesiriyle çıkan fena sözlerden ötürü küsülmeyip kardeşler arasındaki muhabbet ve samimiyetin korunması istenir."
+    },
+    {
+      "question_id": "CUR-TR-014",
+      "passage_id": "TR-RAMAZAN-I-KTISAD-VE-SUKUR-RISALELERI-00098",
+      "work_id": "WORK-RAMAZAN-I-KTISAD-VE-SUKUR-RISALELERI",
+      "theme_code": "kirginlik_kuskunluk_kin",
+      "concept_keys": ["adalet", "uhuvvet", "insaf"],
+      "tier": "deep_comprehension",
+      "difficulty": 2,
+      "prompt_tr": "Pasajdaki 'bir cani yüzünden masumların bulunduğu gemiyi batırmak' temsili neyi anlatmak için kullanılmıştır?",
+      "options": [
+        { "id": "a", "text_tr": "İman ve İslâmiyet gibi pek çok güzel sıfatı bulunan bir mümine, tek bir kötü huyu yüzünden düşmanlık beslemenin büyük zulüm olduğunu." },
+        { "id": "b", "text_tr": "Bir gemideki tek bir suçlunun cezalandırılması için bütün yolcuların sorumlu tutulması gerektiğini." },
+        { "id": "c", "text_tr": "İnsanların güzel sıfatlarının tek bir kusurla tamamen silinip gittiğini." },
+        { "id": "d", "text_tr": "Kin ve adavet beslemenin toplumsal düzeni korumak için gerekli bir ölçü olduğunu." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "Yirmi İkinci Mektup'un bu temsilinde bir mümindeki çok sayıda güzel sıfat masum yolculara, hoşlanılmayan tek sıfat ise caniye benzetilir; tek kusur yüzünden kin beslemenin zulüm olduğu gösterilir."
+    },
+    {
+      "question_id": "CUR-TR-015",
+      "passage_id": "TR-MESNEVI-I-NURIYE-00018",
+      "work_id": "WORK-MESNEVI-I-NURIYE",
+      "theme_code": "tevhid_tefekkur",
+      "concept_keys": ["gaflet", "illiyet", "tevhid"],
+      "tier": "deep_comprehension",
+      "difficulty": 3,
+      "prompt_tr": "Bu pasajda gafletten doğan dalaletin yaptığı hangi mantık hatası eleştirilir?",
+      "options": [
+        { "id": "a", "text_tr": "İki şeyin sürekli bir arada bulunmasını (mukareneti), birinin diğerinin gerçek sebebi (illeti) sanmak." },
+        { "id": "b", "text_tr": "Varlıklar arasındaki her türlü düzen ve beraberliği bütünüyle inkâr etmek." },
+        { "id": "c", "text_tr": "Sebepleri tamamen görmezden gelip hiçbir gözlem yapmamak." },
+        { "id": "d", "text_tr": "Olayların bir arada görünmesinin sadece istisnaî durumlarda yaşandığını düşünmek." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "Katre'nin bu noktasında sürekli beraberlik hâlinin (mukarenet) gerçek sebep olmaya (illiyet) delil olamayacağı; bunları birbirine karıştırmanın gaflet yanılgısı olduğu belirtilir."
+    },
+    {
+      "question_id": "CUR-TR-016",
+      "passage_id": "TR-MESNEVI-I-NURIYE-00020",
+      "work_id": "WORK-MESNEVI-I-NURIYE",
+      "theme_code": "tevhid_tefekkur",
+      "concept_keys": ["muhabbet", "tevhid", "esbab"],
+      "tier": "deep_comprehension",
+      "difficulty": 3,
+      "prompt_tr": "Pasaja göre Allah sevgisiyle mahlukata duyulan sevgi arasındaki en sağlıklı sıra hangisidir?",
+      "options": [
+        { "id": "a", "text_tr": "Önce Allah’ı sevmek ve diğer varlıkları O’nun sevdiği eserler olarak sevmek; bu sevgiyi artırır ve toplu tutar." },
+        { "id": "b", "text_tr": "Önce tamamen sebeplere bağlanıp zamanla Allah sevgisine ulaşmaya çalışmak." },
+        { "id": "c", "text_tr": "Allah’a duyulan sevginin mahlukatı sevmekle mutlaka azalacağını düşünmek." },
+        { "id": "d", "text_tr": "Varlıkları kendi bağımsız zatı adına mutlak olarak sevmek." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "Metin yukarıdan aşağı inen sevgiyi över: önce Allah sevilirse O’nun namına sevilen her şey asıl sevgiyi azaltmaz, aksine büyütür; sebeplerden başlayan sevgi ise dağılma riski taşır."
+    },
+    {
+      "question_id": "CUR-TR-017",
+      "passage_id": "TR-HANIMLAR-REHBERI-00018",
+      "work_id": "WORK-HANIMLAR-REHBERI",
+      "theme_code": "hayal_kirikligi",
+      "concept_keys": ["rahmet", "hikmet", "sabir"],
+      "tier": "deep_comprehension",
+      "difficulty": 2,
+      "prompt_tr": "On Yedinci Mektup'ta evlat acısı yaşayan anne-babaya hangi imanî bakış açısı hatırlatılır?",
+      "options": [
+        { "id": "a", "text_tr": "Çocuğun gerçek sahibinin Hâlık-ı Rahîm olduğu, ebeveynin onu emaneten gözettiği; bu yüzden şikâyete benzer feryadın yakışmayacağı." },
+        { "id": "b", "text_tr": "Çocuğun bakımında bütün hakkın yalnızca ebeveyne ait olduğu." },
+        { "id": "c", "text_tr": "Duyulan şefkatin karşılığının yalnızca dünyada tamamen alınabileceği." },
+        { "id": "d", "text_tr": "Ümitsizce feryat etmenin teslimiyetin bir işareti olduğu." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "Pasajda gerçek mülkiyetin Hâlık-ı Rahîm’e ait olduğu ve ebeveynin şefkatle peşin bir ücret aldığı hatırlatılır; meyusane feryat yerine rahmet ve hikmete teslimiyet önerilir."
+    },
+    {
+      "question_id": "CUR-TR-018",
+      "passage_id": "TR-HANIMLAR-REHBERI-00024",
+      "work_id": "WORK-HANIMLAR-REHBERI",
+      "theme_code": "tevhid_tefekkur",
+      "concept_keys": ["tevazu", "tevhid", "kibir"],
+      "tier": "deep_comprehension",
+      "difficulty": 2,
+      "prompt_tr": "Pasajda zikredilen Kur'anî ölçü insana hangi dengeyi öğretir?",
+      "options": [
+        { "id": "a", "text_tr": "Yaratılmış hiçbir şeye tapacak kadar boyun eğmemek, ama hiçbir şeyden üstünlük taslayacak kadar da kibirlenmemek." },
+        { "id": "b", "text_tr": "Kendini her şeyden küçük görüp zayıf varlıkların önünde ezilmek." },
+        { "id": "c", "text_tr": "İnsanın diğer bütün varlıklar karşısında sınırsız kibir duyma hakkı olduğu." },
+        { "id": "d", "text_tr": "Yaratılmış varlıkların Allah karşısındaki konumlarının birbirinden tamamen farklı olduğu." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "On Yedinci Lem'a'nın İkinci Notası, mahlukatın yaratılmış olma bakımından eşit ve mabudiyetten aynı uzaklıkta olduğunu belirterek hem zilletten hem kibirden korur."
+    },
+    {
+      "question_id": "CUR-TR-019",
+      "passage_id": "TR-SUALAR-00073",
+      "work_id": "WORK-SUALAR",
+      "theme_code": "tevhid_tefekkur",
+      "concept_keys": ["hayat", "esma", "hikmet"],
+      "tier": "deep_comprehension",
+      "difficulty": 3,
+      "prompt_tr": "Dördüncü Şuâ'da insan hayatının gerçek kıymeti neye bağlanmıştır?",
+      "options": [
+        { "id": "a", "text_tr": "Zamanın uzunluğuna değil; esma-i İlahiyeyi bilip bildiren ve Ezelî Zat’la bağ kuran hakikatine." },
+        { "id": "b", "text_tr": "Sadece dünyada geçirilen yılların sayıca çok olmasına." },
+        { "id": "c", "text_tr": "Kâinatın anlamıyla hiçbir ilgisi bulunmayan şahsî konfora." },
+        { "id": "d", "text_tr": "Bir saatlik hayatın hiçbir şartta uzun bir ömürle ölçülemeyeceğine." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "Pasajda hayatın esma hazinelerini açan bir kelime-i hikmet olduğu anlatılır; Ezelî Zat’a bakan yönüyle kısalığa veya uzunluğa bakılmaksızın bir saatin bir ömür kadar değer kazanabileceği belirtilir."
+    },
+    {
+      "question_id": "CUR-TR-020",
+      "passage_id": "TR-ASA-YI-MUSA-00050",
+      "work_id": "WORK-ASA-YI-MUSA",
+      "theme_code": "adalet_hak_ahiret",
+      "concept_keys": ["insan", "ubudiyet", "hasir"],
+      "tier": "deep_comprehension",
+      "difficulty": 3,
+      "prompt_tr": "Onuncu Söz'ün Üçüncü İşaretinde 'küçücük insanın' büyük ahiret hesabına layık görülmesinin sebebi nedir?",
+      "options": [
+        { "id": "a", "text_tr": "Kapsamlı fıtratıyla kâinat içinde bir ustabaşı, ilahî saltanatın dellâlı ve küllî ubudiyete mazhar olması." },
+        { "id": "b", "text_tr": "Bedensel büyüklüğüyle evrendeki en hacimli varlık olması." },
+        { "id": "c", "text_tr": "İnkârın kâinatın anlamına ve ilahî isimlere hiçbir zarar vermemesi." },
+        { "id": "d", "text_tr": "İnsanın hiçbir sorumluluk ve temsil görevi taşımaması." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "Pasaj insanın fıtrî kapsamı sebebiyle büyük bir ehemmiyet taşıdığını; inkârın ise bütün kâinatı anlamsızlaştırıp esma-i İlahiyeyi inkâr ettiği için ağır bir suç olduğunu açıklar."
+    },
+    {
+      "question_id": "CUR-TR-021",
+      "passage_id": "TR-LEM-ALAR-00007",
+      "work_id": "WORK-LEM-ALAR",
+      "theme_code": "hayal_kirikligi",
+      "concept_keys": ["sefkat", "merhamet", "sunnet"],
+      "tier": "deep_comprehension",
+      "difficulty": 1,
+      "prompt_tr": "Dördüncü Lem'a'nın bu nüktesinde vurgulanan temel Peygamberî vasıf hangisidir?",
+      "options": [
+        { "id": "a", "text_tr": "Ümmetine karşı hem doğumunda hem hayatında hem mahşerde gösterdiği sonsuz şefkat ve merhamet." },
+        { "id": "b", "text_tr": "Mahşer gününde yalnızca kendi nefsiyle ilgilenip ümmetinden uzak durması." },
+        { "id": "c", "text_tr": "Salavatların ümmetin saadetiyle hiçbir ilgisinin bulunmaması." },
+        { "id": "d", "text_tr": "Güzel ahlâkın sadece dar bir çevreyle sınırlı kalması." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "Metin, herkesin 'nefsî, nefsî' dediği mahşer dehşetinde Resul-i Ekrem'in (asm) 'ümmetî, ümmetî' diyerek şefkat ve re'fetini göstermesini öne çıkarır."
+    },
+    {
+      "question_id": "CUR-TR-022",
+      "passage_id": "TR-LEM-ALAR-00043",
+      "work_id": "WORK-LEM-ALAR",
+      "theme_code": "ibadet_namaz_sevk",
+      "concept_keys": ["sunnet", "ittiba", "velayet"],
+      "tier": "deep_comprehension",
+      "difficulty": 2,
+      "prompt_tr": "İmam-ı Rabbanî'den (ra) aktarılan gözleme göre manevî yolculukta en parlak ve güvenli yol hangisidir?",
+      "options": [
+        { "id": "a", "text_tr": "Sünnet-i seniyyeye uymayı temel esas edinmek." },
+        { "id": "b", "text_tr": "Sünneti bırakıp tamamen şahsî yorumlarla hareket etmek." },
+        { "id": "c", "text_tr": "Yalnızca az sayıda özel kişinin ulaşabildiği gizli usuller aramak." },
+        { "id": "d", "text_tr": "Tarihî gelenekleri hiç dikkate almadan yeni ibadet biçimleri üretmek." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "On Birinci Lem'a'da en parlak, emniyetli ve haşmetli tabakanın sünnet-i seniyyeye ittibaı esas tutanlar olduğu vurgulanır."
+    },
+    {
+      "question_id": "CUR-TR-023",
+      "passage_id": "TR-GENCLIK-REHBERI-00030",
+      "work_id": "WORK-GENCLIK-REHBERI",
+      "theme_code": "is_kariyer_stresi",
+      "concept_keys": ["iman", "hizmet", "ihlasa_baglilik"],
+      "tier": "deep_comprehension",
+      "difficulty": 2,
+      "prompt_tr": "Bu pasajda müellif kendisine rakip ve tarafgirce bakanlara karşı konumunu nasıl tanımlar?",
+      "options": [
+        { "id": "a", "text_tr": "Dünya siyasetiyle ilgilenmediğini; yalnızca iman cereyanında olup bütün vaktini iman ve Kur'an hakikatlerine adadığını." },
+        { "id": "b", "text_tr": "Farklı siyasî partilere rakip olarak aktif siyaset yaptığını." },
+        { "id": "c", "text_tr": "Ücret karşılığı çalışanlarla aynı gayeyi paylaştığını." },
+        { "id": "d", "text_tr": "Dünya cereyanlarını yakından yönetmek istediğini." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "Pasajda müellif bütün vaktini ve hayatını hakaik-i imaniye ve Kur’aniyeye verdiğini, başka cereyanlarla hiçbir alâkası bulunmadığını net biçimde ifade eder."
+    },
+    {
+      "question_id": "CUR-TR-024",
+      "passage_id": "TR-MEKTUBAT-00254",
+      "work_id": "WORK-MEKTUBAT",
+      "theme_code": "tevhid_tefekkur",
+      "concept_keys": ["kuran", "hikmet", "tefsir"],
+      "tier": "deep_comprehension",
+      "difficulty": 3,
+      "prompt_tr": "Yirmi Dokuzuncu Mektup'ta sure başlarındaki huruf-u mukattaa nasıl nitelendirilir?",
+      "options": [
+        { "id": "a", "text_tr": "Her asra ve tabakaya farklı hikmetli manalar sunabilen ilahî bir şifre." },
+        { "id": "b", "text_tr": "Anlamı sadece tek bir yüzyıl için geçerli olan kapalı bir tarih notu." },
+        { "id": "c", "text_tr": "Hiçbir manevî veya edebî işaret taşımayan rastgele harfler." },
+        { "id": "d", "text_tr": "Sadece günümüz dilbilim kurallarıyla tek anlamda çözülebilen ifadeler." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "Pasaj, Kur’an her zaman ve her tabakaya hitap ettiği için huruf-u mukattaanın da çok yönlü ve zengin manalar taşıyan ilahî bir şifre olduğunu anlatır."
+    },
+    {
+      "question_id": "CUR-TR-025",
+      "passage_id": "TR-SOZLER-00024",
+      "work_id": "WORK-SOZLER",
+      "theme_code": "tevhid_tefekkur",
+      "concept_keys": ["tevhid", "tesanud", "teavun"],
+      "tier": "deep_comprehension",
+      "difficulty": 3,
+      "prompt_tr": "Lemaat'ın bu bölümünde kâinattaki yardımlaşma ve dayanışma neye işaret eder?",
+      "options": [
+        { "id": "a", "text_tr": "Her şeyi birbiriyle münasebetli kılıp yerleştiren tek ve kuşatıcı bir kudret ile tevhid sırrına." },
+        { "id": "b", "text_tr": "Varlıkların birbirinden bağımsız ve çelişkili olarak var olduğuna." },
+        { "id": "c", "text_tr": "İhtiyaçların canlılar arasında dayanışmayı engellediğine." },
+        { "id": "d", "text_tr": "Evrende sadece güçlü olanın diğerlerine hükmettiğine." }
+      ],
+      "correct_option_id": "a",
+      "explanation_tr": "Pasaj, kâinattaki tesanüd (dayanışma) ve teavünün (yardımlaşma) ancak her şeye nüfuz eden tek bir kudretle mümkün olabileceğini ve tevhid sırrını gösterdiğini vurgular."
+    }
+  ]
+}

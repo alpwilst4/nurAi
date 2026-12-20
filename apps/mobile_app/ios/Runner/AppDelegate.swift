@@ -3,6 +3,7 @@ import Darwin
 import Flutter
 import SafariServices
 import UIKit
+import UserNotifications
 
 /// Pluggable native iOS runtime hooks for compiled LiteRT-LM / CoreML and llama.cpp XCFrameworks.
 protocol NuraiNativeLlmHost: AnyObject {
@@ -284,6 +285,9 @@ final class DynamicIosEmbedderHost: NuraiNativeEmbedderHost {
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
     UIDevice.current.isBatteryMonitoringEnabled = true
+    if #available(iOS 10.0, *) {
+      UNUserNotificationCenter.current().delegate = self as? UNUserNotificationCenterDelegate
+    }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 

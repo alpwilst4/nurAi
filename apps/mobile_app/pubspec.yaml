@@ -17,15 +17,21 @@ dependencies:
   corpus_data: any
   corpus_domain: any
   feature_guidance: any
+  feature_learning: any
   flutter_bloc: ^9.1.0
+  flutter_local_notifications: ^19.4.0
+  flutter_timezone: ^4.1.1
   get_it: ^8.0.3
   guidance_data: any
   guidance_domain: any
   http: ^1.3.0
   just_audio: ^0.10.2
+  learning_data: any
+  learning_domain: any
   path_provider: ^2.1.5
   speech_to_text: ^7.0.0
   sqlite3_flutter_libs: ^0.5.32
+  timezone: ^0.10.1
   updater_data: any
   updater_domain: any
   vault_data: any
@@ -41,3 +47,4 @@ flutter:
   uses-material-design: true
   assets:
     - assets/packs/
+    - assets/learning/

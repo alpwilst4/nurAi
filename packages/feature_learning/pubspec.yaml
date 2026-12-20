@@ -1,0 +1,20 @@
+name: feature_learning
+description: Pure Presentation Bloc state machine for the offline RLL Külliyat learning game (depends ONLY on domain packages).
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.6.0
+
+dependencies:
+  bloc: ^9.0.0
+  core_domain: any
+  corpus_domain: any
+  learning_domain: any
+
+dev_dependencies:
+  corpus_data: any
+  learning_data: any
+  lints: ^5.1.1
+  test: ^1.25.0

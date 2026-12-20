@@ -13,10 +13,13 @@ workspace:
   - packages/updater_domain
   - packages/vault_domain
   - packages/audio_domain
+  - packages/learning_domain
   - packages/corpus_data
   - packages/guidance_data
   - packages/vault_data
   - packages/updater_data
   - packages/audio_data
+  - packages/learning_data
   - packages/feature_guidance
+  - packages/feature_learning
   - packages/app_composition

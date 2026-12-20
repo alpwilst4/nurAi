@@ -2,15 +2,19 @@ import 'package:audio_domain/audio_domain.dart';
 import 'package:core_domain/core_domain.dart';
 import 'package:corpus_domain/corpus_domain.dart';
 import 'package:feature_guidance/feature_guidance.dart';
+import 'package:feature_learning/feature_learning.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:get_it/get_it.dart';
+import 'package:learning_domain/learning_domain.dart';
 import 'package:vault_domain/vault_domain.dart';
 
 import '../features/audio/mini_audio_player_bar.dart';
 import '../features/guidance/guidance_page.dart';
 import '../features/home/home_page.dart';
+import '../features/learning/learning_hub_page.dart';
+import '../features/learning/learning_notification_sheet.dart';
 import '../features/library/library_page.dart';
 import '../features/packages/pack_and_model_manager_page.dart';
 import '../features/reader/reader_page.dart';
@@ -33,18 +37,27 @@ class AppShell extends StatefulWidget {
     super.key,
     required this.locator,
     required this.settingsController,
+    this.openLearningTabListenable,
   });
 
   final GetIt locator;
   final ReadingSettingsController settingsController;
+  final ValueNotifier<int>? openLearningTabListenable;
 
   @override
   State<AppShell> createState() => _AppShellState();
 }
 
 class _AppShellState extends State<AppShell> {
-  int _selectedIndex = 0;
+  static const int _homeTabIndex = 0;
+  static const int _libraryTabIndex = 1;
+  static const int _learningTabIndex = 2;
+  static const int _guidanceTabIndex = 3;
+  static const int _savedTabIndex = 4;
+
+  int _selectedIndex = _homeTabIndex;
   late final GuidanceBloc _guidanceBloc;
+  late final LearningBloc _learningBloc;
   final ValueNotifier<int> _vaultRevision = ValueNotifier<int>(0);
   final ValueNotifier<String?> _pendingGuidancePrompt =
       ValueNotifier<String?>(null);
@@ -53,14 +66,25 @@ class _AppShellState extends State<AppShell> {
   void initState() {
     super.initState();
     _guidanceBloc = widget.locator<GuidanceBloc>();
+    _learningBloc = widget.locator<LearningBloc>()
+      ..add(const LearningDashboardRequested());
+    widget.openLearningTabListenable?.addListener(_onExternalOpenLearning);
   }
 
   @override
   void dispose() {
+    widget.openLearningTabListenable?.removeListener(_onExternalOpenLearning);
     _vaultRevision.dispose();
     _pendingGuidancePrompt.dispose();
     _guidanceBloc.close();
+    _learningBloc.close();
     super.dispose();
+  }
+
+  void _onExternalOpenLearning() {
+    if (!mounted) return;
+    _switchTab(_learningTabIndex);
+    _learningBloc.add(const LearningDashboardRequested());
   }
 
   void _notifyVaultChanged() {
@@ -90,6 +114,18 @@ class _AppShellState extends State<AppShell> {
     );
   }
 
+  void _openLearningNotificationSheet() {
+    final settings = _learningBloc.state.dashboard?.notificationSettings ??
+        NotificationScheduleSettings.defaults();
+    showLearningNotificationSheet(
+      context: context,
+      initialSettings: settings,
+      onSave: (next) {
+        _learningBloc.add(LearningNotificationSettingsUpdated(next));
+      },
+    );
+  }
+
   void _openSettings() {
     _unfocusActiveInput();
     _stopVoiceIfActive();
@@ -101,6 +137,7 @@ class _AppShellState extends State<AppShell> {
           chatGptOAuthService: widget.locator<ChatGptOAuthService>(),
           switchableEngine: widget.locator<SwitchableInferenceEngine>(),
           onOpenPackManager: _openPackManager,
+          onOpenLearningNotifications: _openLearningNotificationSheet,
         ),
       ),
     );
@@ -108,7 +145,7 @@ class _AppShellState extends State<AppShell> {
 
   void _openGuidanceTab({String? initialPrompt}) {
     _unfocusActiveInput();
-    setState(() => _selectedIndex = 2);
+    setState(() => _selectedIndex = _guidanceTabIndex);
     if (initialPrompt != null && initialPrompt.trim().isNotEmpty) {
       _pendingGuidancePrompt.value = initialPrompt.trim();
     }
@@ -153,12 +190,14 @@ class _AppShellState extends State<AppShell> {
 
   void _switchTab(int index) {
     _unfocusActiveInput();
-    if (_selectedIndex == 2 && index != 2) {
+    if (_selectedIndex == _guidanceTabIndex && index != _guidanceTabIndex) {
       _stopVoiceIfActive();
     }
     setState(() => _selectedIndex = index);
-    if (index == 3) {
+    if (index == _savedTabIndex) {
       _notifyVaultChanged();
+    } else if (index == _learningTabIndex) {
+      _learningBloc.add(const LearningDashboardRequested());
     }
   }
 
@@ -179,7 +218,8 @@ class _AppShellState extends State<AppShell> {
         settingsController: widget.settingsController,
         onOpenReader: _openReader,
         onOpenGuidanceTab: _openGuidanceTab,
-        onOpenLibraryTab: () => _switchTab(1),
+        onOpenLibraryTab: () => _switchTab(_libraryTabIndex),
+        onOpenLearningTab: () => _switchTab(_learningTabIndex),
         onOpenSettings: _openSettings,
       ),
       LibraryPage(
@@ -187,6 +227,14 @@ class _AppShellState extends State<AppShell> {
         settingsController: widget.settingsController,
         onOpenReader: _openReader,
         onOpenSettings: _openSettings,
+      ),
+      LearningHubPage(
+        settingsController: widget.settingsController,
+        onOpenReader: ({required String workId, PassageId? initialPassageId}) =>
+            _openReader(
+          workId: workId,
+          initialPassageId: initialPassageId,
+        ),
       ),
       GuidancePage(
         onOpenReader: _openReader,
@@ -205,7 +253,7 @@ class _AppShellState extends State<AppShell> {
         isCloudProxyConfigured:
             widget.locator<AppEndpointsConfig>().isCloudProxyConfigured,
         pendingPromptListenable: _pendingGuidancePrompt,
-        isActiveTab: _selectedIndex == 2,
+        isActiveTab: _selectedIndex == _guidanceTabIndex,
         onWarmUpCloudProxy: () =>
             widget.locator<SwitchableInferenceEngine>().warmUpIfCloudProxy(),
       ),
@@ -223,8 +271,11 @@ class _AppShellState extends State<AppShell> {
       ),
     ];
 
-    return BlocProvider<GuidanceBloc>.value(
-      value: _guidanceBloc,
+    return MultiBlocProvider(
+      providers: <BlocProvider<dynamic>>[
+        BlocProvider<GuidanceBloc>.value(value: _guidanceBloc),
+        BlocProvider<LearningBloc>.value(value: _learningBloc),
+      ],
       child: Scaffold(
         body: SafeArea(
           bottom: false,
@@ -262,6 +313,11 @@ class _AppShellState extends State<AppShell> {
               icon: Icon(Icons.menu_book_outlined),
               selectedIcon: Icon(Icons.menu_book_rounded),
               label: 'Kitaplar',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.school_outlined),
+              selectedIcon: Icon(Icons.school_rounded),
+              label: 'Öğren',
             ),
             NavigationDestination(
               icon: Icon(Icons.auto_awesome_outlined),

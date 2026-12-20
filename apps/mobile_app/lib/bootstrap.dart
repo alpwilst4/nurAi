@@ -10,6 +10,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:get_it/get_it.dart';
 import 'package:guidance_data/guidance_data.dart';
+import 'package:learning_data/learning_data.dart';
+import 'package:learning_domain/learning_domain.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:updater_data/updater_data.dart';
 import 'package:vault_data/vault_data.dart';
@@ -21,6 +23,7 @@ import 'services/chatgpt_oauth_service.dart';
 import 'services/cloud_inference_adapters.dart';
 import 'services/edge_worker_http_clients.dart';
 import 'services/just_audio_platform_driver.dart';
+import 'services/local_notification_service.dart';
 import 'services/loopback_llama_server_engine_adapter.dart';
 import 'services/native_device_runtime_bridge.dart';
 import 'services/on_device_speech_service.dart';
@@ -55,6 +58,9 @@ final class MobileBootstrap {
   static const String starterPackAssetPath =
       'assets/packs/starter_corpus_pack.db';
 
+  static const String curatedQuestionsAssetPath =
+      'assets/learning/curated_questions_tr.json';
+
   /// Optional gitignored full Risale-i Nur corpus pack bundled into standalone APKs.
   static const String bundledFullPackAssetPath =
       'assets/packs/bundled_corpus_pack.db.gz';
@@ -86,6 +92,10 @@ final class MobileBootstrap {
     AppEndpointsConfig? endpointsConfig,
     LocalInferenceEnginePort? cloudProxyEngineOverride,
     bool Function()? isLocalReadyProvider,
+    LearningProgressPort? learningProgressOverride,
+    CuratedQuestionBankPort? curatedQuestionBankOverride,
+    LocalNotificationSchedulerPort? notificationSchedulerOverride,
+    ClockPort? clockOverride,
   }) {
     final locator = GetIt.asNewInstance();
     final endpoints = endpointsConfig ?? const AppEndpointsConfig();
@@ -133,6 +143,10 @@ final class MobileBootstrap {
       vaultCryptoOverride: vaultCryptoOverride,
       audioCatalogOverride: audioCatalogOverride,
       audioDriverOverride: audioDriverOverride,
+      learningProgressOverride: learningProgressOverride,
+      curatedQuestionBankOverride: curatedQuestionBankOverride,
+      notificationSchedulerOverride: notificationSchedulerOverride,
+      clockOverride: clockOverride,
     );
 
     locator
@@ -202,6 +216,8 @@ final class MobileBootstrap {
     PlatformAudioDriverPort? audioDriverOverride,
     DeviceTelemetryPort? telemetryOverride,
     OnDeviceSpeechInputPort? speechInputOverride,
+    CuratedQuestionBankPort? curatedQuestionBankOverride,
+    LocalNotificationSchedulerPort? notificationSchedulerOverride,
   }) async {
     final endpoints = endpointsConfig ?? AppEndpointsConfig.fromEnvironment();
     final telemetry =
@@ -239,6 +255,8 @@ final class MobileBootstrap {
       corpusSqlitePath,
     );
     final vaultRepo = SqlitePersonalVaultRepository.openFile(vaultSqlitePath);
+    final learningRepo =
+        SqliteLearningProgressRepository.openFile(vaultSqlitePath);
 
     final rootDir = File(corpusSqlitePath).parent;
     final resolvedModelsDir = modelsDir ??
@@ -326,6 +344,12 @@ final class MobileBootstrap {
           ),
       personalVaultOverride: vaultRepo,
       chatHistoryOverride: vaultRepo,
+      learningProgressOverride: learningRepo,
+      curatedQuestionBankOverride: curatedQuestionBankOverride ??
+          JsonCuratedQuestionBank(
+            jsonLoader: () => rootBundle.loadString(curatedQuestionsAssetPath),
+          ),
+      notificationSchedulerOverride: notificationSchedulerOverride,
       telemetryOverride: telemetry,
       speechInputOverride: speechInputOverride,
       feedbackClientOverride: HttpZeroPiiFeedbackClient(
@@ -352,6 +376,7 @@ final class MobileBootstrap {
   /// opens isolated `user_vault.db`, and binds real native audio/STT/telemetry/AI adapters.
   static Future<GetIt> initializeProduction({
     AppEndpointsConfig? endpointsConfig,
+    void Function()? onOpenLearningTab,
   }) async {
     final supportDir = await getApplicationSupportDirectory();
     final packsDir = Directory(
@@ -381,7 +406,12 @@ final class MobileBootstrap {
       '${vaultDir.path}${Platform.pathSeparator}user_vault.db',
     );
 
-    return openDeviceFiles(
+    final notificationService = LocalNotificationService();
+    await notificationService.initialize(
+      onOpenLearningTab: onOpenLearningTab ?? () {},
+    );
+
+    final locator = await openDeviceFiles(
       corpusSqlitePath: corpusFile.path,
       vaultSqlitePath: vaultFile.path,
       modelsDir: Directory('${supportDir.path}${Platform.pathSeparator}models'),
@@ -395,7 +425,46 @@ final class MobileBootstrap {
         '${vaultDir.path}${Platform.pathSeparator}pending_feedback.jsonl',
       ),
       endpointsConfig: endpointsConfig,
+      notificationSchedulerOverride: notificationService,
     );
+
+    // Sync rolling 14-day local notifications with latest evaluated streak state.
+    try {
+      final progress = locator<LearningProgressPort>();
+      final clock = locator<ClockPort>();
+      final streakCalc = locator<StreakCalculator>();
+      final rawStreak = (await progress.loadStreakState()).fold(
+        onSuccess: (s) => s,
+        onFailure: (_) => StreakSnapshot.empty(),
+      );
+      final recent = (await progress.loadRecentActivity(days: 7)).fold(
+        onSuccess: (items) => items,
+        onFailure: (_) => const <DailyActivityRecord>[],
+      );
+      final evaluated = streakCalc.evaluateCurrentStreak(
+        rawStreak,
+        clock.nowLocal(),
+        recentActivity: recent,
+      );
+      final settings = (await progress.loadNotificationSettings()).fold(
+        onSuccess: (s) => s,
+        onFailure: (_) => NotificationScheduleSettings.defaults(),
+      );
+      await notificationService.syncRollingSchedule(
+        settings: settings,
+        streak: evaluated,
+        nowLocal: clock.nowLocal(),
+        horizonDays: 14,
+      );
+      if (notificationService.launchedFromLearningNotification) {
+        notificationService.consumeLaunchFlag();
+        onOpenLearningTab?.call();
+      }
+    } catch (_) {
+      // Never block app startup on notification scheduling.
+    }
+
+    return locator;
   }
 
   /// Streams a gzipped corpus pack asset (via native 64 KB buffer on Android when available,
