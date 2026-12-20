@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:core_domain/core_domain.dart';
@@ -333,6 +334,7 @@ final class SqliteCorpusRepository
     String? langCode,
     Set<PassageId> excludePassageIds = const <PassageId>{},
     Set<String> workIds = const <String>{},
+    List<String> chapterFilters = const <String>[],
   }) async {
     try {
       final hasLang = langCode != null && langCode.trim().isNotEmpty;
@@ -345,13 +347,65 @@ final class SqliteCorpusRepository
       final hasWorkFilter = workIdList.isNotEmpty;
       final workPlaceholders = List<String>.filled(workIdList.length, '?').join(',');
       final workClause = hasWorkFilter ? 'AND p.work_id IN ($workPlaceholders)' : '';
+      final cleanChapterFilters = chapterFilters
+          .map((c) => c.trim())
+          .where((c) => c.isNotEmpty)
+          .toList(growable: false);
       final fetchLimit = 60 + excludePassageIds.length;
       final excludedIdValues = excludePassageIds.map((e) => e.value).toSet();
 
-      // Reciprocal Rank Fusion (k = 60) across Situation-Graph + Two-Tier FTS5 + INT8 Vector.
+      // Reciprocal Rank Fusion (k = 60) across Chapter-Pinning + Situation-Graph + Two-Tier FTS5 + INT8 Vector.
       const rrfK = 60.0;
       final rrfScores = <String, double>{};
       final passageById = <String, Passage>{};
+      final chapterMatchedIds = <String>{};
+
+      // Signal 0: Strict Segment-Boundary Chapter Pinning (e.g. "2. Mektup" != "12. Mektup")
+      if (cleanChapterFilters.isNotEmpty) {
+        final candidateChapterRows = _db.select(
+          '''
+          SELECT
+            p.*,
+            w.canonical_title,
+            e.publisher_name
+          FROM passages p
+          JOIN works w ON w.work_id = p.work_id
+          JOIN editions e ON e.edition_id = p.edition_id
+          JOIN rights_matrix r ON r.edition_id = e.edition_id
+          WHERE $_canonicalPerWorkLangPredicate
+            AND r.allow_display = 1
+            $workClause
+            $langClause
+          ORDER BY p.seq_no ASC
+          ''',
+          <Object?>[
+            if (hasWorkFilter) ...workIdList,
+            if (hasLang) langNorm,
+          ],
+        );
+
+        final chapterMatchCache = <String, bool>{};
+        var chapterRank = 0;
+        for (final row in candidateChapterRows) {
+          final rawChapterPath = (row['chapter_path'] as String?) ?? '';
+          final isMatch = chapterMatchCache.putIfAbsent(
+            rawChapterPath,
+            () => _normalizer.matchesChapterFilters(
+              rawChapterPath,
+              cleanChapterFilters,
+            ),
+          );
+          if (!isMatch) continue;
+          final passage = _mapPassage(row);
+          passageById[passage.id.value] = passage;
+          chapterMatchedIds.add(passage.id.value);
+          // High base score so pure chapter requests ("2. Mektup'tan anlat") succeed
+          // in canonical order, while topical hits inside the chapter rise to the top.
+          final orderBonus = (0.14 - (chapterRank * 0.003)).clamp(0.0, 0.14);
+          rrfScores[passage.id.value] = 0.78 + orderBonus;
+          chapterRank++;
+        }
+      }
 
       // Signal 1: Curated Situation-to-Passage Graph
       if (themeCodes.isNotEmpty) {
@@ -575,7 +629,14 @@ final class SqliteCorpusRepository
         }
       }
 
-      final ranked = rrfScores.entries.toList()
+      final restrictToMatchedChapters = chapterMatchedIds.isNotEmpty;
+      final ranked = rrfScores.entries
+          .where(
+            (entry) =>
+                !restrictToMatchedChapters ||
+                chapterMatchedIds.contains(entry.key),
+          )
+          .toList()
         ..sort((a, b) => b.value.compareTo(a.value));
 
       // Deduplicate anthology reprints sharing duplicateClusterId or normalized text prefix,
@@ -620,6 +681,235 @@ final class SqliteCorpusRepository
     } catch (e) {
       return FailureResult<List<VerifiedCitation>, DomainFailure>(
         CorpusNotFoundFailure('SQLite FTS5 hybrid search failed: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<Result<List<VerifiedCitation>, DomainFailure>> sampleDiversePassages({
+    required int count,
+    Set<String> workIds = const <String>{},
+    List<String> chapterFilters = const <String>[],
+    String? langCode,
+    Set<PassageId> excludePassageIds = const <PassageId>{},
+    int seed = 0,
+  }) async {
+    try {
+      final targetCount = count.clamp(1, 7);
+      final langNorm = (langCode != null && langCode.trim().isNotEmpty)
+          ? langCode.trim().toLowerCase()
+          : 'tr';
+      final workIdList = workIds
+          .map((w) => w.trim())
+          .where((w) => w.isNotEmpty)
+          .toList(growable: false);
+      final hasWorkFilter = workIdList.isNotEmpty;
+      final workPlaceholders =
+          List<String>.filled(workIdList.length, '?').join(',');
+      final workClause =
+          hasWorkFilter ? 'AND p.work_id IN ($workPlaceholders)' : '';
+      final cleanChapterFilters = chapterFilters
+          .map((c) => c.trim())
+          .where((c) => c.isNotEmpty)
+          .toList(growable: false);
+      final excludedIdValues = excludePassageIds.map((e) => e.value).toSet();
+
+      final seenClusters = <String>{};
+      final seenFingerprints = <String>{};
+      if (excludedIdValues.isNotEmpty) {
+        final exList = excludedIdValues.toList(growable: false);
+        final exPlaceholders = List<String>.filled(exList.length, '?').join(',');
+        final exRows = _db.select(
+          '''
+          SELECT duplicate_cluster_id, substr(original_text, 1, 240) AS text_head
+          FROM passages
+          WHERE passage_id IN ($exPlaceholders)
+          ''',
+          exList,
+        );
+        for (final row in exRows) {
+          final cluster = row['duplicate_cluster_id'] as String?;
+          if (cluster != null && cluster.isNotEmpty) {
+            seenClusters.add(cluster);
+          }
+          final fp = _normalizer.normalize((row['text_head'] as String?) ?? '');
+          if (fp.isNotEmpty) {
+            seenFingerprints.add(fp.length > 160 ? fp.substring(0, 160) : fp);
+          }
+        }
+      }
+
+      List<({Passage passage, bool isCurated})> loadCandidates({
+        required int minLen,
+        required int maxLen,
+        required bool requireAuthorRole,
+      }) {
+        final roleClause =
+            requireAuthorRole ? "AND p.speaker_role = 'author'" : '';
+        final rows = _db.select(
+          '''
+          SELECT
+            p.*,
+            w.canonical_title,
+            e.publisher_name,
+            CASE WHEN spl.passage_id IS NOT NULL THEN 1 ELSE 0 END AS is_curated
+          FROM passages p
+          JOIN works w ON w.work_id = p.work_id
+          JOIN editions e ON e.edition_id = p.edition_id
+          JOIN rights_matrix r ON r.edition_id = e.edition_id
+          LEFT JOIN (
+            SELECT DISTINCT passage_id FROM situation_passage_links
+          ) spl ON spl.passage_id = p.passage_id
+          WHERE $_canonicalPerWorkLangPredicate
+            AND r.allow_display = 1
+            AND e.lang_code = ?
+            $roleClause
+            AND length(p.original_text) BETWEEN ? AND ?
+            AND LOWER(p.chapter_path) NOT LIKE '%fihrist%'
+            AND LOWER(p.chapter_path) NOT LIKE '%içindekiler%'
+            $workClause
+          ORDER BY p.work_id ASC, p.seq_no ASC
+          ''',
+          <Object?>[
+            langNorm,
+            minLen,
+            maxLen,
+            if (hasWorkFilter) ...workIdList,
+          ],
+        );
+
+        final chapterCache = <String, bool>{};
+        final list = <({Passage passage, bool isCurated})>[];
+        for (final row in rows) {
+          final idVal = row['passage_id'] as String;
+          if (excludedIdValues.contains(idVal)) continue;
+          if (cleanChapterFilters.isNotEmpty) {
+            final rawChapter = (row['chapter_path'] as String?) ?? '';
+            final ok = chapterCache.putIfAbsent(
+              rawChapter,
+              () => _normalizer.matchesChapterFilters(
+                rawChapter,
+                cleanChapterFilters,
+              ),
+            );
+            if (!ok) continue;
+          }
+          list.add((
+            passage: _mapPassage(row),
+            isCurated: (row['is_curated'] as int? ?? 0) == 1,
+          ));
+        }
+        return list;
+      }
+
+      var candidates = loadCandidates(
+        minLen: 160,
+        maxLen: 4800,
+        requireAuthorRole: true,
+      );
+      if (candidates.length < targetCount) {
+        candidates = loadCandidates(
+          minLen: 60,
+          maxLen: 16000,
+          requireAuthorRole: false,
+        );
+      }
+      if (candidates.isEmpty) {
+        return const Success<List<VerifiedCitation>, DomainFailure>(
+          <VerifiedCitation>[],
+        );
+      }
+
+      final rng = Random(seed ^ (excludedIdValues.length * 0x9E3779B9));
+      final isScoped = hasWorkFilter || cleanChapterFilters.isNotEmpty;
+
+      // Bucket either by chapter_path (when scoped to a specific work/chapter)
+      // or by work_id (when sampling a mixed selection across the whole corpus).
+      final buckets = <String, List<({Passage passage, bool isCurated})>>{};
+      for (final item in candidates) {
+        final key = isScoped ? item.passage.chapterPath : item.passage.workId;
+        (buckets[key] ??= <({Passage passage, bool isCurated})>[]).add(item);
+      }
+
+      final prioritizedKeys = <String>[];
+      final secondaryKeys = <String>[];
+      for (final entry in buckets.entries) {
+        final list = entry.value;
+        final curated = list.where((x) => x.isCurated).toList()..shuffle(rng);
+        final others = list.where((x) => !x.isCurated).toList()..shuffle(rng);
+        buckets[entry.key] = <({Passage passage, bool isCurated})>[
+          ...curated,
+          ...others,
+        ];
+        final isRichBucket =
+            curated.isNotEmpty || (!isScoped && list.length >= 6);
+        if (isRichBucket) {
+          prioritizedKeys.add(entry.key);
+        } else {
+          secondaryKeys.add(entry.key);
+        }
+      }
+      prioritizedKeys.shuffle(rng);
+      secondaryKeys.shuffle(rng);
+      final orderedKeys = <String>[...prioritizedKeys, ...secondaryKeys];
+
+      final selected = <Passage>[];
+      final bucketCursor = <String, int>{
+        for (final k in orderedKeys) k: 0,
+      };
+
+      bool tryAccept(Passage passage) {
+        final cluster = passage.duplicateClusterId;
+        if (cluster != null &&
+            cluster.isNotEmpty &&
+            seenClusters.contains(cluster)) {
+          return false;
+        }
+        final head = passage.originalText.length > 240
+            ? passage.originalText.substring(0, 240)
+            : passage.originalText;
+        final fp = _normalizer.normalize(head);
+        final prefix = fp.length > 160 ? fp.substring(0, 160) : fp;
+        if (prefix.isNotEmpty && seenFingerprints.contains(prefix)) {
+          return false;
+        }
+        if (cluster != null && cluster.isNotEmpty) seenClusters.add(cluster);
+        if (prefix.isNotEmpty) seenFingerprints.add(prefix);
+        selected.add(passage);
+        return true;
+      }
+
+      // Round-robin across distinct works (mixed mode) or distinct chapters (book mode).
+      var madeProgress = true;
+      while (selected.length < targetCount && madeProgress) {
+        madeProgress = false;
+        for (final key in orderedKeys) {
+          if (selected.length >= targetCount) break;
+          final list = buckets[key]!;
+          var cursor = bucketCursor[key]!;
+          while (cursor < list.length) {
+            final candidate = list[cursor].passage;
+            cursor++;
+            bucketCursor[key] = cursor;
+            if (tryAccept(candidate)) {
+              madeProgress = true;
+              break;
+            }
+          }
+        }
+      }
+
+      final citations = <VerifiedCitation>[
+        for (var i = 0; i < selected.length; i++)
+          VerifiedCitation(
+            passage: selected[i],
+            retrievalScore: (0.92 - (i * 0.02)).clamp(0.75, 0.92),
+          ),
+      ];
+      return Success<List<VerifiedCitation>, DomainFailure>(citations);
+    } catch (e) {
+      return FailureResult<List<VerifiedCitation>, DomainFailure>(
+        CorpusNotFoundFailure('SQLite diverse passage sampling failed: $e'),
       );
     }
   }

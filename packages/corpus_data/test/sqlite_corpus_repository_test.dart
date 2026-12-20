@@ -220,6 +220,143 @@ void main() {
     expect(parallels, isNotEmpty);
     expect(parallels.first.targetLangCode, equals('ar'));
   });
+
+  test('matchesChapterFilters enforces strict segment boundaries (2 != 12/22) and sampleDiversePassages diversifies works/chapters', () async {
+    const normalizer = TurkishTextNormalizer();
+    expect(
+      normalizer.matchesChapterFilters(
+        'İkinci Mektup',
+        const <String>['ikinci mektup|2 mektup'],
+      ),
+      isTrue,
+    );
+    expect(
+      normalizer.matchesChapterFilters(
+        'On İkinci Mektup',
+        const <String>['ikinci mektup|2 mektup'],
+      ),
+      isFalse,
+    );
+    expect(
+      normalizer.matchesChapterFilters(
+        'Yirmi İkinci Mektup',
+        const <String>['ikinci mektup|2 mektup'],
+      ),
+      isFalse,
+    );
+    expect(
+      normalizer.matchesChapterFilters(
+        'On Altıncı Mektup / Birinci Nokta',
+        const <String>['on altinci mektup|16 mektup', 'birinci nokta|1 nokta'],
+      ),
+      isTrue,
+    );
+    expect(
+      normalizer.matchesChapterFilters(
+        'On Altıncı Mektup / On Birinci Nokta',
+        const <String>['on altinci mektup|16 mektup', 'birinci nokta|1 nokta'],
+      ),
+      isFalse,
+    );
+    expect(
+      normalizer.matchesChapterFilters(
+        'Büyük Cevşen / 2. Bâb',
+        const <String>['ikinci bab|2 bab|الباب 2'],
+      ),
+      isTrue,
+    );
+    expect(
+      normalizer.matchesChapterFilters(
+        'Büyük Cevşen / 12. Bâb',
+        const <String>['ikinci bab|2 bab|الباب 2'],
+      ),
+      isFalse,
+    );
+
+    final mixedSampleRes = await repo.sampleDiversePassages(
+      count: 3,
+      langCode: 'tr',
+      seed: 42,
+    );
+    final mixedSample =
+        (mixedSampleRes as Success<List<VerifiedCitation>, DomainFailure>)
+            .value;
+    expect(mixedSample, isNotEmpty);
+    final mixedWorkIds = mixedSample.map((c) => c.passage.workId).toSet();
+    expect(mixedWorkIds.length, equals(mixedSample.length));
+
+    final v3Path = _resolveOptionalV3PackPath();
+    if (v3Path != null) {
+      final v3Repo = SqliteCorpusRepository.openReadOnly(v3Path);
+      try {
+        final secondLetterRes = await v3Repo.searchPassages(
+          query: '2. mektuptan bir şeyler anlat',
+          themeCodes: const <String>[],
+          workIds: const <String>{'WORK-MEKTUBAT'},
+          chapterFilters: const <String>['ikinci mektup|2 mektup'],
+          langCode: 'tr',
+          limit: 5,
+        );
+        final secondLetterHits =
+            (secondLetterRes as Success<List<VerifiedCitation>, DomainFailure>)
+                .value;
+        expect(secondLetterHits, isNotEmpty);
+        expect(
+          secondLetterHits.every(
+            (c) =>
+                c.passage.chapterPath.startsWith('İkinci Mektup') &&
+                !c.passage.chapterPath.contains('On İkinci') &&
+                !c.passage.chapterPath.contains('Yirmi İkinci'),
+          ),
+          isTrue,
+        );
+
+        final mixedV3Res = await v3Repo.sampleDiversePassages(
+          count: 4,
+          langCode: 'tr',
+          seed: 7,
+        );
+        final mixedV3 =
+            (mixedV3Res as Success<List<VerifiedCitation>, DomainFailure>)
+                .value;
+        expect(mixedV3.length, equals(4));
+        expect(mixedV3.map((c) => c.passage.workId).toSet().length, equals(4));
+
+        final mektubatCuratedRes = await v3Repo.sampleDiversePassages(
+          count: 3,
+          workIds: const <String>{'WORK-MEKTUBAT'},
+          langCode: 'tr',
+          seed: 11,
+        );
+        final mektubatCurated = (mektubatCuratedRes
+                as Success<List<VerifiedCitation>, DomainFailure>)
+            .value;
+        expect(mektubatCurated.length, equals(3));
+        expect(
+          mektubatCurated.every((c) => c.passage.workId == 'WORK-MEKTUBAT'),
+          isTrue,
+        );
+        expect(
+          mektubatCurated.map((c) => c.passage.chapterPath).toSet().length,
+          equals(3),
+        );
+      } finally {
+        v3Repo.close();
+      }
+    }
+  });
+}
+
+String? _resolveOptionalV3PackPath() {
+  var current = Directory.current;
+  for (var i = 0; i < 4; i++) {
+    final candidate = File(
+      '${current.path}${Platform.pathSeparator}ml${Platform.pathSeparator}data${Platform.pathSeparator}neural_pack_v3${Platform.pathSeparator}dev-tr-ar-en-neural-v3.db',
+    );
+    if (candidate.existsSync()) return candidate.path;
+    current = current.parent;
+  }
+  return null;
 }
 
 String _resolveSyntheticPackPath() {

@@ -3,11 +3,16 @@
 final class RetrievalTarget {
   const RetrievalTarget({
     this.workIds = const <String>{},
+    this.chapterFilters = const <String>[],
     this.preferredLangCode = 'tr',
     this.explicitOriginalScriptRequested = false,
   });
 
   final Set<String> workIds;
+
+  /// Segment-boundary chapter filters (`AND` across entries, `|` alternatives within an entry,
+  /// e.g. `['ikinci mektup|2 mektup']` or `['on altinci mektup|16 mektup', 'birinci nokta|1 nokta']`).
+  final List<String> chapterFilters;
   final String? preferredLangCode;
   final bool explicitOriginalScriptRequested;
 }
@@ -259,7 +264,16 @@ final class WorkAndLanguageTargetDetector {
     if (trimmed.isEmpty) return const RetrievalTarget();
 
     final normalized = _normalize(trimmed);
-    final workIds = _detectWorkIds(normalized);
+    final explicitWorkIds = _detectWorkIds(normalized);
+    final chapterResolution = _detectChapterTargets(
+      rawQuery: trimmed,
+      normalizedQuery: normalized,
+      explicitWorkIds: explicitWorkIds,
+    );
+    final workIds = Set<String>.unmodifiable(<String>{
+      ...explicitWorkIds,
+      ...chapterResolution.impliedWorkIds,
+    });
 
     final arabicCount = _arabicChars.allMatches(trimmed).length;
     final latinCount = _latinLetters.allMatches(trimmed).length;
@@ -293,6 +307,7 @@ final class WorkAndLanguageTargetDetector {
 
     return RetrievalTarget(
       workIds: workIds,
+      chapterFilters: chapterResolution.chapterFilters,
       preferredLangCode: preferredLang,
       explicitOriginalScriptRequested: explicitOriginal,
     );
@@ -341,6 +356,311 @@ final class WorkAndLanguageTargetDetector {
     if (tokens.any(_turkishHintWords.contains)) return false;
     final englishHits = tokens.where(_englishStopwords.contains).length;
     return englishHits >= 2;
+  }
+
+  static const Map<int, String> _unitOrdinalWords = <int, String>{
+    1: 'birinci',
+    2: 'ikinci',
+    3: 'ucuncu',
+    4: 'dorduncu',
+    5: 'besinci',
+    6: 'altinci',
+    7: 'yedinci',
+    8: 'sekizinci',
+    9: 'dokuzuncu',
+  };
+
+  static const Map<int, String> _exactTensOrdinalWords = <int, String>{
+    10: 'onuncu',
+    20: 'yirminci',
+    30: 'otuzuncu',
+    40: 'kirkinci',
+    50: 'ellinci',
+    60: 'altmisinci',
+    70: 'yetmisinci',
+    80: 'sekseninci',
+    90: 'doksaninci',
+    100: 'yuzuncu',
+  };
+
+  static const Map<int, String> _tensCardinalWords = <int, String>{
+    10: 'on',
+    20: 'yirmi',
+    30: 'otuz',
+    40: 'kirk',
+    50: 'elli',
+    60: 'altmis',
+    70: 'yetmis',
+    80: 'seksen',
+    90: 'doksan',
+  };
+
+  /// Converts an integer `1..100` to its normalized Turkish ordinal form
+  /// (e.g. `2` -> `'ikinci'`, `16` -> `'on altinci'`, `25` -> `'yirmi besinci'`).
+  static String? turkishOrdinalWordNormalized(int number) {
+    if (number < 1 || number > 100) return null;
+    if (_unitOrdinalWords.containsKey(number)) {
+      return _unitOrdinalWords[number];
+    }
+    if (_exactTensOrdinalWords.containsKey(number)) {
+      return _exactTensOrdinalWords[number];
+    }
+    final tens = (number ~/ 10) * 10;
+    final unit = number % 10;
+    final tensWord = _tensCardinalWords[tens];
+    final unitWord = _unitOrdinalWords[unit];
+    if (tensWord == null || unitWord == null) return null;
+    return '$tensWord $unitWord';
+  }
+
+  static final Map<String, int> _ordinalWordToInt = <String, int>{
+    for (var n = 1; n <= 100; n++) turkishOrdinalWordNormalized(n)!: n,
+  };
+
+  static const Set<String> _lahikaWorkIds = <String>{
+    'WORK-BARLA-LAHIKASI',
+    'WORK-KASTAMONU-LAHIKASI',
+    'WORK-EMIRDAG-LAHIKASI',
+    'WORK-MELAHIK-LAHIKALAR',
+  };
+
+  static final RegExp _curationCardinalCueRegex = RegExp(
+    r'\b(en\s+guzel|en\s+etkileyici|en\s+carpici|karisik|rastgele|farkli|cesitli|baska|tane|adet|kac|birkac)\b',
+  );
+
+  /// Matches explicit digit ordinals in raw text BEFORE punctuation stripping:
+  /// e.g. `2. mektuptan`, `16. Mektup`, `2'nci mektup`, `2 nci söz`, `2inci lem'a`, `2. Bâb`.
+  static final RegExp _rawExplicitDigitChapterRegex = RegExp(
+    r"(?:^|[\s(/\[])(\d{1,3})\s*(?:\.|['’‘`´]?\s*(?:inci|ıncı|uncu|üncü|nci|ncı|ncu|ncü))\s*"
+    r"(söz|soz|mektup|mektub|lem['’‘`´]?a|şua|sua|deva|bâb|bab|nokta|nükte|nukte|"
+    r'makam|mesele|mebhas|sual|vecih|vech|asıl|asil|basamak|şube|sube|meyve|pencere|'
+    r'remiz|remz|işaret|isaret|sayfa)',
+    caseSensitive: false,
+  );
+
+  /// Matches post-noun numbering such as `Sayfa 8`, `Bâb 2`, `الباب 2` (only when the
+  /// trailing number is not itself the ordinal of a following sub-section noun!).
+  static final RegExp _postNounDigitChapterRegex = RegExp(
+    r'\b(sayfa|bab|الباب)\s+(\d{1,3})(?!\s+(?:soz|mektup|mektub|lema|sua|deva|bab|nokta|nukte|makam|mesele|mebhas|sual|vecih|vech|asil|basamak|sube|meyve|pencere|remiz|remz|isaret|sayfa)\b)\b',
+  );
+
+  static String _canonicalPostNounUnit(String matchedNoun) =>
+      matchedNoun == 'الباب' ? 'bab' : matchedNoun;
+
+  static String? _canonicalUnitNoun(String rawToken) {
+    final t = _normalize(rawToken);
+    if (t.isEmpty) return null;
+    // Reject plural forms ("3 sözler", "mektuplar") which denote collections/counts, not an ordinal chapter.
+    if (t.endsWith('lar') ||
+        t.endsWith('ler') ||
+        t.startsWith('sozler') ||
+        t.startsWith('mektuplar') ||
+        t.startsWith('lemalar') ||
+        t.startsWith('sualar') ||
+        t.startsWith('noktalar') ||
+        t.startsWith('nukteler')) {
+      return null;
+    }
+
+    const exactPrefixes = <(String, String)>[
+      ('mektup', 'mektup'),
+      ('mektub', 'mektup'),
+      ('soz', 'soz'),
+      ('lema', 'lema'),
+      ('sua', 'sua'),
+      ('deva', 'deva'),
+      ('bab', 'bab'),
+      ('nokta', 'nokta'),
+      ('nukte', 'nukte'),
+      ('makam', 'makam'),
+      ('mesele', 'mesele'),
+      ('mebhas', 'mebhas'),
+      ('sual', 'sual'),
+      ('vecih', 'vecih'),
+      ('vech', 'vecih'),
+      ('asil', 'asil'),
+      ('asl', 'asil'),
+      ('basamak', 'basamak'),
+      ('sube', 'sube'),
+      ('meyve', 'meyve'),
+      ('pencere', 'pencere'),
+      ('remiz', 'remiz'),
+      ('remz', 'remiz'),
+      ('isaret', 'isaret'),
+      ('sayfa', 'sayfa'),
+    ];
+
+    const validSuffixes = <String>{
+      '',
+      'da', 'de', 'ta', 'te',
+      'dan', 'den', 'tan', 'ten',
+      'a', 'e', 'ya', 'ye',
+      'i', 'u', 'yi', 'yu',
+      'in', 'un', 'nin', 'nun',
+      'inda', 'inde', 'unda', 'unde',
+      'indan', 'inden', 'undan', 'unden',
+      'sinda', 'sinde', 'sindan', 'sinden',
+      'si', 'su', 'sinin', 'sunun',
+    };
+
+    for (final (prefix, canonical) in exactPrefixes) {
+      if (!t.startsWith(prefix)) continue;
+      final rest = t.substring(prefix.length);
+      if (validSuffixes.contains(rest)) {
+        return canonical;
+      }
+    }
+    return null;
+  }
+
+  ({Set<String> impliedWorkIds, List<String> chapterFilters})
+      _detectChapterTargets({
+    required String rawQuery,
+    required String normalizedQuery,
+    required Set<String> explicitWorkIds,
+  }) {
+    if (normalizedQuery.isEmpty) {
+      return (
+        impliedWorkIds: const <String>{},
+        chapterFilters: const <String>[],
+      );
+    }
+
+    final detectedPairs = <(int, String)>[];
+    void addPair(int number, String unit) {
+      if (number < 1 || number > 500) return;
+      final pair = (number, unit);
+      if (!detectedPairs.contains(pair)) {
+        detectedPairs.add(pair);
+      }
+    }
+
+    // 1. Explicit raw digit ordinals ("2. mektuptan", "16. Mektup 1. Nokta", "2'nci söz")
+    for (final match in _rawExplicitDigitChapterRegex.allMatches(rawQuery)) {
+      final numVal = int.tryParse(match.group(1) ?? '');
+      final rawUnit = match.group(2) ?? '';
+      final unit = _canonicalUnitNoun(rawUnit);
+      if (numVal != null && unit != null) {
+        addPair(numVal, unit);
+      }
+    }
+
+    // 2. Turkish word ordinals in normalized token stream ("ikinci mektuptan", "on altinci mektup birinci nokta")
+    final tokens =
+        normalizedQuery.split(' ').where((t) => t.isNotEmpty).toList();
+    for (var i = 0; i < tokens.length; i++) {
+      // Check 2-token compound word ordinal first ("on altinci mektup", "yirmi besinci lema")
+      if (i + 2 < tokens.length) {
+        final twoWordOrd = '${tokens[i]} ${tokens[i + 1]}';
+        final ordVal = _ordinalWordToInt[twoWordOrd];
+        if (ordVal != null) {
+          final unit = _canonicalUnitNoun(tokens[i + 2]);
+          if (unit != null) {
+            addPair(ordVal, unit);
+            i += 2;
+            continue;
+          }
+        }
+      }
+      // Check 1-token word ordinal ("ikinci mektup", "onuncu soz")
+      if (i + 1 < tokens.length) {
+        final oneWordOrd = tokens[i];
+        final ordVal = _ordinalWordToInt[oneWordOrd];
+        if (ordVal != null) {
+          final unit = _canonicalUnitNoun(tokens[i + 1]);
+          if (unit != null) {
+            addPair(ordVal, unit);
+            i += 1;
+            continue;
+          }
+        }
+      }
+    }
+
+    // 3. Post-noun digit patterns ("sayfa 8", "bab 2", "الباب 2")
+    for (final match
+        in _postNounDigitChapterRegex.allMatches(normalizedQuery)) {
+      final unit = _canonicalPostNounUnit(match.group(1)!);
+      final numVal = int.tryParse(match.group(2) ?? '');
+      if (numVal != null) {
+        addPair(numVal, unit);
+      }
+    }
+
+    // 4. Dotless mobile typing fallback ("2 mektuptan anlat", "10 soz hasir") ONLY when
+    // no curation/count cue ("en güzel 3 söz ver", "karışık 3 mektup") is present.
+    final hasCurationCardinalCue =
+        _curationCardinalCueRegex.hasMatch(normalizedQuery);
+    if (detectedPairs.isEmpty && !hasCurationCardinalCue) {
+      for (var i = 0; i + 1 < tokens.length; i++) {
+        final numVal = int.tryParse(tokens[i]);
+        if (numVal == null || numVal < 1 || numVal > 100) continue;
+        final unit = _canonicalUnitNoun(tokens[i + 1]);
+        if (unit != null) {
+          addPair(numVal, unit);
+        }
+      }
+    }
+
+    if (detectedPairs.isEmpty) {
+      return (
+        impliedWorkIds: const <String>{},
+        chapterFilters: const <String>[],
+      );
+    }
+
+    final impliedWorkIds = <String>{};
+    final chapterFilters = <String>[];
+    final hasExplicitLahika = explicitWorkIds.any(_lahikaWorkIds.contains);
+
+    for (final (number, unit) in detectedPairs) {
+      final ordWord = turkishOrdinalWordNormalized(number);
+      final variants = <String>[
+        if (ordWord != null) '$ordWord $unit',
+        '$number $unit',
+        if (unit == 'sayfa') 'sayfa $number',
+        if (unit == 'bab') 'الباب $number',
+      ];
+      chapterFilters.add(variants.join('|'));
+
+      switch (unit) {
+        case 'soz':
+          if (number >= 1 &&
+              number <= 33 &&
+              !explicitWorkIds.contains('WORK-KUCUK-SOZLER')) {
+            impliedWorkIds.add('WORK-SOZLER');
+          }
+        case 'mektup':
+          if (number >= 1 && number <= 33 && !hasExplicitLahika) {
+            impliedWorkIds.add('WORK-MEKTUBAT');
+          }
+        case 'lema':
+          if (number >= 1 && number <= 33) {
+            impliedWorkIds.add('WORK-LEM-ALAR');
+          }
+        case 'sua':
+          if (number >= 1 && number <= 15) {
+            impliedWorkIds.add('WORK-SUALAR');
+          }
+        case 'deva':
+          if (number >= 1 && number <= 25 && explicitWorkIds.isEmpty) {
+            impliedWorkIds
+              ..add('WORK-HASTALAR-RISALESI')
+              ..add('WORK-LEM-ALAR');
+          }
+        case 'bab':
+          if (number >= 1 && number <= 100 && explicitWorkIds.isEmpty) {
+            impliedWorkIds.add('WORK-BUYUK-CEVSEN');
+          }
+        default:
+          break;
+      }
+    }
+
+    return (
+      impliedWorkIds: Set<String>.unmodifiable(impliedWorkIds),
+      chapterFilters: List<String>.unmodifiable(chapterFilters),
+    );
   }
 
   static String _normalize(String raw) {

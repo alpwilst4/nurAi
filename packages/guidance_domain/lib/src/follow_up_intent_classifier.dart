@@ -13,12 +13,13 @@ final class FollowUpIntentClassifier {
   ];
 
   static final List<RegExp> _simplifyPatterns = <RegExp>[
-    RegExp(r'\banlamadim\b'),
+    RegExp(r'\b(anlamadim|anlayamadim|anlasilmadi|anlamadigim|kafam\s+karisti)\b'),
     RegExp(r'\bdaha\s+(sade|basit|anlasilir|kolay|acik)\b'),
     RegExp(r'\b(basitce|sadece|kisaca)\s+(anlat|acikla|ozetle)'),
     RegExp(r'\bgunumuz\s+turkce'),
-    RegExp(r'\bne\s+demek\s+istiyor\b'),
+    RegExp(r'\bne\s+(demek|anlama\s+geliyor|kastediliyor|anlatmak\s+istiyor|demek\s+istiyor)\b'),
     RegExp(r'\bsadelestir'),
+    RegExp(r'\b(buradaki|oradaki|su|bu)\s+(kismi|cumleyi|ifadeyi|ibareyi|temsili|benzetmeyi|yeri)\s+(ac|acikla|acar\s+misin|aciklar\s+misin|anlat)'),
   ];
 
   static final List<RegExp> _elaboratePatterns = <RegExp>[

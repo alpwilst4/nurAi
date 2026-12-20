@@ -4,6 +4,7 @@ import 'package:corpus_domain/corpus_domain.dart';
 import 'follow_up_intent_classifier.dart';
 import 'guidance_models.dart';
 import 'guidance_ports.dart';
+import 'query_archetype_classifier.dart';
 import 'safety_triage_use_case.dart';
 import 'work_and_language_target_detector.dart';
 
@@ -25,6 +26,8 @@ final class AnswerNarrativeUseCase {
         const FollowUpIntentClassifier(),
     WorkAndLanguageTargetDetector targetDetector =
         const WorkAndLanguageTargetDetector(),
+    QueryArchetypeClassifier archetypeClassifier =
+        const QueryArchetypeClassifier(),
     this.minRetrievalScoreThreshold = 0.25,
   })  : _safetyTriage = safetyTriage,
         _situationGraph = situationGraph,
@@ -37,7 +40,8 @@ final class AnswerNarrativeUseCase {
         _lexiconLookup = lexiconLookup,
         _passageAlignment = passageAlignment,
         _intentClassifier = intentClassifier,
-        _targetDetector = targetDetector;
+        _targetDetector = targetDetector,
+        _archetypeClassifier = archetypeClassifier;
 
   final SafetyTriageUseCase _safetyTriage;
   final SituationGraphPort _situationGraph;
@@ -51,6 +55,7 @@ final class AnswerNarrativeUseCase {
   final PassageAlignmentPort? _passageAlignment;
   final FollowUpIntentClassifier _intentClassifier;
   final WorkAndLanguageTargetDetector _targetDetector;
+  final QueryArchetypeClassifier _archetypeClassifier;
   final double minRetrievalScoreThreshold;
 
   static const int _defaultRetrievalLimit = 8;
@@ -84,32 +89,76 @@ final class AnswerNarrativeUseCase {
       availableThemes: availableThemes,
     );
 
-    final isNewTopic = freshThemes.isNotEmpty &&
-        query.anchorThemeCodes.isNotEmpty &&
-        !freshThemes.every(query.anchorThemeCodes.contains);
+    final rawTarget = _targetDetector.detect(query.userText);
+    final hasExplicitWorkOrChapterPivot =
+        rawTarget.workIds.isNotEmpty || rawTarget.chapterFilters.isNotEmpty;
 
-    final intent = _intentClassifier.classify(
+    final isNewTopic = (freshThemes.isNotEmpty &&
+            query.anchorThemeCodes.isNotEmpty &&
+            !freshThemes.every(query.anchorThemeCodes.contains)) ||
+        hasExplicitWorkOrChapterPivot;
+
+    final rawIntent = _intentClassifier.classify(
       userText: query.userText,
       hasPriorPassages: query.alreadyShownPassageIds.isNotEmpty,
       isNewTopic: isNewTopic,
       explicitIntent: query.explicitIntent,
     );
 
-    final mergedThemes = isNewTopic
-        ? freshThemes
-        : <String>{
-            ...freshThemes,
-            if (freshThemes.isEmpty || intent != FollowUpIntent.standard)
-              ...query.anchorThemeCodes,
-          }.toList(growable: false);
+    final archetypeAnalysis = _archetypeClassifier.analyze(
+      userText: query.userText,
+      target: rawTarget,
+      followUpIntent: rawIntent,
+      freshThemeCodes: freshThemes,
+      anchorThemeCodes: query.anchorThemeCodes,
+      hasPriorPassages: query.alreadyShownPassageIds.isNotEmpty,
+      isNewTopic: isNewTopic,
+    );
 
-    final effectiveAnchorUserText =
-        isNewTopic ? query.userText : (query.anchorUserText ?? query.userText);
+    final effectiveTarget = await _resolveDeicticTarget(
+      query: query,
+      baseTarget: rawTarget,
+      analysis: archetypeAnalysis,
+    );
 
-    // Stage 3 & 4: Intent-aware retrieval + SHA-256 Verbatim Integrity Verification.
+    // Align follow-up intent tag with specialized archetypes for downstream UI & responders.
+    final intent = switch (archetypeAnalysis.archetype) {
+      QueryResponseArchetype.passageClarification
+          when query.explicitIntent == null &&
+              query.alreadyShownPassageIds.isNotEmpty =>
+        FollowUpIntent.simplify,
+      QueryResponseArchetype.curatedSelection
+          when query.explicitIntent == null =>
+        FollowUpIntent.standard,
+      _ => rawIntent,
+    };
+
+    final shouldCarryAnchorThemes = !isNewTopic &&
+        archetypeAnalysis.archetype != QueryResponseArchetype.curatedSelection &&
+        archetypeAnalysis.archetype != QueryResponseArchetype.chapterOrWorkStudy;
+
+    final mergedThemes = <String>{
+      if (archetypeAnalysis.archetype != QueryResponseArchetype.curatedSelection)
+        ...freshThemes,
+      if (shouldCarryAnchorThemes &&
+          (freshThemes.isEmpty || intent != FollowUpIntent.standard))
+        ...query.anchorThemeCodes,
+    }.toList(growable: false);
+
+    final effectiveAnchorUserText = (isNewTopic ||
+            archetypeAnalysis.archetype ==
+                QueryResponseArchetype.curatedSelection ||
+            archetypeAnalysis.archetype ==
+                QueryResponseArchetype.chapterOrWorkStudy)
+        ? query.userText
+        : (query.anchorUserText ?? query.userText);
+
+    // Stage 3 & 4: Archetype + Intent-aware retrieval + SHA-256 Verbatim Integrity Verification.
     final retrievalResult = await _retrieveVerifiedCitations(
       query: query,
       intent: intent,
+      archetypeAnalysis: archetypeAnalysis,
+      effectiveTarget: effectiveTarget,
       mergedThemes: mergedThemes,
       effectiveAnchorUserText: effectiveAnchorUserText,
     );
@@ -125,13 +174,15 @@ final class AnswerNarrativeUseCase {
 
     if (verifiedCitations.isEmpty) {
       if (intent == FollowUpIntent.elaborate ||
-          intent == FollowUpIntent.moreSources) {
+          intent == FollowUpIntent.moreSources ||
+          archetypeAnalysis.archetype ==
+              QueryResponseArchetype.curatedSelection) {
         return const Success<GroundedAnswer, DomainFailure>(
           AbstentionAnswer(
             message:
-                'Bu konudaki başlıca pasajları ve devam bölümlerini birlikte inceledik. '
+                'Bu kapsamda gösterilmemiş yeni bir pasaj kalmadı. '
                 'Eseri bütün hâlinde okumak için pasajlardaki "Kitapta Aç" düğmesini kullanabilir '
-                'veya farklı bir kavram ya da durum sorabilirsiniz.',
+                'veya farklı bir eser ya da kavram sorabilirsiniz.',
           ),
         );
       }
@@ -145,17 +196,22 @@ final class AnswerNarrativeUseCase {
     }
 
     // Fetch dual-reviewed editor bridge cards for matched themes, suppressing already-shown cards
-    // on continuation/follow-up turns so identical summary cards are not repeated verbatim.
-    final cardsResult =
-        await _situationGraph.getActiveCardsForThemes(mergedThemes);
-    final shownCardSet =
-        isNewTopic ? const <String>{} : query.alreadyShownCardIds.toSet();
-    final activeCards = cardsResult.fold(
-      onSuccess: (cards) => cards
-          .where((c) => !c.isRevoked && !shownCardSet.contains(c.cardId))
-          .toList(growable: false),
-      onFailure: (_) => const <VerifiedBridgeCard>[],
-    );
+    // on continuation/follow-up turns (and omitting situation cards on curated anthology requests).
+    final activeCards = (mergedThemes.isEmpty ||
+            archetypeAnalysis.archetype ==
+                QueryResponseArchetype.curatedSelection)
+        ? const <VerifiedBridgeCard>[]
+        : (await _situationGraph.getActiveCardsForThemes(mergedThemes)).fold(
+            onSuccess: (cards) {
+              final shownCardSet = isNewTopic
+                  ? const <String>{}
+                  : query.alreadyShownCardIds.toSet();
+              return cards
+                  .where((c) => !c.isRevoked && !shownCardSet.contains(c.cardId))
+                  .toList(growable: false);
+            },
+            onFailure: (_) => const <VerifiedBridgeCard>[],
+          );
 
     final boundaryNotice = triage.externalIdeaRequestDetected
         ? 'Bu uygulama yalnızca Risale-i Nur külliyatından doğrulanmış kaynaklarla yanıt verir; '
@@ -165,6 +221,7 @@ final class AnswerNarrativeUseCase {
     final glossaryContext = await _hydrateGlossaryContext(
       userText: query.userText,
       verifiedCitations: verifiedCitations,
+      clarificationTargetTerm: archetypeAnalysis.clarificationTargetTerm,
     );
     final parallelReferences = await _hydrateParallelReferences(
       verifiedCitations: verifiedCitations,
@@ -178,6 +235,11 @@ final class AnswerNarrativeUseCase {
       approvedEditorCards: activeCards,
       boundaryNotice: boundaryNotice,
       responseIntent: intent,
+      responseArchetype: archetypeAnalysis.archetype,
+      requestedPassageCount: archetypeAnalysis.requestedPassageCount,
+      isMixedSelection: archetypeAnalysis.isMixedSelection,
+      clarificationTargetTerm: archetypeAnalysis.clarificationTargetTerm,
+      turnCount: query.turnCount,
       anchorUserText: effectiveAnchorUserText,
       onPartialReply: onPartialReply,
       glossaryContext: glossaryContext,
@@ -197,41 +259,165 @@ final class AnswerNarrativeUseCase {
     );
   }
 
+  Future<RetrievalTarget> _resolveDeicticTarget({
+    required NarrativeQuery query,
+    required RetrievalTarget baseTarget,
+    required QueryArchetypeAnalysis analysis,
+  }) async {
+    if (!analysis.usesDeicticBookScope && !analysis.usesDeicticChapterScope) {
+      return baseTarget;
+    }
+    if (baseTarget.workIds.isNotEmpty &&
+        (!analysis.usesDeicticChapterScope ||
+            baseTarget.chapterFilters.isNotEmpty)) {
+      return baseTarget;
+    }
+    final corpusRead = _corpusRead;
+    if (corpusRead == null) return baseTarget;
+
+    final activePassageId = query.lastTurnPassageIds.isNotEmpty
+        ? query.lastTurnPassageIds.first
+        : (query.continuationPivotPassageId ??
+            (query.alreadyShownPassageIds.isNotEmpty
+                ? query.alreadyShownPassageIds.last
+                : null));
+    if (activePassageId == null) return baseTarget;
+
+    final passageRes = await corpusRead.getPassageById(activePassageId);
+    if (passageRes
+        case Success<Passage, DomainFailure>(value: final activePassage)) {
+      final resolvedWorkIds = baseTarget.workIds.isNotEmpty
+          ? baseTarget.workIds
+          : <String>{activePassage.workId};
+      var resolvedChapters = baseTarget.chapterFilters;
+      if (analysis.usesDeicticChapterScope && resolvedChapters.isEmpty) {
+        final primarySegment =
+            activePassage.chapterPath.split('/').first.trim();
+        if (primarySegment.isNotEmpty) {
+          resolvedChapters = <String>[primarySegment];
+        }
+      }
+      return RetrievalTarget(
+        workIds: Set<String>.unmodifiable(resolvedWorkIds),
+        chapterFilters: List<String>.unmodifiable(resolvedChapters),
+        preferredLangCode: baseTarget.preferredLangCode,
+        explicitOriginalScriptRequested:
+            baseTarget.explicitOriginalScriptRequested,
+      );
+    }
+    return baseTarget;
+  }
+
   Future<Result<List<VerifiedCitation>, DomainFailure>>
       _retrieveVerifiedCitations({
     required NarrativeQuery query,
     required FollowUpIntent intent,
+    required QueryArchetypeAnalysis archetypeAnalysis,
+    required RetrievalTarget effectiveTarget,
     required List<String> mergedThemes,
     required String effectiveAnchorUserText,
   }) async {
     final excludedSet = query.alreadyShownPassageIds.toSet();
     final pivotId = query.continuationPivotPassageId ??
-        (query.alreadyShownPassageIds.isNotEmpty
-            ? query.alreadyShownPassageIds.first
-            : null);
+        (query.lastTurnPassageIds.isNotEmpty
+            ? query.lastTurnPassageIds.first
+            : (query.alreadyShownPassageIds.isNotEmpty
+                ? query.alreadyShownPassageIds.first
+                : null));
 
-    // Simplify mode: keep the focused passage(s) from the previous turn so the model
-    // explains the exact passage the user wants simplified rather than switching away.
-    if (intent == FollowUpIntent.simplify &&
+    // 1. Curated / Mixed Selection mode ("bu kitapta en güzel 3 tane", "karışık 3 tane ver")
+    if (archetypeAnalysis.archetype == QueryResponseArchetype.curatedSelection) {
+      final count = (archetypeAnalysis.requestedPassageCount ??
+              QueryArchetypeClassifier.defaultSelectionCount)
+          .clamp(1, QueryArchetypeClassifier.maxSelectionCount);
+      final scopedWorkIds = archetypeAnalysis.isMixedSelection
+          ? const <String>{}
+          : effectiveTarget.workIds;
+      final scopedChapters = archetypeAnalysis.isMixedSelection
+          ? const <String>[]
+          : effectiveTarget.chapterFilters;
+      final seed = (query.turnCount * 7919) ^
+          (excludedSet.length * 104729) ^
+          _stableHash(query.userText);
+
+      final sampleRes = await _hybridSearch.sampleDiversePassages(
+        count: count,
+        workIds: scopedWorkIds,
+        chapterFilters: scopedChapters,
+        langCode: effectiveTarget.preferredLangCode,
+        excludePassageIds: excludedSet,
+        seed: seed,
+      );
+      if (sampleRes
+          case FailureResult<List<VerifiedCitation>, DomainFailure>(
+            :final failure
+          )) {
+        return FailureResult<List<VerifiedCitation>, DomainFailure>(failure);
+      }
+      var verified = _verifySearchHits(
+        (sampleRes as Success<List<VerifiedCitation>, DomainFailure>).value,
+      );
+      // If language-filtered book had no hits (e.g. Arabic-only work), retry across all languages.
+      if (verified.isEmpty && scopedWorkIds.isNotEmpty) {
+        final anyLangRes = await _hybridSearch.sampleDiversePassages(
+          count: count,
+          workIds: scopedWorkIds,
+          chapterFilters: scopedChapters,
+          langCode: null,
+          excludePassageIds: excludedSet,
+          seed: seed,
+        );
+        if (anyLangRes
+            case Success<List<VerifiedCitation>, DomainFailure>(:final value)) {
+          verified = _verifySearchHits(value);
+        }
+      }
+      return Success<List<VerifiedCitation>, DomainFailure>(verified);
+    }
+
+    // 2. Clarification / Simplify mode ("anlamadım", "2. pasajı açar mısın", "buradaki '...' ne demek?")
+    if ((archetypeAnalysis.archetype ==
+                QueryResponseArchetype.passageClarification ||
+            intent == FollowUpIntent.simplify) &&
         _corpusRead != null &&
-        pivotId != null) {
-      final focusedIds = <PassageId>[
-        pivotId,
-        ...query.alreadyShownPassageIds
-            .where((id) => id != pivotId)
-            .take(1),
-      ];
-      final byIdRes = await _corpusRead.getPassagesByIds(focusedIds);
-      if (byIdRes case Success<List<Passage>, DomainFailure>(:final value)) {
-        final verified = _verifyPassagesAsCitations(value, baseScore: 0.95);
-        if (verified.isNotEmpty) {
-          return Success<List<VerifiedCitation>, DomainFailure>(verified);
+        query.alreadyShownPassageIds.isNotEmpty) {
+      final indexPool = query.lastTurnPassageIds.isNotEmpty
+          ? query.lastTurnPassageIds
+          : query.alreadyShownPassageIds;
+      final refIdx = archetypeAnalysis.referencedPassageIndex;
+      final focusedIds = <PassageId>[];
+
+      if (refIdx != null) {
+        if (refIdx == -1) {
+          focusedIds.add(indexPool.last);
+        } else if (refIdx >= 0 && refIdx < indexPool.length) {
+          focusedIds.add(indexPool[refIdx]);
+        }
+      }
+      if (focusedIds.isEmpty && pivotId != null) {
+        focusedIds.add(pivotId);
+        focusedIds.addAll(
+          indexPool.where((id) => id != pivotId).take(1),
+        );
+      }
+
+      if (focusedIds.isNotEmpty) {
+        final byIdRes = await _corpusRead.getPassagesByIds(focusedIds);
+        if (byIdRes case Success<List<Passage>, DomainFailure>(:final value)) {
+          // Preserve requested focus order
+          final ordered = <Passage>[
+            for (final id in focusedIds)
+              ...value.where((p) => p.id == id),
+          ];
+          final verified = _verifyPassagesAsCitations(ordered, baseScore: 0.95);
+          if (verified.isNotEmpty) {
+            return Success<List<VerifiedCitation>, DomainFailure>(verified);
+          }
         }
       }
     }
 
-    // Elaborate mode: prioritize sequential continuation passages (e.g. Birinci Deva -> İkinci/Üçüncü/Dördüncü Deva),
-    // then top up with unseen corpus passages from the same anchor topic.
+    // 3. Elaborate mode: prioritize sequential continuation passages, then top up on the anchor topic.
     if (intent == FollowUpIntent.elaborate) {
       final combined = <VerifiedCitation>[];
       final pickedIds = <PassageId>{...excludedSet};
@@ -269,12 +455,15 @@ final class AnswerNarrativeUseCase {
 
       final remaining = _defaultRetrievalLimit - combined.length;
       if (remaining > 0) {
-        final target = _targetDetector.detect(effectiveAnchorUserText);
+        final anchorTarget = effectiveTarget.workIds.isNotEmpty ||
+                effectiveTarget.chapterFilters.isNotEmpty
+            ? effectiveTarget
+            : _targetDetector.detect(effectiveAnchorUserText);
         final searchRes = await _searchWithFallback(
           searchQuery: effectiveAnchorUserText,
           themeCodes: mergedThemes,
           limit: remaining,
-          target: target,
+          target: anchorTarget,
           excludePassageIds: pickedIds,
         );
         if (searchRes
@@ -290,25 +479,32 @@ final class AnswerNarrativeUseCase {
       return Success<List<VerifiedCitation>, DomainFailure>(combined);
     }
 
-    // More-sources mode: exclude all previously shown passages and pull unseen passages on the anchor topic.
+    // 4. More-sources mode: exclude all previously shown passages and pull unseen passages on the anchor topic.
     if (intent == FollowUpIntent.moreSources) {
-      final target = _targetDetector.detect(effectiveAnchorUserText);
+      final anchorTarget = effectiveTarget.workIds.isNotEmpty ||
+              effectiveTarget.chapterFilters.isNotEmpty
+          ? effectiveTarget
+          : _targetDetector.detect(effectiveAnchorUserText);
       return _searchWithFallback(
         searchQuery: effectiveAnchorUserText,
         themeCodes: mergedThemes,
         limit: _defaultRetrievalLimit,
-        target: target,
+        target: anchorTarget,
         excludePassageIds: excludedSet,
       );
     }
 
-    // Standard mode: target-aware hybrid search across all 13,197 passages (TR/AR/EN).
-    final target = _targetDetector.detect(query.userText);
+    // 5. Standard / Chapter Study / Turn-1 Clarification mode across all 13,197 passages (TR/AR/EN).
+    final searchQuery = (archetypeAnalysis.archetype ==
+                QueryResponseArchetype.passageClarification &&
+            archetypeAnalysis.clarificationTargetTerm != null)
+        ? '${archetypeAnalysis.clarificationTargetTerm} ${query.userText}'
+        : query.userText;
     return _searchWithFallback(
-      searchQuery: query.userText,
+      searchQuery: searchQuery,
       themeCodes: mergedThemes,
       limit: _defaultRetrievalLimit,
-      target: target,
+      target: effectiveTarget,
     );
   }
 
@@ -325,6 +521,7 @@ final class AnswerNarrativeUseCase {
 
     Future<void> runPass({
       required Set<String> workIds,
+      required List<String> chapterFilters,
       required String? langCode,
     }) async {
       final needed = limit - merged.length;
@@ -336,6 +533,7 @@ final class AnswerNarrativeUseCase {
         langCode: langCode,
         excludePassageIds: seenIds,
         workIds: workIds,
+        chapterFilters: chapterFilters,
       );
       if (res
           case FailureResult<List<VerifiedCitation>, DomainFailure>(
@@ -354,22 +552,52 @@ final class AnswerNarrativeUseCase {
       }
     }
 
-    // Pass 1: Work-scoped + preferred language
-    await runPass(workIds: target.workIds, langCode: target.preferredLangCode);
+    final hasChapterTarget = target.chapterFilters.isNotEmpty;
 
-    // Pass 2: If a specific work yielded < 3 hits, try all languages for that work
-    if (target.workIds.isNotEmpty && merged.length < 3) {
-      await runPass(workIds: target.workIds, langCode: null);
+    // Pass 1: Work/Chapter-scoped + preferred language
+    await runPass(
+      workIds: target.workIds,
+      chapterFilters: target.chapterFilters,
+      langCode: target.preferredLangCode,
+    );
+
+    // When a specific chapter was requested and found in the preferred language
+    // (even if that chapter is a single canonical passage like İkinci Mektup),
+    // do NOT dilute it with foreign-language editions or other chapters/works!
+    if (hasChapterTarget && merged.isNotEmpty) {
+      return Success<List<VerifiedCitation>, DomainFailure>(merged);
+    }
+
+    // Pass 2: Try all languages for that work/chapter if sparse
+    if ((target.workIds.isNotEmpty || hasChapterTarget) &&
+        merged.length < (hasChapterTarget ? 1 : 3)) {
+      await runPass(
+        workIds: target.workIds,
+        chapterFilters: target.chapterFilters,
+        langCode: null,
+      );
+    }
+
+    if (hasChapterTarget && merged.isNotEmpty) {
+      return Success<List<VerifiedCitation>, DomainFailure>(merged);
     }
 
     // Pass 3: If still sparse (< 2 hits), widen to full corpus in preferred language
-    if (target.workIds.isNotEmpty && merged.length < 2) {
-      await runPass(workIds: const <String>{}, langCode: target.preferredLangCode);
+    if ((target.workIds.isNotEmpty || hasChapterTarget) && merged.length < 2) {
+      await runPass(
+        workIds: const <String>{},
+        chapterFilters: const <String>[],
+        langCode: target.preferredLangCode,
+      );
     }
 
     // Pass 4: Final fallback across all 13,197 passages (TR/AR/EN)
     if (merged.isEmpty) {
-      await runPass(workIds: const <String>{}, langCode: null);
+      await runPass(
+        workIds: const <String>{},
+        chapterFilters: const <String>[],
+        langCode: null,
+      );
     }
 
     if (merged.isEmpty && firstFailure != null) {
@@ -381,9 +609,23 @@ final class AnswerNarrativeUseCase {
   Future<List<LexiconEntry>> _hydrateGlossaryContext({
     required String userText,
     required List<VerifiedCitation> verifiedCitations,
+    String? clarificationTargetTerm,
   }) async {
     final lookup = _lexiconLookup;
     if (lookup == null) return const <LexiconEntry>[];
+
+    final entriesById = <String, LexiconEntry>{};
+
+    if (clarificationTargetTerm != null &&
+        clarificationTargetTerm.trim().isNotEmpty) {
+      final directRes = await lookup.lookupTerm(clarificationTargetTerm.trim());
+      if (directRes
+          case Success<List<LexiconEntry>, DomainFailure>(:final value)) {
+        for (final entry in value.take(4)) {
+          entriesById[entry.entryId] = entry;
+        }
+      }
+    }
 
     final combined = StringBuffer(userText);
     for (final c in verifiedCitations.take(4)) {
@@ -393,10 +635,22 @@ final class AnswerNarrativeUseCase {
     }
 
     final res = await lookup.findTermsInText(combined.toString(), limit: 12);
-    return res.fold(
-      onSuccess: List<LexiconEntry>.unmodifiable,
-      onFailure: (_) => const <LexiconEntry>[],
-    );
+    if (res case Success<List<LexiconEntry>, DomainFailure>(:final value)) {
+      for (final entry in value) {
+        if (entriesById.length >= 14) break;
+        entriesById.putIfAbsent(entry.entryId, () => entry);
+      }
+    }
+    return List<LexiconEntry>.unmodifiable(entriesById.values);
+  }
+
+  static int _stableHash(String text) {
+    var hash = 0x811C9DC5;
+    for (final unit in text.codeUnits) {
+      hash ^= unit;
+      hash = (hash * 0x01000193) & 0x7FFFFFFF;
+    }
+    return hash;
   }
 
   Future<Map<String, AlignedTranslation>> _hydrateParallelReferences({

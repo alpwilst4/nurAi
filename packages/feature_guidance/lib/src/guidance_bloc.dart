@@ -40,6 +40,7 @@ final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
       query: NarrativeQuery(
         userText: event.userText,
         speedProfile: event.speedProfile,
+        turnCount: 1,
       ),
       deviceStatus: event.deviceStatus,
       turnCount: 1,
@@ -64,6 +65,7 @@ final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
         turnCount: nextTurn,
         anchorUserText: prior.anchorUserText,
         shownPassageIds: prior.shownPassageIds,
+        lastTurnPassageIds: prior.lastTurnPassageIds,
         shownCardIds: prior.shownCardIds,
         continuationPivotPassageId: prior.continuationPivotPassageId,
       ),
@@ -77,10 +79,12 @@ final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
         anchorThemeCodes: prior.anchorThemeCodes,
         anchorUserText: prior.anchorUserText,
         alreadyShownPassageIds: prior.shownPassageIds,
+        lastTurnPassageIds: prior.lastTurnPassageIds,
         alreadyShownCardIds: prior.shownCardIds,
         continuationPivotPassageId: prior.continuationPivotPassageId,
         explicitIntent: event.explicitIntent,
         speedProfile: event.speedProfile,
+        turnCount: nextTurn,
       ),
       deviceStatus: event.deviceStatus,
       turnCount: nextTurn,
@@ -127,6 +131,7 @@ final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
           turnCount: turnCount,
           anchorUserText: processingAnchorUserText,
           shownPassageIds: priorState.shownPassageIds,
+          lastTurnPassageIds: priorState.lastTurnPassageIds,
           shownCardIds: priorState.shownCardIds,
           continuationPivotPassageId: priorState.continuationPivotPassageId,
           streamingReply: partialReply,
@@ -156,6 +161,7 @@ final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
             turnCount: turnCount,
             anchorUserText: updated.anchorUserText,
             shownPassageIds: updated.shownPassageIds,
+            lastTurnPassageIds: updated.lastTurnPassageIds,
             shownCardIds: updated.shownCardIds,
             continuationPivotPassageId: updated.continuationPivotPassageId,
           ),
@@ -169,6 +175,7 @@ final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
             turnCount: turnCount,
             anchorUserText: priorState.anchorUserText,
             shownPassageIds: priorState.shownPassageIds,
+            lastTurnPassageIds: priorState.lastTurnPassageIds,
             shownCardIds: priorState.shownCardIds,
             continuationPivotPassageId: priorState.continuationPivotPassageId,
           ),
@@ -186,6 +193,7 @@ final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
     final List<VerifiedCitation> citations;
     final List<VerifiedBridgeCard> cards;
     final FollowUpIntent intent;
+    final QueryResponseArchetype archetype;
 
     switch (answer) {
       case VerifiedBridgeAnswer(
@@ -193,26 +201,31 @@ final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
           :final verifiedCitations,
           :final editorCards,
           :final responseIntent,
+          :final responseArchetype,
         ):
         detectedThemes = detectedThemeCodes;
         citations = verifiedCitations;
         cards = editorCards;
         intent = responseIntent;
+        archetype = responseArchetype;
       case EditorCardOnlyAnswer(
           :final detectedThemeCodes,
           :final verifiedCitations,
           :final editorCards,
           :final responseIntent,
+          :final responseArchetype,
         ):
         detectedThemes = detectedThemeCodes;
         citations = verifiedCitations;
         cards = editorCards;
         intent = responseIntent;
+        archetype = responseArchetype;
       default:
         return _TrackingSnapshot(
           anchorThemeCodes: prior.anchorThemeCodes,
           anchorUserText: prior.anchorUserText,
           shownPassageIds: prior.shownPassageIds,
+          lastTurnPassageIds: prior.lastTurnPassageIds,
           shownCardIds: prior.shownCardIds,
           continuationPivotPassageId: prior.continuationPivotPassageId,
         );
@@ -231,6 +244,7 @@ final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
         anchorThemeCodes: detectedThemes,
         anchorUserText: query.userText,
         shownPassageIds: newPassageIds,
+        lastTurnPassageIds: newPassageIds,
         shownCardIds: newCardIds,
         continuationPivotPassageId:
             newPassageIds.isNotEmpty ? newPassageIds.first : null,
@@ -247,8 +261,21 @@ final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
       ...newCardIds,
     }.toList(growable: false);
 
+    final isClarificationTurn =
+        archetype == QueryResponseArchetype.passageClarification ||
+            intent == FollowUpIntent.simplify;
+
+    // Preserve multi-item selection list across clarification turns so the user can ask
+    // "2. pasajı anlamadım" followed by "peki 3. pasaj ne anlatıyor?" seamlessly.
+    final nextLastTurnPassageIds =
+        (isClarificationTurn && prior.lastTurnPassageIds.length > 1)
+            ? prior.lastTurnPassageIds
+            : (newPassageIds.isNotEmpty
+                ? newPassageIds
+                : prior.lastTurnPassageIds);
+
     // Advance continuation pivot forward cleanly along the same work when elaborating,
-    // so consecutive "daha detaylı açıkla" turns step through sequential sections (Deva 1 -> 2,3,4 -> 5,6,7).
+    // and re-anchor when switching to a new chapter study or curated selection.
     var nextPivot = prior.continuationPivotPassageId;
     if (intent == FollowUpIntent.elaborate && citations.isNotEmpty) {
       final firstWorkId = citations.first.passage.workId;
@@ -257,15 +284,24 @@ final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
           .toList(growable: false)
         ..sort((a, b) => a.passage.seqNo.compareTo(b.passage.seqNo));
       nextPivot = sameWork.last.passage.id;
+    } else if (!isClarificationTurn && newPassageIds.isNotEmpty) {
+      nextPivot = newPassageIds.first;
     } else if (nextPivot == null && newPassageIds.isNotEmpty) {
       nextPivot = newPassageIds.first;
     }
 
+    final nextAnchorUserText =
+        (archetype == QueryResponseArchetype.chapterOrWorkStudy ||
+                archetype == QueryResponseArchetype.curatedSelection)
+            ? query.userText
+            : (prior.anchorUserText ?? query.userText);
+
     return _TrackingSnapshot(
       anchorThemeCodes:
           detectedThemes.isNotEmpty ? detectedThemes : prior.anchorThemeCodes,
-      anchorUserText: prior.anchorUserText ?? query.userText,
+      anchorUserText: nextAnchorUserText,
       shownPassageIds: mergedShownPassages,
+      lastTurnPassageIds: nextLastTurnPassageIds,
       shownCardIds: mergedShownCards,
       continuationPivotPassageId: nextPivot,
     );
@@ -290,6 +326,7 @@ final class GuidanceBloc extends Bloc<GuidanceEvent, GuidanceState> {
         turnCount: event.turnCount,
         anchorUserText: event.anchorUserText,
         shownPassageIds: event.shownPassageIds,
+        lastTurnPassageIds: event.shownPassageIds,
         shownCardIds: event.shownCardIds,
         continuationPivotPassageId: event.continuationPivotPassageId,
       ),
@@ -302,6 +339,7 @@ final class _TrackingSnapshot {
     required this.anchorThemeCodes,
     required this.anchorUserText,
     required this.shownPassageIds,
+    required this.lastTurnPassageIds,
     required this.shownCardIds,
     required this.continuationPivotPassageId,
   });
@@ -309,6 +347,7 @@ final class _TrackingSnapshot {
   final List<String> anchorThemeCodes;
   final String? anchorUserText;
   final List<PassageId> shownPassageIds;
+  final List<PassageId> lastTurnPassageIds;
   final List<String> shownCardIds;
   final PassageId? continuationPivotPassageId;
 }

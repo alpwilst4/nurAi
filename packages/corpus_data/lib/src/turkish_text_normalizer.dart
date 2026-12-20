@@ -168,4 +168,127 @@ final class TurkishTextNormalizer {
     }
     return false;
   }
+
+  static const Set<String> _compoundNumberPrefixTokens = <String>{
+    'on',
+    'yirmi',
+    'otuz',
+    'kirk',
+    'elli',
+    'altmis',
+    'yetmis',
+    'seksen',
+    'doksan',
+    'yuz',
+    'bin',
+    'ten',
+    'twenty',
+    'thirty',
+    'forty',
+    'fifty',
+    'sixty',
+    'seventy',
+    'eighty',
+    'ninety',
+    'hundred',
+    'عشر',
+    'عشرون',
+    'ثلاثون',
+    'اربعون',
+    'خمسون',
+    'ستون',
+    'سبعون',
+    'ثمانون',
+    'تسعون',
+  };
+
+  static const Set<String> _arabicTeenSuffixTokens = <String>{
+    'عشر',
+    'عشرة',
+  };
+
+  static final RegExp _digitsOnlyRegex = RegExp(r'^\d+$');
+
+  /// Matches [chapterPath] against required [chapterFilters] on strict `/` segment
+  /// boundaries so e.g. `İkinci Mektup` never falsely matches `On İkinci Mektup`
+  /// or `Yirmi İkinci Mektup`, and `2. Bâb` never matches `12. Bâb`.
+  ///
+  /// Each entry in [chapterFilters] is a required level (`AND`), while `|` inside
+  /// an entry separates equivalent surface forms (`OR`, e.g. `'ikinci mektup|2 mektup'`).
+  bool matchesChapterFilters(
+    String chapterPath,
+    List<String> chapterFilters,
+  ) {
+    if (chapterFilters.isEmpty) return true;
+    final segments = chapterPath
+        .split('/')
+        .map(normalize)
+        .where((s) => s.isNotEmpty)
+        .toList(growable: false);
+    if (segments.isEmpty) return false;
+
+    for (final rawGroup in chapterFilters) {
+      final alternatives = rawGroup
+          .split('|')
+          .map(normalize)
+          .where((a) => a.isNotEmpty)
+          .toList(growable: false);
+      if (alternatives.isEmpty) continue;
+
+      var groupMatched = false;
+      for (final seg in segments) {
+        for (final alt in alternatives) {
+          if (_segmentMatchesChapterAlternative(seg, alt)) {
+            groupMatched = true;
+            break;
+          }
+        }
+        if (groupMatched) break;
+      }
+      if (!groupMatched) return false;
+    }
+    return true;
+  }
+
+  bool _segmentMatchesChapterAlternative(String seg, String alt) {
+    if (seg == alt || seg.startsWith('$alt ')) {
+      if (seg.startsWith('$alt ')) {
+        final trailingFirst = seg.substring(alt.length + 1).split(' ').first;
+        if (_arabicTeenSuffixTokens.contains(trailingFirst)) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    final segTokens = seg.split(' ');
+    final altTokens = alt.split(' ');
+    if (altTokens.isEmpty || segTokens.length < altTokens.length) {
+      return false;
+    }
+
+    for (var start = 1; start <= segTokens.length - altTokens.length; start++) {
+      var allEqual = true;
+      for (var j = 0; j < altTokens.length; j++) {
+        if (segTokens[start + j] != altTokens[j]) {
+          allEqual = false;
+          break;
+        }
+      }
+      if (!allEqual) continue;
+
+      final prevToken = segTokens[start - 1];
+      if (_compoundNumberPrefixTokens.contains(prevToken) ||
+          _digitsOnlyRegex.hasMatch(prevToken)) {
+        continue;
+      }
+      final afterIdx = start + altTokens.length;
+      if (afterIdx < segTokens.length &&
+          _arabicTeenSuffixTokens.contains(segTokens[afterIdx])) {
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
 }
