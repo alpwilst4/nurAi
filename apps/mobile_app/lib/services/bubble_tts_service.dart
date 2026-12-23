@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:audio_domain/audio_domain.dart';
 import 'package:corpus_domain/corpus_domain.dart';
@@ -283,6 +284,198 @@ final class BubbleTtsAudioCache {
   }
 }
 
+/// Local loopback HTTP bridge (`127.0.0.1:0`) that streams live chunked `audio/mpeg`
+/// into `just_audio` (compatible with both iOS AVPlayer and Android Media3 via
+/// `Accept-Ranges: none`) while teeing the complete MP3 into the local disk cache.
+///
+/// Replays from an in-memory chunk list so iOS AVPlayer probe/reconnect requests
+/// never trigger a second upstream API call.
+@visibleForTesting
+final class LocalTtsLoopbackStream {
+  LocalTtsLoopbackStream._({
+    required HttpServer server,
+    required String token,
+    required Stream<List<int>> upstream,
+    required Future<File> Function(Uint8List bytes) onCompleteBytes,
+    Future<void> Function()? onCancelUpstream,
+  })  : _server = server,
+        streamUri = Uri.parse(
+          'http://127.0.0.1:${server.port}/tts/$token.mp3',
+        ),
+        _onCompleteBytes = onCompleteBytes,
+        _onCancelUpstream = onCancelUpstream {
+    _server.listen(_handleRequest, onError: (_) {});
+    _upstreamSub = upstream.listen(
+      (chunk) {
+        if (_cancelled || chunk.isEmpty) return;
+        final copy = chunk is Uint8List ? chunk : Uint8List.fromList(chunk);
+        _chunks.add(copy);
+        _totalBytes += copy.length;
+        _notifyListeners();
+      },
+      onError: (_) {
+        _upstreamError = true;
+        _notifyListeners();
+        _completeCache(null);
+        unawaited(
+          Future<void>.sync(() => _onCancelUpstream?.call()).catchError((_) {}),
+        );
+      },
+      onDone: () {
+        _upstreamDone = true;
+        _notifyListeners();
+        if (_cancelled || _upstreamError || _totalBytes == 0) {
+          _completeCache(null);
+          unawaited(
+            Future<void>.sync(() => _onCancelUpstream?.call())
+                .catchError((_) {}),
+          );
+          return;
+        }
+        final builder = BytesBuilder(copy: false);
+        for (final c in _chunks) {
+          builder.add(c);
+        }
+        final fullBytes = builder.takeBytes();
+        unawaited(
+          _onCompleteBytes(fullBytes)
+              .then((file) => _completeCache(file))
+              .catchError((_) => _completeCache(null)),
+        );
+      },
+      cancelOnError: true,
+    );
+  }
+
+  static int _nextTokenId = 0;
+
+  static Future<LocalTtsLoopbackStream> start({
+    required Stream<List<int>> upstream,
+    required Future<File> Function(Uint8List bytes) onCompleteBytes,
+    Future<void> Function()? onCancelUpstream,
+  }) async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final token =
+        '${DateTime.now().microsecondsSinceEpoch}_${++_nextTokenId}';
+    return LocalTtsLoopbackStream._(
+      server: server,
+      token: token,
+      upstream: upstream,
+      onCompleteBytes: onCompleteBytes,
+      onCancelUpstream: onCancelUpstream,
+    );
+  }
+
+  final HttpServer _server;
+  final Uri streamUri;
+  final Future<File> Function(Uint8List bytes) _onCompleteBytes;
+  final Future<void> Function()? _onCancelUpstream;
+
+  final List<Uint8List> _chunks = <Uint8List>[];
+  final StreamController<void> _updateController =
+      StreamController<void>.broadcast();
+  final Completer<File?> _cacheCompleter = Completer<File?>();
+
+  StreamSubscription<List<int>>? _upstreamSub;
+  int _totalBytes = 0;
+  bool _upstreamDone = false;
+  bool _upstreamError = false;
+  bool _cancelled = false;
+  bool _closed = false;
+
+  Future<File?> get cacheCompleted => _cacheCompleter.future;
+
+  void _notifyListeners() {
+    if (!_updateController.isClosed) {
+      _updateController.add(null);
+    }
+  }
+
+  void _completeCache(File? file) {
+    if (!_cacheCompleter.isCompleted) {
+      _cacheCompleter.complete(file);
+    }
+  }
+
+  Future<void> _handleRequest(HttpRequest request) async {
+    final response = request.response;
+    response.headers.contentType = ContentType('audio', 'mpeg');
+    response.headers.set('Accept-Ranges', 'none');
+    response.headers.set('Cache-Control', 'no-store');
+    response.bufferOutput = false;
+
+    if (request.method == 'HEAD') {
+      response.statusCode = HttpStatus.ok;
+      try {
+        await response.close();
+      } catch (_) {}
+      return;
+    }
+
+    response.statusCode = HttpStatus.ok;
+    var index = 0;
+    try {
+      while (true) {
+        while (index < _chunks.length) {
+          response.add(_chunks[index]);
+          index++;
+          await response.flush();
+        }
+        if (_upstreamDone || _upstreamError || _cancelled) {
+          break;
+        }
+        if (_updateController.isClosed) break;
+        await _updateController.stream.first;
+      }
+    } catch (_) {
+      // Player probe or client disconnect — keep upstream alive unless cancelled.
+    } finally {
+      try {
+        await response.close();
+      } catch (_) {}
+    }
+  }
+
+  /// Cancels upstream synthesis immediately (triggering server-side abort) and
+  /// tears down the local loopback HTTP server.
+  Future<void> cancel() async {
+    if (_closed) return;
+    _closed = true;
+    _cancelled = true;
+    _notifyListeners();
+    try {
+      await _upstreamSub?.cancel();
+    } catch (_) {}
+    try {
+      await _onCancelUpstream?.call();
+    } catch (_) {}
+    _completeCache(null);
+    try {
+      await _server.close(force: true);
+    } catch (_) {}
+    if (!_updateController.isClosed) {
+      await _updateController.close();
+    }
+  }
+
+  /// Closes the loopback HTTP server after playback finishes without aborting
+  /// an already-completed upstream cache write.
+  Future<void> closeServerAfterPlayback() async {
+    if (_closed) return;
+    if (!_upstreamDone) {
+      await cancel();
+      return;
+    }
+    _closed = true;
+    try {
+      await _server.close(force: true);
+    } catch (_) {}
+    if (!_updateController.isClosed) {
+      await _updateController.close();
+    }
+  }
+}
+
 /// Typed outcome returned by [BubbleTtsSynthesizerPort].
 sealed class BubbleTtsSynthesisOutcome {
   const BubbleTtsSynthesisOutcome();
@@ -296,6 +489,20 @@ final class BubbleTtsSynthesisSuccess extends BubbleTtsSynthesisOutcome {
 
   final File file;
   final bool fromCache;
+}
+
+final class BubbleTtsSynthesisStream extends BubbleTtsSynthesisOutcome {
+  const BubbleTtsSynthesisStream({
+    required this.streamUri,
+    required this.cancelUpstream,
+    required this.closeAfterPlayback,
+    required this.cacheCompleted,
+  });
+
+  final Uri streamUri;
+  final Future<void> Function() cancelUpstream;
+  final Future<void> Function() closeAfterPlayback;
+  final Future<File?> cacheCompleted;
 }
 
 final class BubbleTtsSynthesisFailure extends BubbleTtsSynthesisOutcome {
@@ -317,7 +524,8 @@ abstract interface class BubbleTtsSynthesizerPort {
 /// Gemini 3.8 Flash TTS synthesizer using the selected #06 signature "NurAI Hoca" voice:
 /// 1. Check 50 MB local LRU cache (100% offline hit).
 /// 2. If user supplied a personal Gemini BYOK API key, call Gemini API v1beta directly.
-/// 3. Else if Cloud Proxy is configured, call `POST /v1/tts` (ffmpeg 64 kbps mono MP3).
+/// 3. Else if Cloud Proxy is configured, stream live via `POST /v1/tts/stream` (40 kbps mono MP3)
+///    with automatic fallback to unary `POST /v1/tts` on HTTP 404.
 /// 4. Never falls back to robotic on-device TTS.
 final class GeminiBubbleTtsSynthesizer implements BubbleTtsSynthesizerPort {
   GeminiBubbleTtsSynthesizer({
@@ -328,11 +536,15 @@ final class GeminiBubbleTtsSynthesizer implements BubbleTtsSynthesizerPort {
     this.voiceName = defaultVoiceName,
     this.style = defaultStyle,
     this.timeout = const Duration(seconds: 45),
+    this.streamHeaderTimeout = const Duration(seconds: 25),
     http.Client? client,
+    http.Client Function()? streamClientFactory,
   })  : _cache = cache,
         _endpoints = endpoints,
         _providerController = providerController,
-        _client = client ?? http.Client();
+        _client = client ?? http.Client(),
+        _hasInjectedClient = client != null,
+        _streamClientFactory = streamClientFactory;
 
   static const String defaultModel = 'gemini-3.8-flash-tts';
   static const String defaultVoiceName = 'tr-tr-storyteller-1';
@@ -353,7 +565,10 @@ final class GeminiBubbleTtsSynthesizer implements BubbleTtsSynthesizerPort {
   final String voiceName;
   final String style;
   final Duration timeout;
+  final Duration streamHeaderTimeout;
   final http.Client _client;
+  final bool _hasInjectedClient;
+  final http.Client Function()? _streamClientFactory;
 
   String? _resolveByokGeminiKey() {
     final settings = _providerController.value;
@@ -517,6 +732,128 @@ final class GeminiBubbleTtsSynthesizer implements BubbleTtsSynthesizerPort {
     required String cacheKey,
     required String normalizedText,
   }) async {
+    final streamUri = proxyBase.resolve('/v1/tts/stream');
+    final dedicatedClient = _streamClientFactory != null
+        ? _streamClientFactory()
+        : (_hasInjectedClient ? null : http.Client());
+    final activeClient = dedicatedClient ?? _client;
+    var ownershipTransferred = false;
+
+    try {
+      final deviceId = (await _providerController.ensureExtAgentHostId()).trim();
+      final appToken = _endpoints.cloudProxyAppToken.trim();
+      final req = http.Request('POST', streamUri)
+        ..headers.addAll(<String, String>{
+          'content-type': 'application/json',
+          'accept': 'audio/mpeg, audio/wav, application/json',
+          if (appToken.isNotEmpty) 'x-nurai-app-token': appToken,
+          if (deviceId.isNotEmpty) 'x-nurai-device-id': deviceId,
+        })
+        ..body = jsonEncode(<String, Object?>{'text': normalizedText});
+
+      final resp = await activeClient.send(req).timeout(streamHeaderTimeout);
+
+      // Graceful downgrade when talking to an older proxy without /v1/tts/stream.
+      if (resp.statusCode == 404) {
+        await resp.stream.drain<void>().catchError((_) {});
+        dedicatedClient?.close();
+        return await _synthesizeViaProxyUnary(
+          proxyBase: proxyBase,
+          cacheKey: cacheKey,
+          normalizedText: normalizedText,
+        );
+      }
+
+      if (resp.statusCode == 429) {
+        final errBytes = await resp.stream.toBytes().timeout(timeout);
+        final serverMsg = _extractErrorMessage(errBytes);
+        return BubbleTtsSynthesisFailure(
+          message: serverMsg.isNotEmpty ? serverMsg : _quotaMessage,
+          suggestSettings: true,
+        );
+      }
+
+      if (resp.statusCode != 200) {
+        final errBytes = await resp.stream.toBytes().timeout(timeout);
+        final serverMsg = _extractErrorMessage(errBytes);
+        return BubbleTtsSynthesisFailure(
+          message: serverMsg.isNotEmpty
+              ? serverMsg
+              : 'Seslendirme üretilemedi (HTTP ${resp.statusCode}).',
+          suggestSettings: resp.statusCode == 503,
+        );
+      }
+
+      final contentType = (resp.headers['content-type'] ?? '').toLowerCase();
+      final extension =
+          contentType.contains('mpeg') || contentType.contains('mp3')
+              ? 'mp3'
+              : 'wav';
+      final isServerRamHit =
+          (resp.headers['x-nurai-tts-cache'] ?? '').toLowerCase() == 'hit';
+
+      // Server RAM cache HIT or non-MP3 response: download rapidly to disk for full seek support.
+      if (isServerRamHit || extension != 'mp3') {
+        final audioBytes = await resp.stream.toBytes().timeout(timeout);
+        if (audioBytes.isEmpty) {
+          return const BubbleTtsSynthesisFailure(
+            message: 'Seslendirme servisi boş ses döndürdü.',
+          );
+        }
+        final file = await _cache.store(
+          cacheKey,
+          audioBytes,
+          extension: extension,
+        );
+        return BubbleTtsSynthesisSuccess(file: file, fromCache: false);
+      }
+
+      // Live chunked audio/mpeg stream: spin up local loopback bridge so playback
+      // starts in ~1.5-2s while teeing completed bytes into the 50 MB local cache.
+      final bridge = await LocalTtsLoopbackStream.start(
+        upstream: resp.stream,
+        onCompleteBytes: (bytes) async {
+          try {
+            return await _cache.store(cacheKey, bytes, extension: 'mp3');
+          } finally {
+            dedicatedClient?.close();
+          }
+        },
+        onCancelUpstream: () async {
+          dedicatedClient?.close();
+        },
+      );
+      ownershipTransferred = true;
+      return BubbleTtsSynthesisStream(
+        streamUri: bridge.streamUri,
+        cancelUpstream: bridge.cancel,
+        closeAfterPlayback: bridge.closeServerAfterPlayback,
+        cacheCompleted: bridge.cacheCompleted,
+      );
+    } on SocketException {
+      return const BubbleTtsSynthesisFailure(message: _offlineMessage);
+    } on TimeoutException {
+      return const BubbleTtsSynthesisFailure(
+        message: 'Seslendirme isteği zaman aşımına uğradı. Lütfen tekrar dene.',
+      );
+    } on http.ClientException {
+      return const BubbleTtsSynthesisFailure(message: _offlineMessage);
+    } catch (_) {
+      return const BubbleTtsSynthesisFailure(
+        message: 'Seslendirme sırasında beklenmeyen bir hata oluştu.',
+      );
+    } finally {
+      if (!ownershipTransferred) {
+        dedicatedClient?.close();
+      }
+    }
+  }
+
+  Future<BubbleTtsSynthesisOutcome> _synthesizeViaProxyUnary({
+    required Uri proxyBase,
+    required String cacheKey,
+    required String normalizedText,
+  }) async {
     final uri = proxyBase.resolve('/v1/tts');
     try {
       final deviceId = (await _providerController.ensureExtAgentHostId()).trim();
@@ -638,6 +975,7 @@ abstract interface class BubbleTtsAudioEnginePort {
   Stream<void> get completedStream;
 
   Future<void> loadFile(String filePath);
+  Future<void> loadUrl(Uri uri);
   Future<void> play();
   Future<void> pause();
   Future<void> stop();
@@ -682,6 +1020,11 @@ final class JustAudioBubbleTtsEngine implements BubbleTtsAudioEnginePort {
   }
 
   @override
+  Future<void> loadUrl(Uri uri) async {
+    await _player.setUrl(uri.toString());
+  }
+
+  @override
   Future<void> play() => _player.play();
 
   @override
@@ -717,6 +1060,7 @@ final class SimulatedBubbleTtsEngine implements BubbleTtsAudioEnginePort {
       StreamController<void>.broadcast();
 
   String? lastLoadedPath;
+  Uri? lastLoadedUri;
   double lastSpeed = 1.0;
   Duration lastPosition = Duration.zero;
   bool isPlaying = false;
@@ -737,8 +1081,18 @@ final class SimulatedBubbleTtsEngine implements BubbleTtsAudioEnginePort {
   @override
   Future<void> loadFile(String filePath) async {
     lastLoadedPath = filePath;
+    lastLoadedUri = null;
     lastPosition = Duration.zero;
     _durationController.add(const Duration(seconds: 28));
+    _positionController.add(Duration.zero);
+  }
+
+  @override
+  Future<void> loadUrl(Uri uri) async {
+    lastLoadedUri = uri;
+    lastLoadedPath = null;
+    lastPosition = Duration.zero;
+    _durationController.add(Duration.zero);
     _positionController.add(Duration.zero);
   }
 
@@ -803,6 +1157,7 @@ final class BubbleTtsPlaybackState {
     this.position = Duration.zero,
     this.duration = Duration.zero,
     this.speed = 1.0,
+    this.isStreamingLive = false,
     this.errorBubbleId,
     this.errorMessage,
     this.suggestSettings = false,
@@ -813,6 +1168,7 @@ final class BubbleTtsPlaybackState {
   final Duration position;
   final Duration duration;
   final double speed;
+  final bool isStreamingLive;
   final String? errorBubbleId;
   final String? errorMessage;
   final bool suggestSettings;
@@ -830,6 +1186,7 @@ final class BubbleTtsPlaybackState {
     Duration? position,
     Duration? duration,
     double? speed,
+    bool? isStreamingLive,
     String? errorBubbleId,
     String? errorMessage,
     bool? suggestSettings,
@@ -842,6 +1199,7 @@ final class BubbleTtsPlaybackState {
       position: position ?? this.position,
       duration: duration ?? this.duration,
       speed: speed ?? this.speed,
+      isStreamingLive: isStreamingLive ?? this.isStreamingLive,
       errorBubbleId: clearError ? null : (errorBubbleId ?? this.errorBubbleId),
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       suggestSettings:
@@ -877,6 +1235,12 @@ final class BubbleTtsController extends ValueNotifier<BubbleTtsPlaybackState> {
     _completedSub = _engine.completedStream.listen((_) {
       if (_disposed) return;
       if (value.activeBubbleId != null) {
+        final closeServer = _activeStreamCloser;
+        _activeStreamCloser = null;
+        _activeStreamCanceller = null;
+        if (closeServer != null) {
+          unawaited(closeServer());
+        }
         value = BubbleTtsPlaybackState(speed: value.speed);
       }
     });
@@ -901,6 +1265,17 @@ final class BubbleTtsController extends ValueNotifier<BubbleTtsPlaybackState> {
 
   int _requestSeq = 0;
   bool _disposed = false;
+  Future<void> Function()? _activeStreamCanceller;
+  Future<void> Function()? _activeStreamCloser;
+
+  Future<void> _cancelActiveStream() async {
+    final cancel = _activeStreamCanceller;
+    _activeStreamCanceller = null;
+    _activeStreamCloser = null;
+    if (cancel != null) {
+      await cancel();
+    }
+  }
 
   Future<void> toggleBubble({
     required String bubbleId,
@@ -928,6 +1303,7 @@ final class BubbleTtsController extends ValueNotifier<BubbleTtsPlaybackState> {
     }
 
     final seq = ++_requestSeq;
+    await _cancelActiveStream();
     await _pauseKulliyatIfPlaying();
     await _engine.stop();
     if (_disposed || seq != _requestSeq) return;
@@ -939,7 +1315,12 @@ final class BubbleTtsController extends ValueNotifier<BubbleTtsPlaybackState> {
     );
 
     final outcome = await _synthesizer.synthesize(rawText: rawText);
-    if (_disposed || seq != _requestSeq) return;
+    if (_disposed || seq != _requestSeq) {
+      if (outcome is BubbleTtsSynthesisStream) {
+        unawaited(outcome.cancelUpstream());
+      }
+      return;
+    }
 
     switch (outcome) {
       case BubbleTtsSynthesisSuccess(:final file):
@@ -952,6 +1333,7 @@ final class BubbleTtsController extends ValueNotifier<BubbleTtsPlaybackState> {
             phase: BubbleTtsPhase.playing,
             activeBubbleId: bubbleId,
             position: Duration.zero,
+            isStreamingLive: false,
             clearError: true,
           );
           await _engine.play();
@@ -962,6 +1344,40 @@ final class BubbleTtsController extends ValueNotifier<BubbleTtsPlaybackState> {
             speed: value.speed,
             errorBubbleId: bubbleId,
             errorMessage: 'Ses dosyası oynatılamadı. Lütfen tekrar dene.',
+          );
+        }
+      case BubbleTtsSynthesisStream(
+          :final streamUri,
+          :final cancelUpstream,
+          :final closeAfterPlayback,
+        ):
+        _activeStreamCanceller = cancelUpstream;
+        _activeStreamCloser = closeAfterPlayback;
+        try {
+          await _pauseKulliyatIfPlaying();
+          await _engine.loadUrl(streamUri);
+          await _engine.setSpeed(value.speed);
+          if (_disposed || seq != _requestSeq) {
+            await _cancelActiveStream();
+            return;
+          }
+          value = value.copyWith(
+            phase: BubbleTtsPhase.playing,
+            activeBubbleId: bubbleId,
+            position: Duration.zero,
+            duration: Duration.zero,
+            isStreamingLive: true,
+            clearError: true,
+          );
+          await _engine.play();
+        } catch (_) {
+          await _cancelActiveStream();
+          if (_disposed || seq != _requestSeq) return;
+          value = BubbleTtsPlaybackState(
+            phase: BubbleTtsPhase.error,
+            speed: value.speed,
+            errorBubbleId: bubbleId,
+            errorMessage: 'Canlı ses akışı başlatılamadı. Lütfen tekrar dene.',
           );
         }
       case BubbleTtsSynthesisFailure(:final message, :final suggestSettings):
@@ -987,6 +1403,7 @@ final class BubbleTtsController extends ValueNotifier<BubbleTtsPlaybackState> {
   Future<void> stop() async {
     if (_disposed) return;
     _requestSeq++;
+    await _cancelActiveStream();
     await _engine.stop();
     if (!_disposed) {
       value = BubbleTtsPlaybackState(speed: value.speed);
@@ -1040,6 +1457,7 @@ final class BubbleTtsController extends ValueNotifier<BubbleTtsPlaybackState> {
   void dispose() {
     _disposed = true;
     _requestSeq++;
+    unawaited(_cancelActiveStream());
     _positionSub?.cancel();
     _durationSub?.cancel();
     _completedSub?.cancel();

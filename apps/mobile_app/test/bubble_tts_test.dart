@@ -86,6 +86,8 @@ final class _FakeKulliyatAudioPort implements AudioPlaybackPort {
   Future<void> dispose() => _controller.close();
 }
 
+final class _DirectLoopbackHttpOverrides extends HttpOverrides {}
+
 final class _FakeSynthesizer implements BubbleTtsSynthesizerPort {
   _FakeSynthesizer(this.handler);
 
@@ -185,11 +187,91 @@ void main() {
       expect(httpCalls, 0);
     });
 
-    test('calls cloud proxy /v1/tts with app token and device ID and caches MP3', () async {
-      final tmp = await Directory.systemTemp.createTemp('nurai_tts_proxy_');
+    test('streams via /v1/tts/stream loopback with Accept-Ranges: none, supports iOS multi-probe, and tees to 50MB disk cache', () async {
+      final tmp = await Directory.systemTemp.createTemp('nurai_tts_stream_');
       addTearDown(() => tmp.delete(recursive: true));
 
-      http.Request? captured;
+      final seenRequests = <http.Request>[];
+      final expectedBytes = Uint8List.fromList(<int>[0x49, 0x44, 0x33, 0x03, 0xAA, 0xBB, 0xCC]);
+      final synth = GeminiBubbleTtsSynthesizer(
+        cache: BubbleTtsAudioCache(directory: tmp),
+        endpoints: AppEndpointsConfig(
+          cloudProxyBaseUri: Uri.parse('https://proxy.example.com'),
+          cloudProxyAppToken: 'app-tok-123',
+        ),
+        providerController: AiProviderController(),
+        client: MockClient.streaming((req, _) async {
+          seenRequests.add(req as http.Request);
+          return http.StreamedResponse(
+            Stream<List<int>>.fromIterable(<List<int>>[
+              expectedBytes.sublist(0, 4),
+              expectedBytes.sublist(4),
+            ]),
+            200,
+            headers: const <String, String>{
+              'content-type': 'audio/mpeg',
+              'x-nurai-tts-cache': 'miss',
+            },
+          );
+        }),
+      );
+
+      final res = await synth.synthesize(rawText: "Ye's içinde kalma kardeşim.");
+      expect(res, isA<BubbleTtsSynthesisStream>());
+      final streamOutcome = res as BubbleTtsSynthesisStream;
+      addTearDown(streamOutcome.cancelUpstream);
+
+      expect(seenRequests.length, 1);
+      expect(seenRequests.first.url.toString(), 'https://proxy.example.com/v1/tts/stream');
+      expect(seenRequests.first.headers['x-nurai-app-token'], 'app-tok-123');
+      expect(seenRequests.first.headers['x-nurai-device-id'], isNotEmpty);
+      final body = jsonDecode(seenRequests.first.body) as Map<String, Object?>;
+      expect(body['text'], 'yeis içinde kalma kardeşim.');
+      expect(streamOutcome.streamUri.host, '127.0.0.1');
+      expect(streamOutcome.streamUri.path.endsWith('.mp3'), isTrue);
+
+      // Verify loopback HTTP headers (Accept-Ranges: none, audio/mpeg) and multi-probe replay.
+      // Bypass flutter_test's TestWidgetsFlutterBinding HttpOverrides (which returns 400 for HttpClient).
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final probeClient = HttpClient();
+        try {
+          final r1 = await (await probeClient.getUrl(streamOutcome.streamUri)).close();
+          expect(r1.statusCode, 200);
+          expect(r1.headers.contentType?.mimeType, 'audio/mpeg');
+          expect(r1.headers.value('accept-ranges'), 'none');
+          final probe1Bytes = await r1.expand((b) => b).toList();
+          expect(probe1Bytes, expectedBytes);
+
+          // Second probe connection (as iOS AVPlayer does) replays from byte 0 without a 2nd upstream call.
+          final r2 = await (await probeClient.getUrl(streamOutcome.streamUri)).close();
+          expect(r2.statusCode, 200);
+          final probe2Bytes = await r2.expand((b) => b).toList();
+          expect(probe2Bytes, expectedBytes);
+          expect(seenRequests.length, 1);
+        } finally {
+          probeClient.close(force: true);
+        }
+      }, _DirectLoopbackHttpOverrides());
+
+      // Tee-to-cache completes and subsequent call hits disk cache offline (0 HTTP).
+      final cachedFile = await streamOutcome.cacheCompleted;
+      expect(cachedFile, isNotNull);
+      expect(cachedFile!.path.endsWith('.mp3'), isTrue);
+      expect(await cachedFile.readAsBytes(), expectedBytes);
+      await streamOutcome.closeAfterPlayback();
+
+      final replay = await synth.synthesize(rawText: "Ye's içinde kalma kardeşim.");
+      expect(replay, isA<BubbleTtsSynthesisSuccess>());
+      expect((replay as BubbleTtsSynthesisSuccess).fromCache, isTrue);
+      expect(seenRequests.length, 1);
+    });
+
+    test('server RAM cache hit returns BubbleTtsSynthesisSuccess directly and 404 falls back to unary /v1/tts', () async {
+      final tmp = await Directory.systemTemp.createTemp('nurai_tts_fallback_');
+      addTearDown(() => tmp.delete(recursive: true));
+
+      final paths = <String>[];
+      var mode = 'ram_hit';
       final synth = GeminiBubbleTtsSynthesizer(
         cache: BubbleTtsAudioCache(directory: tmp),
         endpoints: AppEndpointsConfig(
@@ -198,25 +280,37 @@ void main() {
         ),
         providerController: AiProviderController(),
         client: MockClient((req) async {
-          captured = req;
+          paths.add(req.url.path);
+          if (mode == 'ram_hit') {
+            return http.Response.bytes(
+              Uint8List.fromList(<int>[0x49, 0x44, 0x33, 0x03]),
+              200,
+              headers: const <String, String>{
+                'content-type': 'audio/mpeg',
+                'x-nurai-tts-cache': 'hit',
+              },
+            );
+          }
+          if (req.url.path == '/v1/tts/stream') {
+            return http.Response('{"error":"not_found"}', 404);
+          }
           return http.Response.bytes(
-            Uint8List.fromList(<int>[0x49, 0x44, 0x33, 0x03]),
+            Uint8List.fromList(<int>[0x49, 0x44, 0x33, 0x04]),
             200,
             headers: const <String, String>{'content-type': 'audio/mpeg'},
           );
         }),
       );
 
-      final res = await synth.synthesize(rawText: "Ye's içinde kalma kardeşim.");
-      expect(res, isA<BubbleTtsSynthesisSuccess>());
-      final ok = res as BubbleTtsSynthesisSuccess;
-      expect(ok.fromCache, isFalse);
-      expect(ok.file.path.endsWith('.mp3'), isTrue);
-      expect(captured?.url.toString(), 'https://proxy.example.com/v1/tts');
-      expect(captured?.headers['x-nurai-app-token'], 'app-tok-123');
-      expect(captured?.headers['x-nurai-device-id'], isNotEmpty);
-      final body = jsonDecode(captured!.body) as Map<String, Object?>;
-      expect(body['text'], 'yeis içinde kalma kardeşim.');
+      final hitRes = await synth.synthesize(rawText: 'Popüler cevap metni.');
+      expect(hitRes, isA<BubbleTtsSynthesisSuccess>());
+      expect(paths, <String>['/v1/tts/stream']);
+
+      mode = 'legacy_404';
+      paths.clear();
+      final fallbackRes = await synth.synthesize(rawText: 'Eski sunucu metni.');
+      expect(fallbackRes, isA<BubbleTtsSynthesisSuccess>());
+      expect(paths, <String>['/v1/tts/stream', '/v1/tts']);
     });
 
     test('uses BYOK Gemini v1beta directly with #06 voice/style and wraps PCM16 to WAV', () async {
@@ -386,6 +480,56 @@ void main() {
       expect(controller.value.phase, BubbleTtsPhase.idle);
       expect(controller.value.activeBubbleId, isNull);
     });
+
+    test('early stop cancels live upstream stream immediately and skips caching partial bytes', () async {
+      final tmp = await Directory.systemTemp.createTemp('nurai_tts_cancel_');
+      addTearDown(() => tmp.delete(recursive: true));
+      final cache = BubbleTtsAudioCache(directory: tmp);
+      final upstreamController = StreamController<List<int>>();
+      var upstreamCancelled = false;
+
+      final bridge = await LocalTtsLoopbackStream.start(
+        upstream: upstreamController.stream,
+        onCompleteBytes: (bytes) => cache.store('partial_key', bytes, extension: 'mp3'),
+        onCancelUpstream: () async {
+          upstreamCancelled = true;
+          if (!upstreamController.isClosed) {
+            await upstreamController.close();
+          }
+        },
+      );
+      upstreamController.add(<int>[0x49, 0x44, 0x33, 0x01]);
+
+      final engine = SimulatedBubbleTtsEngine();
+      final controller = BubbleTtsController(
+        synthesizer: _FakeSynthesizer(
+          (_) async => BubbleTtsSynthesisStream(
+            streamUri: bridge.streamUri,
+            cancelUpstream: bridge.cancel,
+            closeAfterPlayback: bridge.closeServerAfterPlayback,
+            cacheCompleted: bridge.cacheCompleted,
+          ),
+        ),
+        engine: engine,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.toggleBubble(bubbleId: 'live_b1', rawText: 'Canlı metin');
+      expect(controller.value.phase, BubbleTtsPhase.playing);
+      expect(controller.value.isStreamingLive, isTrue);
+      expect(engine.lastLoadedUri, bridge.streamUri);
+
+      // Pause must NOT abort upstream (allows background cache completion).
+      await controller.pause();
+      expect(upstreamCancelled, isFalse);
+
+      // Stop MUST immediately abort upstream and skip writing partial cache file.
+      await controller.stop();
+      expect(upstreamCancelled, isTrue);
+      expect(await bridge.cacheCompleted, isNull);
+      expect(await cache.lookup('partial_key'), isNull);
+      expect(controller.value.phase, BubbleTtsPhase.idle);
+    });
   });
 
   testWidgets('GuidancePage bubble Dinle button opens inline player, excludes citations, and shows error notice', (tester) async {
@@ -528,6 +672,30 @@ void main() {
     expect(find.text('0.85x'), findsOneWidget);
 
     // Stop closes inline player bar.
+    await tester.tap(find.byKey(const Key('bubble_tts_stop_0')));
+    await tester.pump();
+    expect(find.byKey(const Key('bubble_tts_player_bar_0')), findsNothing);
+
+    // Live streaming state renders 'Canlı' indicator without overflow on 360dp.
+    ttsController.value = const BubbleTtsPlaybackState(
+      phase: BubbleTtsPhase.playing,
+      activeBubbleId: 'sess-tts_turn_0_placeholder',
+    );
+    await tester.pump();
+    // Trigger real live stream via synthesizer override check using current bubble id:
+    final activeText = 'Kardeşim, sabır ve tevekkül kalbe derin bir huzur verir.';
+    final expectedBubbleId = 'sess-tts_turn_0_${activeText.hashCode}';
+    ttsController.value = BubbleTtsPlaybackState(
+      phase: BubbleTtsPhase.playing,
+      activeBubbleId: expectedBubbleId,
+      position: const Duration(seconds: 7),
+      duration: Duration.zero,
+      speed: 1.0,
+      isStreamingLive: true,
+    );
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.byKey(const Key('bubble_tts_live_bar_0')), findsOneWidget);
+    expect(find.text('0:07 · Canlı'), findsOneWidget);
     await tester.tap(find.byKey(const Key('bubble_tts_stop_0')));
     await tester.pump();
     expect(find.byKey(const Key('bubble_tts_player_bar_0')), findsNothing);

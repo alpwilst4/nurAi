@@ -3,9 +3,11 @@ import test from 'node:test';
 
 import {
   DEFAULT_TTS_MODEL,
+  DEFAULT_TTS_MP3_BITRATE,
   DEFAULT_TTS_STYLE,
   DEFAULT_TTS_VOICE_NAME,
   MAX_TTS_TEXT_CHARS,
+  createInMemoryAudioCache,
   createProxyServer,
   prepareTtsTranscript,
   transcodeAudioToMp3,
@@ -962,4 +964,246 @@ test('transcodeAudioToMp3 converts a valid WAV buffer to MP3 when ffmpeg is avai
       (out.buffer[0] === 0xff && (out.buffer[1] & 0xe0) === 0xe0);
     assert.equal(isId3OrFrameSync, true);
   }
+});
+
+test('createInMemoryAudioCache enforces LRU eviction and TTL expiry', () => {
+  let now = 1_000_000;
+  const cache = createInMemoryAudioCache({
+    maxBytes: 10,
+    maxEntryBytes: 10,
+    ttlMs: 1_000,
+    nowFn: () => now,
+  });
+
+  assert.equal(cache.set('k1', Buffer.from('12345')), true);
+  assert.equal(cache.set('k2', Buffer.from('67890')), true);
+  // Touch k1 so k2 becomes least-recently-used
+  assert.equal(cache.get('k1')?.buffer.toString(), '12345');
+  assert.equal(cache.set('k3', Buffer.from('abcde')), true);
+  assert.equal(cache.get('k2'), null);
+  assert.equal(cache.get('k1')?.buffer.toString(), '12345');
+  assert.equal(cache.get('k3')?.buffer.toString(), 'abcde');
+
+  // Advance beyond TTL
+  now += 2_000;
+  assert.equal(cache.get('k1'), null);
+  assert.equal(cache.snapshot().entries, 1);
+});
+
+test('POST /v1/tts/stream pipes SSE PCM chunks to live 40k MP3 and serves 2nd identical request from RAM cache', async () => {
+  let upstreamCalls = 0;
+  let seenUrl = '';
+  const pcmHalfSec = Buffer.alloc(24000 * 2 * 0.5, 0);
+  const chunkA = pcmHalfSec.subarray(0, pcmHalfSec.length / 2);
+  const chunkB = pcmHalfSec.subarray(pcmHalfSec.length / 2);
+
+  const fakeFetch = async (url) => {
+    upstreamCalls += 1;
+    seenUrl = url;
+    const sseBody = new ReadableStream({
+      start(controller) {
+        const encoder = new TextEncoder();
+        const frame = (buf) =>
+          `data: ${JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      inlineData: {
+                        mimeType: 'audio/l16; rate=24000; channels=1',
+                        data: buf.toString('base64'),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          })}\n\n`;
+        controller.enqueue(encoder.encode(frame(chunkA)));
+        controller.enqueue(encoder.encode(frame(chunkB)));
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+        controller.close();
+      },
+    });
+    return new Response(sseBody, {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  };
+
+  await withServer(
+    {
+      geminiApiKey: 'AIza-stream-tts',
+      proxyAppToken: 'stream-tok',
+      fetchImpl: fakeFetch,
+    },
+    async (baseUrl) => {
+      const h0 = await (await fetch(`${baseUrl}/health`)).json();
+      assert.equal(h0.tts.streaming, true);
+      assert.equal(h0.tts.bitrate, DEFAULT_TTS_MP3_BITRATE);
+
+      const r1 = await fetch(`${baseUrl}/v1/tts/stream`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-nurai-app-token': 'stream-tok',
+          'x-nurai-device-id': 'dev-stream-1',
+        },
+        body: JSON.stringify({ text: 'Kardeşim, tevekkül kalbe sekinet verir.' }),
+      });
+      assert.equal(r1.status, 200);
+      assert.equal(r1.headers.get('content-type'), 'audio/mpeg');
+      assert.equal(r1.headers.get('x-nurai-tts-cache'), 'miss');
+      assert.equal(r1.headers.get('x-nurai-tts-voice'), DEFAULT_TTS_VOICE_NAME);
+      const bytes1 = Buffer.from(await r1.arrayBuffer());
+      assert.equal(bytes1.length > 0, true);
+      assert.equal(
+        seenUrl,
+        `https://generativelanguage.googleapis.com/v1beta/models/${DEFAULT_TTS_MODEL}:streamGenerateContent?alt=sse`,
+      );
+      assert.equal(upstreamCalls, 1);
+
+      // 2nd identical request hits server RAM cache with 0 additional upstream calls
+      const r2 = await fetch(`${baseUrl}/v1/tts/stream`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-nurai-app-token': 'stream-tok',
+          'x-nurai-device-id': 'dev-stream-2',
+        },
+        body: JSON.stringify({ text: 'Kardeşim, tevekkül kalbe sekinet verir.' }),
+      });
+      assert.equal(r2.status, 200);
+      assert.equal(r2.headers.get('x-nurai-tts-cache'), 'hit');
+      const bytes2 = Buffer.from(await r2.arrayBuffer());
+      assert.deepEqual(bytes2, bytes1);
+      assert.equal(upstreamCalls, 1);
+
+      const h1 = await (await fetch(`${baseUrl}/health`)).json();
+      assert.equal(h1.tts.cache.hits, 1);
+      assert.equal(h1.tts.cache.entries, 1);
+    },
+  );
+});
+
+test('POST /v1/tts/stream aborts upstream, kills transcoder, skips RAM cache on early client disconnect, and maps pre-header errors', async () => {
+  let upstreamAborted = false;
+  let transcoderKilled = false;
+  let startedResolve;
+  const started = new Promise((r) => {
+    startedResolve = r;
+  });
+  let mode = 'stream';
+
+  const fakeFetch = async (_url, init) => {
+    if (mode === '429') return new Response('rate limited', { status: 429 });
+    if (mode === '500') return new Response('server error', { status: 500 });
+    const stream = new ReadableStream({
+      start(controller) {
+        const encoder = new TextEncoder();
+        const firstFrame = `data: ${JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType: 'audio/l16; rate=24000; channels=1',
+                      data: Buffer.alloc(4800, 1).toString('base64'),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        })}\n\n`;
+        controller.enqueue(encoder.encode(firstFrame));
+        startedResolve();
+        init.signal?.addEventListener('abort', () => {
+          upstreamAborted = true;
+          try {
+            controller.error(new Error('aborted'));
+          } catch {
+            // already closed
+          }
+        });
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  };
+
+  const fakeCreateStreamingTranscoder = ({ onChunk }) => ({
+    write(chunk) {
+      onChunk(Buffer.concat([Buffer.from('ID3'), chunk.subarray(0, 16)]));
+      return true;
+    },
+    async end() {
+      return !transcoderKilled;
+    },
+    kill() {
+      transcoderKilled = true;
+    },
+  });
+
+  await withServer(
+    {
+      geminiApiKey: 'AIza-abort-tts',
+      proxyAppToken: 'abort-tok',
+      ttsGlobalMaxConcurrent: 1,
+      fetchImpl: fakeFetch,
+      createStreamingTranscoder: fakeCreateStreamingTranscoder,
+    },
+    async (baseUrl) => {
+      mode = '429';
+      const r429 = await fetch(`${baseUrl}/v1/tts/stream`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-nurai-app-token': 'abort-tok' },
+        body: JSON.stringify({ text: 'Hata testi 429' }),
+      });
+      assert.equal(r429.status, 429);
+
+      mode = '500';
+      const r500 = await fetch(`${baseUrl}/v1/tts/stream`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-nurai-app-token': 'abort-tok' },
+        body: JSON.stringify({ text: 'Hata testi 500' }),
+      });
+      assert.equal(r500.status, 502);
+
+      mode = 'stream';
+      const ac = new AbortController();
+      const resp = await fetch(`${baseUrl}/v1/tts/stream`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-nurai-app-token': 'abort-tok',
+          'x-nurai-device-id': 'dev-abort-tts',
+        },
+        body: JSON.stringify({ text: 'Erken iptal testi.' }),
+        signal: ac.signal,
+      });
+      assert.equal(resp.status, 200);
+      await started;
+      const reader = resp.body.getReader();
+      const first = await reader.read();
+      assert.equal(first.done, false);
+      ac.abort();
+      await reader.cancel().catch(() => {});
+
+      for (let i = 0; i < 25; i++) {
+        const h = await (await fetch(`${baseUrl}/health`)).json();
+        if (h.tts.guards.activeConcurrent === 0 && upstreamAborted && transcoderKilled) break;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      const health = await (await fetch(`${baseUrl}/health`)).json();
+      assert.equal(health.tts.guards.activeConcurrent, 0);
+      assert.equal(upstreamAborted, true);
+      assert.equal(transcoderKilled, true);
+      assert.equal(health.tts.cache.entries, 0);
+    },
+  );
 });
