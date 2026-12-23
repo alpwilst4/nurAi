@@ -11,6 +11,92 @@ export const DEFAULT_TTS_VOICE_NAME = 'tr-tr-storyteller-1';
 export const DEFAULT_TTS_STYLE =
   'Dignified, solemn, deeply moving Turkish religious scholar and preacher (müderris / vaiz) delivering heartfelt spiritual counsel. Slow, measured cadence, rich low baritone gravitas, gentle emotional sincerity, and respectful stillness at pauses.';
 export const MAX_TTS_TEXT_CHARS = 2200;
+export const DEFAULT_TTS_MP3_BITRATE = '40k';
+export const ALLOWED_TTS_MP3_BITRATES = Object.freeze(['32k', '40k', '48k', '64k', '96k']);
+export const DEFAULT_TTS_RAM_CACHE_MB = 12;
+export const MAX_TTS_CACHEABLE_BYTES = 2 * 1024 * 1024;
+
+export function resolveTtsBitrate(rawBitrate) {
+  const clean = String(rawBitrate ?? DEFAULT_TTS_MP3_BITRATE).trim().toLowerCase();
+  return ALLOWED_TTS_MP3_BITRATES.includes(clean) ? clean : DEFAULT_TTS_MP3_BITRATE;
+}
+
+export function createInMemoryAudioCache({
+  maxBytes = DEFAULT_TTS_RAM_CACHE_MB * 1024 * 1024,
+  maxEntryBytes = MAX_TTS_CACHEABLE_BYTES,
+  ttlMs = ONE_DAY_MS,
+  nowFn = () => Date.now(),
+} = {}) {
+  const entries = new Map();
+  let usedBytes = 0;
+  let hits = 0;
+  let misses = 0;
+
+  function deleteKey(key) {
+    const existing = entries.get(key);
+    if (!existing) return;
+    entries.delete(key);
+    usedBytes = Math.max(0, usedBytes - existing.buffer.length);
+  }
+
+  function get(key) {
+    if (maxBytes <= 0) {
+      misses += 1;
+      return null;
+    }
+    const existing = entries.get(key);
+    if (!existing) {
+      misses += 1;
+      return null;
+    }
+    if (nowFn() >= existing.expiresAt) {
+      deleteKey(key);
+      misses += 1;
+      return null;
+    }
+    // Refresh LRU recency
+    entries.delete(key);
+    entries.set(key, existing);
+    hits += 1;
+    return { buffer: existing.buffer, contentType: existing.contentType };
+  }
+
+  function set(key, buffer, contentType = 'audio/mpeg') {
+    if (
+      maxBytes <= 0 ||
+      !Buffer.isBuffer(buffer) ||
+      buffer.length === 0 ||
+      buffer.length > maxEntryBytes ||
+      buffer.length > maxBytes
+    ) {
+      return false;
+    }
+    deleteKey(key);
+    while (usedBytes + buffer.length > maxBytes && entries.size > 0) {
+      const oldestKey = entries.keys().next().value;
+      deleteKey(oldestKey);
+    }
+    entries.set(key, {
+      buffer,
+      contentType,
+      expiresAt: nowFn() + ttlMs,
+    });
+    usedBytes += buffer.length;
+    return true;
+  }
+
+  function snapshot() {
+    return {
+      entries: entries.size,
+      usedMb: Number((usedBytes / (1024 * 1024)).toFixed(3)),
+      maxMb: Number((maxBytes / (1024 * 1024)).toFixed(2)),
+      hits,
+      misses,
+    };
+  }
+
+  return { get, set, snapshot };
+}
 
 const OTTOMAN_TTS_ALIASES = Object.freeze([
   [/ye['’]s/gi, 'yeis'],
@@ -113,8 +199,9 @@ export function wrapPcm16AsWavBuffer(pcmBuf, sampleRate = 24000, channels = 1) {
 export async function transcodeAudioToMp3(
   rawBuffer,
   mimeType = 'audio/wav',
-  { ffmpegBin = 'ffmpeg', timeoutMs = 15_000 } = {},
+  { bitrate = DEFAULT_TTS_MP3_BITRATE, ffmpegBin = 'ffmpeg', timeoutMs = 15_000 } = {},
 ) {
+  const effectiveBitrate = resolveTtsBitrate(bitrate);
   const inputIsWav = isRiffWavBuffer(rawBuffer);
   const sampleRate = parseSampleRateFromMime(mimeType, 24000);
   const wavFallback = () => ({
@@ -135,8 +222,12 @@ export async function transcodeAudioToMp3(
         'pipe:0',
         '-ac',
         '1',
+        '-ar',
+        '24000',
         '-b:a',
-        '64k',
+        effectiveBitrate,
+        '-compression_level',
+        '7',
         '-f',
         'mp3',
         'pipe:1',
@@ -155,8 +246,12 @@ export async function transcodeAudioToMp3(
         'pipe:0',
         '-ac',
         '1',
+        '-ar',
+        '24000',
         '-b:a',
-        '64k',
+        effectiveBitrate,
+        '-compression_level',
+        '7',
         '-f',
         'mp3',
         'pipe:1',
@@ -211,6 +306,137 @@ export async function transcodeAudioToMp3(
 
     child.stdin.end(rawBuffer);
   });
+}
+
+export function createStreamingMp3Transcoder({
+  inputIsWav = false,
+  sampleRate = 24000,
+  bitrate = DEFAULT_TTS_MP3_BITRATE,
+  ffmpegBin = 'ffmpeg',
+  onChunk,
+} = {}) {
+  const effectiveBitrate = resolveTtsBitrate(bitrate);
+  const args = inputIsWav
+    ? [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-f',
+        'wav',
+        '-i',
+        'pipe:0',
+        '-ac',
+        '1',
+        '-ar',
+        '24000',
+        '-b:a',
+        effectiveBitrate,
+        '-compression_level',
+        '7',
+        '-flush_packets',
+        '1',
+        '-f',
+        'mp3',
+        'pipe:1',
+      ]
+    : [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-f',
+        's16le',
+        '-ar',
+        String(sampleRate),
+        '-ac',
+        '1',
+        '-i',
+        'pipe:0',
+        '-ac',
+        '1',
+        '-ar',
+        '24000',
+        '-b:a',
+        effectiveBitrate,
+        '-compression_level',
+        '7',
+        '-flush_packets',
+        '1',
+        '-f',
+        'mp3',
+        'pipe:1',
+      ];
+
+  let child = null;
+  let closed = false;
+  let killed = false;
+  let spawnedOk = false;
+  let resolveDone;
+  const donePromise = new Promise((resolve) => {
+    resolveDone = resolve;
+  });
+
+  try {
+    child = spawn(ffmpegBin, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    spawnedOk = true;
+  } catch {
+    closed = true;
+    resolveDone(false);
+  }
+
+  if (child) {
+    child.stdout.on('data', (chunk) => {
+      if (!killed && typeof onChunk === 'function') {
+        onChunk(chunk);
+      }
+    });
+    child.stderr.on('data', () => {
+      // Drain stderr to prevent backpressure deadlocks
+    });
+    child.stdin.on('error', () => {
+      // Ignore EPIPE on early kill/exit
+    });
+    child.on('error', () => {
+      closed = true;
+      resolveDone(false);
+    });
+    child.on('close', (code) => {
+      closed = true;
+      resolveDone(!killed && code === 0);
+    });
+  }
+
+  return {
+    write(chunk) {
+      if (!spawnedOk || closed || killed || !child || !chunk || chunk.length === 0) {
+        return false;
+      }
+      try {
+        return child.stdin.write(chunk);
+      } catch {
+        return false;
+      }
+    },
+    end() {
+      if (!spawnedOk || !child) return donePromise;
+      if (!closed && !killed) {
+        try {
+          child.stdin.end();
+        } catch {
+          // Ignore already-ended stdin
+        }
+      }
+      return donePromise;
+    },
+    kill() {
+      killed = true;
+      if (!spawnedOk || !child || closed) return;
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // Ignore already-exited process
+      }
+    },
+  };
 }
 
 const RETRYABLE_UPSTREAM_STATUSES = new Set([400, 403, 404, 429, 500, 502, 503, 504]);
@@ -643,24 +869,26 @@ function buildGeminiApiUrl(model, { stream = false } = {}) {
   return `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}${suffix}`;
 }
 
-function buildGeminiApiTtsUrl(model) {
-  return `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+function buildGeminiApiTtsUrl(model, { stream = false } = {}) {
+  const suffix = stream ? ':streamGenerateContent?alt=sse' : ':generateContent';
+  return `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}${suffix}`;
 }
 
-function buildVertexTtsUrl(projectId, location, model) {
+function buildVertexTtsUrl(projectId, location, model, { stream = false } = {}) {
   const host =
     location === 'global'
       ? 'aiplatform.googleapis.com'
       : `${location}-aiplatform.googleapis.com`;
+  const suffix = stream ? ':streamGenerateContent?alt=sse' : ':generateContent';
   return (
     `https://${host}/v1beta1/` +
     `projects/${encodeURIComponent(projectId)}/` +
     `locations/${encodeURIComponent(location)}/` +
-    `publishers/google/models/${encodeURIComponent(model)}:generateContent`
+    `publishers/google/models/${encodeURIComponent(model)}${suffix}`
   );
 }
 
-async function* iterateUpstreamSsePayloads(upstream) {
+async function* iterateUpstreamSsePayloads(upstream, signal = null) {
   const contentType = String(upstream.headers?.get?.('content-type') ?? '').toLowerCase();
   if (!upstream.body || typeof upstream.body.getReader !== 'function') {
     const raw = await upstream.text();
@@ -693,6 +921,16 @@ async function* iterateUpstreamSsePayloads(upstream) {
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
   let sawSsePrefix = contentType.includes('text/event-stream');
+  const onAbort = () => {
+    reader.cancel().catch(() => {});
+  };
+  if (signal) {
+    if (signal.aborted) {
+      onAbort();
+    } else {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  }
 
   try {
     while (true) {
@@ -756,6 +994,9 @@ async function* iterateUpstreamSsePayloads(upstream) {
       }
     }
   } finally {
+    if (signal) {
+      signal.removeEventListener('abort', onAbort);
+    }
     try {
       await reader.cancel();
     } catch {
@@ -781,7 +1022,11 @@ export function createProxyServer({
   ttsVoiceName = process.env.TTS_VOICE_NAME ?? DEFAULT_TTS_VOICE_NAME,
   ttsStyle = process.env.TTS_STYLE ?? DEFAULT_TTS_STYLE,
   ttsUseVertex = String(process.env.TTS_USE_VERTEX ?? 'false').trim().toLowerCase() === 'true',
+  ttsMp3Bitrate = resolveTtsBitrate(process.env.TTS_MP3_BITRATE),
+  ttsRamCacheMb = Number(process.env.TTS_RAM_CACHE_MB ?? DEFAULT_TTS_RAM_CACHE_MB),
   ttsTimeoutMs = Number(process.env.TTS_TIMEOUT_MS ?? 35_000),
+  ttsFirstChunkTimeoutMs = Number(process.env.TTS_FIRST_CHUNK_TIMEOUT_MS ?? 15_000),
+  ttsHardStreamTimeoutMs = Number(process.env.TTS_HARD_STREAM_TIMEOUT_MS ?? 50_000),
   ttsBurstPerMinute = Number(process.env.TTS_BURST_PER_MINUTE ?? 4),
   ttsDailyLimitPerClient = Number(process.env.TTS_DAILY_LIMIT_PER_CLIENT ?? 25),
   ttsGlobalMaxPerMinute = Number(process.env.TTS_GLOBAL_MAX_REQUESTS_PER_MINUTE ?? 6),
@@ -790,6 +1035,7 @@ export function createProxyServer({
   ttsGlobalMaxEgressMbPerDay = Number(process.env.TTS_GLOBAL_MAX_EGRESS_MB_PER_DAY ?? 60),
   ttsGlobalMaxConcurrent = Number(process.env.TTS_GLOBAL_MAX_CONCURRENT_REQUESTS ?? 3),
   transcodeAudio = transcodeAudioToMp3,
+  createStreamingTranscoder = createStreamingMp3Transcoder,
   fetchImpl = fetch,
   getAccessToken = createMetadataTokenProvider(fetchImpl),
   nowFn = () => Date.now(),
@@ -836,6 +1082,27 @@ export function createProxyServer({
   const useGeminiApi = geminiApiKey.trim().length > 0;
   const cleanGeminiKey = geminiApiKey.trim();
   const useVertexForTts = ttsUseVertex || (!useGeminiApi && allowPaidVertex);
+  const resolvedTtsBitrate = resolveTtsBitrate(ttsMp3Bitrate);
+  const ttsRamCache = createInMemoryAudioCache({
+    maxBytes: Math.max(0, Number.isFinite(ttsRamCacheMb) ? ttsRamCacheMb : DEFAULT_TTS_RAM_CACHE_MB) * 1024 * 1024,
+    nowFn,
+  });
+
+  function computeTtsCacheKey(normalizedText) {
+    return crypto
+      .createHash('sha256')
+      .update(
+        JSON.stringify({
+          model: ttsModel,
+          voice: ttsVoiceName,
+          style: ttsStyle,
+          bitrate: resolvedTtsBitrate,
+          text: normalizedText,
+        }),
+        'utf8',
+      )
+      .digest('hex');
+  }
 
   function buildUpstreamRequestBody({
     targetCfg,
@@ -982,13 +1249,18 @@ export function createProxyServer({
             allowPaidVertex,
           provider: useVertexForTts ? 'vertex-ai' : 'gemini-api',
           voice: ttsVoiceName,
+          streaming: true,
+          bitrate: resolvedTtsBitrate,
           guards: ttsGlobalGuard.snapshot(),
+          cache: ttsRamCache.snapshot(),
         },
       });
       return;
     }
 
-    if (req.method === 'POST' && url.pathname === '/v1/tts') {
+    const isTtsStreamRoute = req.method === 'POST' && url.pathname === '/v1/tts/stream';
+    const isTtsUnaryRoute = req.method === 'POST' && url.pathname === '/v1/tts';
+    if (isTtsStreamRoute || isTtsUnaryRoute) {
       if (proxyAppToken.length > 0) {
         const provided = String(req.headers['x-nurai-app-token'] ?? '').trim();
         if (!constantTimeEquals(proxyAppToken, provided)) {
@@ -1080,6 +1352,21 @@ export function createProxyServer({
           return;
         }
 
+        const cacheKey = computeTtsCacheKey(normalizedText);
+        const cached = ttsRamCache.get(cacheKey);
+        if (cached) {
+          ttsEgressBytes = cached.buffer.length;
+          res.writeHead(200, {
+            'content-type': cached.contentType,
+            'content-length': cached.buffer.length,
+            'cache-control': 'private, max-age=86400',
+            'x-nurai-tts-cache': 'hit',
+            'x-nurai-tts-voice': ttsVoiceName,
+          });
+          res.end(cached.buffer);
+          return;
+        }
+
         const ttsPayload = {
           contents: [
             {
@@ -1101,6 +1388,196 @@ export function createProxyServer({
             },
           },
         };
+
+        if (isTtsStreamRoute) {
+          let clientClosed = false;
+          let headersSent = false;
+          let activeTranscoder = null;
+          const controller = new AbortController();
+
+          const onClientClose = () => {
+            if (!res.writableEnded) {
+              clientClosed = true;
+              controller.abort(new Error('client_disconnected'));
+              activeTranscoder?.kill();
+            }
+          };
+          res.on('close', onClientClose);
+
+          const firstChunkTimer = setTimeout(() => {
+            controller.abort(new Error(`tts_first_chunk_timeout_${ttsFirstChunkTimeoutMs}ms`));
+            activeTranscoder?.kill();
+          }, ttsFirstChunkTimeoutMs);
+          const hardStreamTimer = setTimeout(() => {
+            controller.abort(new Error(`tts_stream_deadline_${ttsHardStreamTimeoutMs}ms`));
+            activeTranscoder?.kill();
+          }, ttsHardStreamTimeoutMs);
+          if (typeof firstChunkTimer.unref === 'function') firstChunkTimer.unref();
+          if (typeof hardStreamTimer.unref === 'function') hardStreamTimer.unref();
+
+          try {
+            let upstream;
+            if (useVertexForTts) {
+              const accessToken = await getAccessToken();
+              upstream = await fetchImpl(
+                buildVertexTtsUrl(vertexProjectId, vertexLocation, ttsModel, { stream: true }),
+                {
+                  method: 'POST',
+                  headers: {
+                    authorization: `Bearer ${accessToken}`,
+                    'content-type': 'application/json',
+                    accept: 'text/event-stream',
+                  },
+                  body: JSON.stringify(ttsPayload),
+                  signal: controller.signal,
+                },
+              );
+            } else {
+              upstream = await fetchImpl(
+                buildGeminiApiTtsUrl(ttsModel, { stream: true }),
+                {
+                  method: 'POST',
+                  headers: {
+                    'x-goog-api-key': cleanGeminiKey,
+                    'content-type': 'application/json',
+                    accept: 'text/event-stream',
+                  },
+                  body: JSON.stringify(ttsPayload),
+                  signal: controller.signal,
+                },
+              );
+            }
+
+            if (clientClosed) return;
+
+            if (!upstream.ok) {
+              const errText = await upstream.text().catch(() => '');
+              ttsEgressBytes = sendJson(res, upstream.status === 429 ? 429 : 502, {
+                error: 'tts_upstream_error',
+                status: upstream.status,
+                message:
+                  upstream.status === 429
+                    ? ttsQuotaExhaustedMsg
+                    : `Seslendirme üretilemedi (HTTP ${upstream.status}).`,
+                detail: errText.slice(0, 240),
+              });
+              return;
+            }
+
+            const cacheChunks = [];
+            let cacheableBytes = 0;
+            let cacheOverflow = false;
+
+            for await (const chunkPayload of iterateUpstreamSsePayloads(upstream, controller.signal)) {
+              if (clientClosed) return;
+              const audioPart = extractInlineAudioPart(chunkPayload);
+              if (!audioPart) continue;
+              const rawChunk = Buffer.from(audioPart.data, 'base64');
+              if (rawChunk.length === 0) continue;
+
+              if (!activeTranscoder) {
+                const inputIsWav = isRiffWavBuffer(rawChunk);
+                const sampleRate = parseSampleRateFromMime(audioPart.mimeType, 24000);
+                activeTranscoder = createStreamingTranscoder({
+                  inputIsWav,
+                  sampleRate,
+                  bitrate: resolvedTtsBitrate,
+                  onChunk: (mp3Chunk) => {
+                    if (clientClosed || res.writableEnded || !mp3Chunk || mp3Chunk.length === 0) {
+                      return;
+                    }
+                    if (!headersSent) {
+                      clearTimeout(firstChunkTimer);
+                      req.socket?.setNoDelay?.(true);
+                      res.socket?.setNoDelay?.(true);
+                      res.writeHead(200, {
+                        'content-type': 'audio/mpeg',
+                        'content-encoding': 'identity',
+                        'cache-control': 'no-store',
+                        'x-accel-buffering': 'no',
+                        'x-nurai-tts-cache': 'miss',
+                        'x-nurai-tts-voice': ttsVoiceName,
+                      });
+                      if (typeof res.flushHeaders === 'function') {
+                        res.flushHeaders();
+                      }
+                      headersSent = true;
+                    }
+                    ttsEgressBytes += mp3Chunk.length;
+                    res.write(mp3Chunk);
+                    if (!cacheOverflow) {
+                      cacheableBytes += mp3Chunk.length;
+                      if (cacheableBytes <= MAX_TTS_CACHEABLE_BYTES) {
+                        cacheChunks.push(mp3Chunk);
+                      } else {
+                        cacheOverflow = true;
+                        cacheChunks.length = 0;
+                      }
+                    }
+                  },
+                });
+              }
+
+              activeTranscoder.write(rawChunk);
+            }
+
+            if (activeTranscoder) {
+              if (clientClosed) {
+                activeTranscoder.kill();
+                return;
+              }
+              const ok = await activeTranscoder.end();
+              if (headersSent) {
+                if (!clientClosed && !res.writableEnded) {
+                  res.end();
+                }
+                if (ok && !clientClosed && !cacheOverflow && cacheChunks.length > 0) {
+                  ttsRamCache.set(cacheKey, Buffer.concat(cacheChunks), 'audio/mpeg');
+                }
+                return;
+              }
+              if (!clientClosed) {
+                ttsEgressBytes = sendJson(res, 502, {
+                  error: ok ? 'tts_empty_audio' : 'tts_transcoder_unavailable',
+                  message: ok
+                    ? 'Seslendirme servisi boş ses döndürdü.'
+                    : 'Seslendirme dönüştürücüsü şu an kullanılamıyor.',
+                });
+              }
+              return;
+            }
+
+            if (!clientClosed) {
+              ttsEgressBytes = sendJson(res, 502, {
+                error: 'tts_empty_audio',
+                message: 'Seslendirme servisi boş ses döndürdü.',
+              });
+            }
+            return;
+          } catch (err) {
+            if (clientClosed) return;
+            if (headersSent) {
+              activeTranscoder?.kill();
+              if (!res.writableEnded) {
+                res.end();
+              }
+              return;
+            }
+            ttsEgressBytes = sendJson(res, 502, {
+              error: 'tts_proxy_failure',
+              message: 'Seslendirme servisine şu an ulaşılamıyor.',
+              detail: String(err?.message ?? '').slice(0, 160),
+            });
+            return;
+          } finally {
+            clearTimeout(firstChunkTimer);
+            clearTimeout(hardStreamTimer);
+            res.off('close', onClientClose);
+            if (clientClosed) {
+              activeTranscoder?.kill();
+            }
+          }
+        }
 
         const controller = new AbortController();
         const timer = setTimeout(
@@ -1183,13 +1660,16 @@ export function createProxyServer({
         const transcoded = await transcodeAudio(
           rawAudioBuffer,
           audioPart.mimeType,
+          { bitrate: resolvedTtsBitrate },
         );
         const outBuffer = transcoded.buffer;
+        ttsRamCache.set(cacheKey, outBuffer, transcoded.contentType);
         ttsEgressBytes = outBuffer.length;
         res.writeHead(200, {
           'content-type': transcoded.contentType,
           'content-length': outBuffer.length,
           'cache-control': 'private, max-age=86400',
+          'x-nurai-tts-cache': 'miss',
           'x-nurai-tts-voice': ttsVoiceName,
         });
         res.end(outBuffer);
@@ -1369,7 +1849,7 @@ export function createProxyServer({
                 break;
               }
 
-              for await (const chunkPayload of iterateUpstreamSsePayloads(upstream)) {
+              for await (const chunkPayload of iterateUpstreamSsePayloads(upstream, controller.signal)) {
                 if (clientClosed) return;
                 const delta = extractCandidateDelta(chunkPayload);
                 if (!delta) continue;

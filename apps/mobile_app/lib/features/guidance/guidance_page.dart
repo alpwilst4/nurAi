@@ -3145,6 +3145,7 @@ class _GuidancePageState extends State<GuidancePage>
   }) {
     final isPlaying = state.phase == BubbleTtsPhase.playing;
     final durationMs = state.duration.inMilliseconds;
+    final isLiveNoDuration = state.isStreamingLive && durationMs <= 0;
     final maxMs = durationMs > 0 ? durationMs.toDouble() : 1.0;
     final posMs =
         state.position.inMilliseconds.clamp(0, maxMs.round()).toDouble();
@@ -3184,29 +3185,47 @@ class _GuidancePageState extends State<GuidancePage>
             ),
           ),
           Expanded(
-            child: SliderTheme(
-              data: SliderTheme.of(context).copyWith(
-                trackHeight: 2.5,
-                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5.5),
-                overlayShape: const RoundSliderOverlayShape(overlayRadius: 9),
-              ),
-              child: Slider(
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-                value: posMs,
-                min: 0,
-                max: maxMs,
-                onChanged: durationMs > 0
-                    ? (val) => unawaited(
-                          tts.seek(Duration(milliseconds: val.round())),
-                        )
-                    : null,
-              ),
-            ),
+            child: isLiveNoDuration
+                ? Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(2),
+                      child: LinearProgressIndicator(
+                        key: Key('bubble_tts_live_bar_$turnIndex'),
+                        minHeight: 2.5,
+                        backgroundColor:
+                            theme.colorScheme.primary.withValues(alpha: 0.16),
+                        color: theme.colorScheme.primary,
+                      ),
+                    ),
+                  )
+                : SliderTheme(
+                    data: SliderTheme.of(context).copyWith(
+                      trackHeight: 2.5,
+                      thumbShape:
+                          const RoundSliderThumbShape(enabledThumbRadius: 5.5),
+                      overlayShape:
+                          const RoundSliderOverlayShape(overlayRadius: 9),
+                    ),
+                    child: Slider(
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      value: posMs,
+                      min: 0,
+                      max: maxMs,
+                      onChanged: durationMs > 0
+                          ? (val) => unawaited(
+                                tts.seek(Duration(milliseconds: val.round())),
+                              )
+                          : null,
+                    ),
+                  ),
           ),
           Text(
-            durationMs > 0
-                ? '${_formatTtsDuration(state.position)}/${_formatTtsDuration(state.duration)}'
-                : _formatTtsDuration(state.position),
+            isLiveNoDuration
+                ? '${_formatTtsDuration(state.position)} · Canlı'
+                : (durationMs > 0
+                    ? '${_formatTtsDuration(state.position)}/${_formatTtsDuration(state.duration)}'
+                    : _formatTtsDuration(state.position)),
             style: theme.textTheme.labelSmall?.copyWith(
               fontSize: 10.5,
               color: theme.colorScheme.onSurfaceVariant,
