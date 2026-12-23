@@ -399,6 +399,13 @@ final class LocalTtsLoopbackStream {
 
   Future<void> _handleRequest(HttpRequest request) async {
     final response = request.response;
+    if (request.uri.path != streamUri.path) {
+      response.statusCode = HttpStatus.notFound;
+      try {
+        await response.close();
+      } catch (_) {}
+      return;
+    }
     response.headers.contentType = ContentType('audio', 'mpeg');
     response.headers.set('Accept-Ranges', 'none');
     response.headers.set('Cache-Control', 'no-store');
@@ -450,6 +457,7 @@ final class LocalTtsLoopbackStream {
       await _onCancelUpstream?.call();
     } catch (_) {}
     _completeCache(null);
+    _chunks.clear();
     try {
       await _server.close(force: true);
     } catch (_) {}
@@ -467,6 +475,7 @@ final class LocalTtsLoopbackStream {
       return;
     }
     _closed = true;
+    _chunks.clear();
     try {
       await _server.close(force: true);
     } catch (_) {}

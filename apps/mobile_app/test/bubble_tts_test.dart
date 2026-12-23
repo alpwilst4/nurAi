@@ -242,6 +242,13 @@ void main() {
           final probe1Bytes = await r1.expand((b) => b).toList();
           expect(probe1Bytes, expectedBytes);
 
+          // Unknown path on localhost must return 404 (token path isolation).
+          final r404 = await (await probeClient.getUrl(
+            streamOutcome.streamUri.replace(path: '/tts/wrong.mp3'),
+          )).close();
+          expect(r404.statusCode, 404);
+          await r404.drain<void>();
+
           // Second probe connection (as iOS AVPlayer does) replays from byte 0 without a 2nd upstream call.
           final r2 = await (await probeClient.getUrl(streamOutcome.streamUri)).close();
           expect(r2.statusCode, 200);
@@ -677,12 +684,6 @@ void main() {
     expect(find.byKey(const Key('bubble_tts_player_bar_0')), findsNothing);
 
     // Live streaming state renders 'Canlı' indicator without overflow on 360dp.
-    ttsController.value = const BubbleTtsPlaybackState(
-      phase: BubbleTtsPhase.playing,
-      activeBubbleId: 'sess-tts_turn_0_placeholder',
-    );
-    await tester.pump();
-    // Trigger real live stream via synthesizer override check using current bubble id:
     final activeText = 'Kardeşim, sabır ve tevekkül kalbe derin bir huzur verir.';
     final expectedBubbleId = 'sess-tts_turn_0_${activeText.hashCode}';
     ttsController.value = BubbleTtsPlaybackState(
