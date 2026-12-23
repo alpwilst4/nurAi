@@ -19,9 +19,21 @@ import '../../services/on_device_speech_service.dart';
 import '../../services/passage_plain_turkish_explainer.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/responsive_layout.dart';
+import '../common/bookmark_toggle_button.dart';
 import '../common/plain_turkish_explanation_box.dart';
 import '../feedback/zero_pii_feedback_dialog.dart';
 import 'chat_history_sheet.dart';
+
+/// Request passed to [GuidancePage] to jump to a specific local chat session/turn.
+final class GuidanceOpenSessionRequest {
+  const GuidanceOpenSessionRequest({
+    required this.sessionId,
+    this.targetTurnIndex,
+  });
+
+  final String sessionId;
+  final int? targetTurnIndex;
+}
 
 final class _QueuedPrompt {
   const _QueuedPrompt({
@@ -42,6 +54,7 @@ final class _GuidanceTurn {
     this.error,
     this.isPending = false,
     this.isInterrupted = false,
+    this.storedTurnIndex,
   });
 
   final String question;
@@ -49,12 +62,14 @@ final class _GuidanceTurn {
   final String? error;
   final bool isPending;
   final bool isInterrupted;
+  final int? storedTurnIndex;
 
   _GuidanceTurn copyWith({
     GroundedAnswer? answer,
     String? error,
     bool? isPending,
     bool? isInterrupted,
+    int? storedTurnIndex,
   }) {
     return _GuidanceTurn(
       question: question,
@@ -62,6 +77,7 @@ final class _GuidanceTurn {
       error: error ?? this.error,
       isPending: isPending ?? this.isPending,
       isInterrupted: isInterrupted ?? this.isInterrupted,
+      storedTurnIndex: storedTurnIndex ?? this.storedTurnIndex,
     );
   }
 }
@@ -71,6 +87,10 @@ class GuidancePage extends StatefulWidget {
     super.key,
     required this.onOpenReader,
     this.chatHistoryPort,
+    this.vaultPort,
+    this.vaultRevision,
+    this.onVaultChanged,
+    this.pendingSessionRequestListenable,
     this.corpusReadPort,
     this.speechInputPort,
     this.telemetryPort,
@@ -95,6 +115,11 @@ class GuidancePage extends StatefulWidget {
     String? langCode,
   }) onOpenReader;
   final ChatHistoryPort? chatHistoryPort;
+  final PersonalVaultPort? vaultPort;
+  final ValueListenable<int>? vaultRevision;
+  final VoidCallback? onVaultChanged;
+  final ValueListenable<GuidanceOpenSessionRequest?>?
+      pendingSessionRequestListenable;
   final CorpusReadPort? corpusReadPort;
   final OnDeviceSpeechInputPort? speechInputPort;
   final DeviceTelemetryPort? telemetryPort;
@@ -166,6 +191,9 @@ class _GuidancePageState extends State<GuidancePage>
   String? _activeSessionTitle;
   List<ChatSessionSummary> _recentSessions = const <ChatSessionSummary>[];
   int? _highlightedTurnIndex;
+  Map<String, String> _bookmarkIdByPassageId = <String, String>{};
+  Set<String> _savedChatSessionIds = <String>{};
+  Set<String> _savedChatTurnIds = <String>{};
 
   late DeviceRuntimeStatus _deviceStatus;
   int _voiceUiSessionId = 0;
@@ -281,11 +309,16 @@ class _GuidancePageState extends State<GuidancePage>
     );
     _loadHardwareTelemetry();
     _refreshRecentSessions();
+    _refreshVaultBookmarkState();
+    widget.vaultRevision?.addListener(_refreshVaultBookmarkState);
+    widget.pendingSessionRequestListenable
+        ?.addListener(_onPendingSessionRequestChanged);
     widget.aiProviderController?.addListener(_onProviderChanged);
     widget.pendingPromptListenable?.addListener(_onPendingPromptChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _consumePendingPrompt();
+      _consumePendingSessionRequest();
       _maybeWarmUpCloudProxy();
     });
   }
@@ -300,6 +333,20 @@ class _GuidancePageState extends State<GuidancePage>
     }
     if (!oldWidget.isActiveTab && widget.isActiveTab) {
       _maybeWarmUpCloudProxy();
+    }
+    if (oldWidget.vaultRevision != widget.vaultRevision) {
+      oldWidget.vaultRevision?.removeListener(_refreshVaultBookmarkState);
+      widget.vaultRevision?.addListener(_refreshVaultBookmarkState);
+    }
+    if (oldWidget.vaultPort != widget.vaultPort) {
+      _refreshVaultBookmarkState();
+    }
+    if (oldWidget.pendingSessionRequestListenable !=
+        widget.pendingSessionRequestListenable) {
+      oldWidget.pendingSessionRequestListenable
+          ?.removeListener(_onPendingSessionRequestChanged);
+      widget.pendingSessionRequestListenable
+          ?.addListener(_onPendingSessionRequestChanged);
     }
     if (oldWidget.pendingPromptListenable != widget.pendingPromptListenable) {
       oldWidget.pendingPromptListenable?.removeListener(_onPendingPromptChanged);
@@ -333,6 +380,9 @@ class _GuidancePageState extends State<GuidancePage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _inputFocusNode.removeListener(_onInputFocusChanged);
+    widget.vaultRevision?.removeListener(_refreshVaultBookmarkState);
+    widget.pendingSessionRequestListenable
+        ?.removeListener(_onPendingSessionRequestChanged);
     widget.aiProviderController?.removeListener(_onProviderChanged);
     widget.pendingPromptListenable?.removeListener(_onPendingPromptChanged);
     _voiceUiSessionId++;
@@ -353,6 +403,216 @@ class _GuidancePageState extends State<GuidancePage>
 
   void _onPendingPromptChanged() {
     _consumePendingPrompt();
+  }
+
+  void _onPendingSessionRequestChanged() {
+    _consumePendingSessionRequest();
+  }
+
+  void _consumePendingSessionRequest() {
+    final listenable = widget.pendingSessionRequestListenable;
+    final req = listenable?.value;
+    if (req == null) return;
+    if (listenable is ValueNotifier<GuidanceOpenSessionRequest?>) {
+      listenable.value = null;
+    }
+    unawaited(
+      _restoreSession(req.sessionId, targetTurnIndex: req.targetTurnIndex),
+    );
+  }
+
+  Future<void> _refreshVaultBookmarkState() async {
+    final port = widget.vaultPort;
+    if (port == null) return;
+    final results = await Future.wait<Object>(<Future<Object>>[
+      port.listBookmarks(),
+      port.listSavedChatSessions(),
+      port.listSavedChatTurns(),
+    ]);
+    if (!mounted) return;
+    final bmRes = results[0] as Result<List<UserBookmark>, DomainFailure>;
+    final sessRes = results[1] as Result<List<SavedChatSession>, DomainFailure>;
+    final turnRes = results[2] as Result<List<SavedChatTurn>, DomainFailure>;
+
+    final nextPassages = <String, String>{};
+    if (bmRes case Success<List<UserBookmark>, DomainFailure>(:final value)) {
+      for (final bm in value) {
+        nextPassages[bm.passageId.value] = bm.bookmarkId;
+      }
+    }
+    final nextSessions = <String>{};
+    if (sessRes
+        case Success<List<SavedChatSession>, DomainFailure>(:final value)) {
+      for (final s in value) {
+        nextSessions.add(s.sessionId);
+      }
+    }
+    final nextTurns = <String>{};
+    if (turnRes case Success<List<SavedChatTurn>, DomainFailure>(:final value)) {
+      for (final t in value) {
+        nextTurns.add(t.savedTurnId);
+      }
+    }
+    setState(() {
+      _bookmarkIdByPassageId = nextPassages;
+      _savedChatSessionIds = nextSessions;
+      _savedChatTurnIds = nextTurns;
+    });
+  }
+
+  void _showSnack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+  }
+
+  String _savedTurnIdFor(int turnIndex, _GuidanceTurn turn) {
+    final sessionId = _activeSessionId;
+    if (sessionId != null) {
+      return 'saved-turn-$sessionId-${turn.storedTurnIndex ?? turnIndex}';
+    }
+    return 'saved-turn-local-$turnIndex-${turn.question.hashCode.abs()}';
+  }
+
+  Future<void> _toggleSaveSession(String sessionId) async {
+    final port = widget.vaultPort;
+    if (port == null) return;
+    final isSaved = _savedChatSessionIds.contains(sessionId);
+    if (isSaved) {
+      final res = await port.deleteChatSessionBookmark(sessionId);
+      if (res.isFailure) return;
+      if (mounted) {
+        setState(() {
+          _savedChatSessionIds = Set<String>.from(_savedChatSessionIds)
+            ..remove(sessionId);
+        });
+      }
+      widget.onVaultChanged?.call();
+      _showSnack('Sohbet kaydedilenlerden kaldırıldı.');
+      return;
+    }
+
+    if (widget.chatHistoryPort != null && _activeSessionId == sessionId) {
+      final now = DateTime.now().toUtc();
+      await widget.chatHistoryPort!.upsertChatSession(
+        sessionId: sessionId,
+        title: _activeSessionTitle ?? 'Yeni Sohbet',
+        createdAtUtc: _activeSessionCreatedAtUtc ?? now,
+        updatedAtUtc: now,
+      );
+    }
+    final res = await port.saveChatSessionBookmark(
+      sessionId: sessionId,
+      savedAtUtc: DateTime.now().toUtc(),
+    );
+    if (res.isFailure) return;
+    if (mounted) {
+      setState(() {
+        _savedChatSessionIds = Set<String>.from(_savedChatSessionIds)
+          ..add(sessionId);
+      });
+    }
+    widget.onVaultChanged?.call();
+    _showSnack('Sohbet kaydedilenlere eklendi.');
+  }
+
+  Future<void> _toggleSaveTurn(
+    int turnIndex,
+    _GuidanceTurn turn,
+    GroundedAnswer answer,
+  ) async {
+    final port = widget.vaultPort;
+    if (port == null) return;
+    final savedTurnId = _savedTurnIdFor(turnIndex, turn);
+    if (_savedChatTurnIds.contains(savedTurnId)) {
+      final res = await port.deleteSavedChatTurn(savedTurnId);
+      if (res.isFailure) return;
+      if (mounted) {
+        setState(() {
+          _savedChatTurnIds = Set<String>.from(_savedChatTurnIds)
+            ..remove(savedTurnId);
+        });
+      }
+      widget.onVaultChanged?.call();
+      _showSnack('Yanıt kaydedilenlerden kaldırıldı.');
+      return;
+    }
+
+    final (answerKind, replyText) = _serializeAnswerForStorage(answer);
+    final citedIds = _extractCitations(answer)
+        .map((c) => c.passage.id)
+        .toList(growable: false);
+    final savedTurn = SavedChatTurn(
+      savedTurnId: savedTurnId,
+      sessionId: _activeSessionId,
+      turnIndex: turn.storedTurnIndex ?? turnIndex,
+      sessionTitle: _activeSessionTitle ?? _deriveSessionTitle(turn.question),
+      questionText: turn.question,
+      replyText: replyText,
+      answerKind: answerKind,
+      citedPassageIds: citedIds,
+      savedAtUtc: DateTime.now().toUtc(),
+    );
+    final res = await port.saveChatTurnBookmark(savedTurn);
+    if (res.isFailure) return;
+    if (mounted) {
+      setState(() {
+        _savedChatTurnIds = Set<String>.from(_savedChatTurnIds)
+          ..add(savedTurnId);
+      });
+    }
+    widget.onVaultChanged?.call();
+    _showSnack('Yanıt kaydedilenlere eklendi.');
+  }
+
+  Future<void> _toggleSaveCitedPassage(Passage passage) async {
+    final port = widget.vaultPort;
+    if (port == null) return;
+    final key = passage.id.value;
+    final existingId = _bookmarkIdByPassageId[key];
+    if (existingId != null) {
+      final res = await port.deleteBookmark(existingId);
+      if (res.isFailure) return;
+      if (mounted) {
+        setState(() {
+          _bookmarkIdByPassageId =
+              Map<String, String>.from(_bookmarkIdByPassageId)..remove(key);
+        });
+      }
+      widget.onVaultChanged?.call();
+      _showSnack('Kaydedilenlerden kaldırıldı.');
+      return;
+    }
+
+    final bookmark = UserBookmark(
+      bookmarkId: 'bm-${passage.id.value}',
+      passageId: passage.id,
+      editionId: passage.editionId,
+      createdAtUtc: DateTime.now().toUtc(),
+      label: '${passage.workTitle} · ${passage.chapterPath}',
+    );
+    final res = await port.saveBookmark(bookmark);
+    if (res.isFailure) return;
+    if (mounted) {
+      setState(() {
+        _bookmarkIdByPassageId =
+            Map<String, String>.from(_bookmarkIdByPassageId)
+              ..[key] = bookmark.bookmarkId;
+      });
+    }
+    widget.onVaultChanged?.call();
+    _showSnack('Kaydedilenlere eklendi.');
+  }
+
+  void _handleHistoryVaultChanged() {
+    unawaited(_refreshVaultBookmarkState());
+    widget.onVaultChanged?.call();
   }
 
   void _consumePendingPrompt() {
@@ -632,9 +892,11 @@ class _GuidancePageState extends State<GuidancePage>
     final result = await showChatHistorySheet(
       context: context,
       chatHistoryPort: port,
+      vaultPort: widget.vaultPort,
       activeSessionId: _activeSessionId,
       initialFocusSearch: focusSearch,
       onSessionsChanged: _refreshRecentSessions,
+      onVaultChanged: _handleHistoryVaultChanged,
       onSessionDeleted: (deletedId) {
         if (deletedId == _activeSessionId) {
           _resetChat();
@@ -743,6 +1005,7 @@ class _GuidancePageState extends State<GuidancePage>
           (t) => _GuidanceTurn(
             question: t.questionText,
             answer: _reconstructAnswer(t, passageById),
+            storedTurnIndex: t.turnIndex,
           ),
         )
         .toList(growable: false);
@@ -1196,14 +1459,35 @@ class _GuidancePageState extends State<GuidancePage>
           if (_turns.isNotEmpty && _turns.last.isPending) {
             resolvedTurnIndex = _turns.length - 1;
             resolvedQuestion = _turns[resolvedTurnIndex].question;
+            if (widget.chatHistoryPort != null && _activeSessionId == null) {
+              final now = DateTime.now().toUtc();
+              _activeSessionId =
+                  'chat-${now.microsecondsSinceEpoch}-${resolvedQuestion.hashCode.abs()}';
+              _activeSessionCreatedAtUtc = now;
+              _activeSessionTitle = _deriveSessionTitle(resolvedQuestion);
+            }
             _turns[resolvedTurnIndex] = _turns.last.copyWith(
               answer: answer,
               isPending: false,
+              storedTurnIndex: resolvedTurnIndex,
             );
           } else {
             resolvedTurnIndex = _turns.length;
             resolvedQuestion = '';
-            _turns.add(_GuidanceTurn(question: '', answer: answer));
+            if (widget.chatHistoryPort != null && _activeSessionId == null) {
+              final now = DateTime.now().toUtc();
+              _activeSessionId =
+                  'chat-${now.microsecondsSinceEpoch}-${resolvedQuestion.hashCode.abs()}';
+              _activeSessionCreatedAtUtc = now;
+              _activeSessionTitle = _deriveSessionTitle(resolvedQuestion);
+            }
+            _turns.add(
+              _GuidanceTurn(
+                question: '',
+                answer: answer,
+                storedTurnIndex: resolvedTurnIndex,
+              ),
+            );
           }
           // When there is no companion reply or editor card (e.g. pure offline fallback),
           // open sources automatically so the user immediately sees the passages.
@@ -1474,6 +1758,23 @@ class _GuidancePageState extends State<GuidancePage>
                 ],
               ),
             ),
+            if (widget.vaultPort != null &&
+                widget.chatHistoryPort != null &&
+                _activeSessionId != null &&
+                _turns.any((t) => t.answer != null))
+              BookmarkToggleButton(
+                key: const Key('guidance_bookmark_session_button'),
+                isSaved: _savedChatSessionIds.contains(_activeSessionId),
+                unsavedTooltip: 'Sohbeti Kaydet',
+                savedTooltip: 'Sohbeti Kayıttan Kaldır',
+                visualDensity: VisualDensity.compact,
+                iconSize: layout.isExtraCompact ? 20 : 21,
+                constraints: isCompactWidth
+                    ? const BoxConstraints(minWidth: 32, minHeight: 32)
+                    : null,
+                padding: isCompactWidth ? EdgeInsets.zero : null,
+                onPressed: () => _toggleSaveSession(_activeSessionId!),
+              ),
             if (widget.chatHistoryPort != null) ...<Widget>[
               IconButton(
                 key: const Key('guidance_search_history_button'),
@@ -1785,6 +2086,27 @@ class _GuidancePageState extends State<GuidancePage>
                                 color: theme.colorScheme.outline,
                               ),
                             ),
+                            if (widget.vaultPort != null) ...<Widget>[
+                              const SizedBox(width: 2),
+                              BookmarkToggleButton(
+                                key: Key(
+                                  'guidance_recent_bookmark_${session.sessionId}',
+                                ),
+                                isSaved: _savedChatSessionIds
+                                    .contains(session.sessionId),
+                                iconSize: 18,
+                                visualDensity: VisualDensity.compact,
+                                constraints: const BoxConstraints(
+                                  minWidth: 32,
+                                  minHeight: 32,
+                                ),
+                                padding: EdgeInsets.zero,
+                                unsavedTooltip: 'Sohbeti Kaydet',
+                                savedTooltip: 'Sohbeti Kayıttan Kaldır',
+                                onPressed: () =>
+                                    _toggleSaveSession(session.sessionId),
+                              ),
+                            ],
                           ],
                         ),
                       ),
@@ -2479,50 +2801,58 @@ class _GuidancePageState extends State<GuidancePage>
                     children: <Widget>[
                       Row(
                         children: <Widget>[
-                          CircleAvatar(
-                            radius: 13,
-                            backgroundColor: theme.colorScheme.primaryContainer,
-                            child: Icon(
-                              Icons.auto_awesome_rounded,
-                              size: 15,
-                              color: theme.colorScheme.primary,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            'NurAI',
-                            style: theme.textTheme.titleSmall?.copyWith(
-                              fontWeight: FontWeight.w700,
-                              color: theme.colorScheme.primary,
-                            ),
-                          ),
-                          if (modeTag != null) ...<Widget>[
-                            const SizedBox(width: 8),
-                            Flexible(
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: theme.colorScheme.secondaryContainer
-                                      .withValues(alpha: 0.5),
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Text(
-                                  modeTag,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.labelSmall?.copyWith(
-                                    color: theme.colorScheme.secondary,
-                                    fontWeight: FontWeight.w600,
+                          Expanded(
+                            child: Row(
+                              children: <Widget>[
+                                CircleAvatar(
+                                  radius: 13,
+                                  backgroundColor:
+                                      theme.colorScheme.primaryContainer,
+                                  child: Icon(
+                                    Icons.auto_awesome_rounded,
+                                    size: 15,
+                                    color: theme.colorScheme.primary,
                                   ),
                                 ),
-                              ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  'NurAI',
+                                  style: theme.textTheme.titleSmall?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                    color: theme.colorScheme.primary,
+                                  ),
+                                ),
+                                if (modeTag != null) ...<Widget>[
+                                  const SizedBox(width: 8),
+                                  Flexible(
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: theme
+                                            .colorScheme.secondaryContainer
+                                            .withValues(alpha: 0.5),
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Text(
+                                        modeTag,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: theme.textTheme.labelSmall
+                                            ?.copyWith(
+                                          color: theme.colorScheme.secondary,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
                             ),
-                          ],
+                          ),
                           if (canSpeak) ...<Widget>[
-                            const Spacer(),
                             const SizedBox(width: 6),
                             Material(
                               color: isPlayingThis || isPausedThis
@@ -2574,6 +2904,29 @@ class _GuidancePageState extends State<GuidancePage>
                                     ],
                                   ),
                                 ),
+                              ),
+                            ),
+                          ],
+                          if (widget.vaultPort != null) ...<Widget>[
+                            const SizedBox(width: 2),
+                            BookmarkToggleButton(
+                              key: Key('guidance_bookmark_turn_$turnIndex'),
+                              isSaved: _savedChatTurnIds.contains(
+                                _savedTurnIdFor(turnIndex, _turns[turnIndex]),
+                              ),
+                              iconSize: 19,
+                              visualDensity: VisualDensity.compact,
+                              constraints: const BoxConstraints(
+                                minWidth: 32,
+                                minHeight: 32,
+                              ),
+                              padding: EdgeInsets.zero,
+                              unsavedTooltip: 'Yanıtı Kaydet',
+                              savedTooltip: 'Yanıtı Kayıttan Kaldır',
+                              onPressed: () => _toggleSaveTurn(
+                                turnIndex,
+                                _turns[turnIndex],
+                                answer,
                               ),
                             ),
                           ],
@@ -3117,21 +3470,31 @@ class _GuidancePageState extends State<GuidancePage>
                   ),
               ],
               const SizedBox(height: 4),
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton.icon(
-                  style: TextButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    foregroundColor: theme.colorScheme.outline,
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: <Widget>[
+                  if (widget.vaultPort != null)
+                    BookmarkToggleButton(
+                      key: Key('guidance_citation_bookmark_$idKey'),
+                      isSaved: _bookmarkIdByPassageId.containsKey(idKey),
+                      iconSize: 19,
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => _toggleSaveCitedPassage(passage),
+                    ),
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      foregroundColor: theme.colorScheme.outline,
+                    ),
+                    onPressed: () => showZeroPiiFeedbackDialog(
+                      context: context,
+                      passage: passage,
+                      feedbackClient: widget.feedbackClient,
+                    ),
+                    icon: const Icon(Icons.flag_outlined, size: 15),
+                    label: const Text('Hata Bildir'),
                   ),
-                  onPressed: () => showZeroPiiFeedbackDialog(
-                    context: context,
-                    passage: passage,
-                    feedbackClient: widget.feedbackClient,
-                  ),
-                  icon: const Icon(Icons.flag_outlined, size: 15),
-                  label: const Text('Hata Bildir'),
-                ),
+                ],
               ),
             ],
           ),

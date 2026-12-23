@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:core_domain/core_domain.dart';
+import 'package:corpus_data/corpus_data.dart';
 import 'package:corpus_domain/corpus_domain.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -9,6 +10,39 @@ import 'package:vault_domain/vault_domain.dart';
 import '../../services/edge_worker_http_clients.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/responsive_layout.dart';
+import 'saved_vault_backup_codec.dart';
+
+enum _SavedFilter { all, books, passages, ai }
+
+sealed class _SavedFeedItem {
+  const _SavedFeedItem({required this.timestampUtc});
+
+  final DateTime timestampUtc;
+}
+
+final class _SavedBookItem extends _SavedFeedItem {
+  _SavedBookItem(this.book) : super(timestampUtc: book.createdAtUtc);
+
+  final SavedBook book;
+}
+
+final class _SavedPassageItem extends _SavedFeedItem {
+  _SavedPassageItem(this.bookmark) : super(timestampUtc: bookmark.createdAtUtc);
+
+  final UserBookmark bookmark;
+}
+
+final class _SavedChatSessionItem extends _SavedFeedItem {
+  _SavedChatSessionItem(this.session) : super(timestampUtc: session.savedAtUtc);
+
+  final SavedChatSession session;
+}
+
+final class _SavedChatTurnItem extends _SavedFeedItem {
+  _SavedChatTurnItem(this.turn) : super(timestampUtc: turn.savedAtUtc);
+
+  final SavedChatTurn turn;
+}
 
 class SavedPage extends StatefulWidget {
   const SavedPage({
@@ -18,6 +52,9 @@ class SavedPage extends StatefulWidget {
     required this.corpusReadPort,
     required this.vaultRevision,
     required this.onOpenReader,
+    this.chatHistoryPort,
+    this.onVaultChanged,
+    this.onOpenChatSession,
     this.e2eeSyncClient,
   });
 
@@ -25,8 +62,17 @@ class SavedPage extends StatefulWidget {
   final VaultCryptoPort vaultCryptoPort;
   final CorpusReadPort corpusReadPort;
   final ValueNotifier<int> vaultRevision;
-  final void Function({required String workId, PassageId? initialPassageId})
-      onOpenReader;
+  final void Function({
+    required String workId,
+    PassageId? initialPassageId,
+    String? langCode,
+  }) onOpenReader;
+  final ChatHistoryPort? chatHistoryPort;
+  final VoidCallback? onVaultChanged;
+  final void Function({
+    required String sessionId,
+    int? targetTurnIndex,
+  })? onOpenChatSession;
   final E2eeSyncClientPort? e2eeSyncClient;
 
   @override
@@ -34,8 +80,24 @@ class SavedPage extends StatefulWidget {
 }
 
 class _SavedPageState extends State<SavedPage> {
+  final TextEditingController _searchController = TextEditingController();
+  final TurkishTextNormalizer _normalizer = const TurkishTextNormalizer();
+
   List<UserBookmark> _bookmarks = const <UserBookmark>[];
+  List<SavedBook> _savedBooks = const <SavedBook>[];
+  List<SavedChatSession> _savedSessions = const <SavedChatSession>[];
+  List<SavedChatTurn> _savedTurns = const <SavedChatTurn>[];
+  _SavedFilter _activeFilter = _SavedFilter.all;
+  String _searchQuery = '';
   bool _loading = true;
+
+  int get _totalCount =>
+      _bookmarks.length +
+      _savedBooks.length +
+      _savedSessions.length +
+      _savedTurns.length;
+
+  int get _aiCount => _savedSessions.length + _savedTurns.length;
 
   @override
   void initState() {
@@ -47,19 +109,48 @@ class _SavedPageState extends State<SavedPage> {
   @override
   void dispose() {
     widget.vaultRevision.removeListener(_refresh);
+    _searchController.dispose();
     super.dispose();
   }
 
+  void _notifyVaultChanged() {
+    if (widget.onVaultChanged != null) {
+      widget.onVaultChanged!.call();
+    } else {
+      widget.vaultRevision.value++;
+    }
+  }
+
   Future<void> _refresh() async {
-    final res = await widget.vaultPort.listBookmarks();
+    final results = await Future.wait<Object>(<Future<Object>>[
+      widget.vaultPort.listBookmarks(),
+      widget.vaultPort.listSavedBooks(),
+      widget.vaultPort.listSavedChatSessions(),
+      widget.vaultPort.listSavedChatTurns(),
+    ]);
     if (!mounted) return;
-    res.fold(
-      onSuccess: (items) => setState(() {
-        _bookmarks = items;
-        _loading = false;
-      }),
-      onFailure: (_) => setState(() => _loading = false),
-    );
+    final bmRes = results[0] as Result<List<UserBookmark>, DomainFailure>;
+    final bookRes = results[1] as Result<List<SavedBook>, DomainFailure>;
+    final sessRes = results[2] as Result<List<SavedChatSession>, DomainFailure>;
+    final turnRes = results[3] as Result<List<SavedChatTurn>, DomainFailure>;
+
+    setState(() {
+      _bookmarks = bmRes.fold(onSuccess: (v) => v, onFailure: (_) => _bookmarks);
+      _savedBooks =
+          bookRes.fold(onSuccess: (v) => v, onFailure: (_) => _savedBooks);
+      _savedSessions =
+          sessRes.fold(onSuccess: (v) => v, onFailure: (_) => _savedSessions);
+      _savedTurns =
+          turnRes.fold(onSuccess: (v) => v, onFailure: (_) => _savedTurns);
+      _loading = false;
+    });
+  }
+
+  static String _inferLangCode(String editionId) {
+    final upper = editionId.toUpperCase();
+    if (upper.contains('-AR-') || upper.startsWith('ED-AR')) return 'ar';
+    if (upper.contains('-EN-') || upper.startsWith('ED-EN')) return 'en';
+    return 'tr';
   }
 
   Future<void> _openBookmark(UserBookmark bm) async {
@@ -69,6 +160,7 @@ class _SavedPageState extends State<SavedPage> {
       onSuccess: (passage) => widget.onOpenReader(
         workId: passage.workId,
         initialPassageId: passage.id,
+        langCode: _inferLangCode(passage.editionId),
       ),
       onFailure: (_) {},
     );
@@ -76,23 +168,105 @@ class _SavedPageState extends State<SavedPage> {
 
   Future<void> _deleteBookmark(String id) async {
     await widget.vaultPort.deleteBookmark(id);
+    _notifyVaultChanged();
     await _refresh();
+  }
+
+  Future<void> _deleteSavedBook(String id) async {
+    await widget.vaultPort.deleteSavedBook(id);
+    _notifyVaultChanged();
+    await _refresh();
+  }
+
+  Future<void> _deleteSavedChatSession(String sessionId) async {
+    await widget.vaultPort.deleteChatSessionBookmark(sessionId);
+    _notifyVaultChanged();
+    await _refresh();
+  }
+
+  Future<void> _deleteSavedChatTurn(String savedTurnId) async {
+    await widget.vaultPort.deleteSavedChatTurn(savedTurnId);
+    _notifyVaultChanged();
+    await _refresh();
+  }
+
+  Future<void> _openSavedTurnDetail(SavedChatTurn turn) async {
+    AppResponsive.dismissKeyboard();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (_) => _SavedAiReplyDetailSheet(
+        turn: turn,
+        corpusReadPort: widget.corpusReadPort,
+        chatHistoryPort: widget.chatHistoryPort,
+        onOpenReader: widget.onOpenReader,
+        onOpenChatSession: widget.onOpenChatSession,
+        onRemove: () => _deleteSavedChatTurn(turn.savedTurnId),
+      ),
+    );
+  }
+
+  List<_SavedFeedItem> _buildFilteredItems() {
+    final normQ = _normalizer.normalize(_searchQuery);
+    bool matchesQuery(Iterable<String?> fields) {
+      if (normQ.isEmpty) return true;
+      for (final f in fields) {
+        if (f != null &&
+            f.isNotEmpty &&
+            _normalizer.normalize(f).contains(normQ)) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    final items = <_SavedFeedItem>[];
+    if (_activeFilter == _SavedFilter.all ||
+        _activeFilter == _SavedFilter.books) {
+      for (final b in _savedBooks) {
+        if (matchesQuery(<String?>[b.workTitle, b.langCode])) {
+          items.add(_SavedBookItem(b));
+        }
+      }
+    }
+    if (_activeFilter == _SavedFilter.all ||
+        _activeFilter == _SavedFilter.passages) {
+      for (final bm in _bookmarks) {
+        if (matchesQuery(<String?>[bm.label, bm.passageId.value])) {
+          items.add(_SavedPassageItem(bm));
+        }
+      }
+    }
+    if (_activeFilter == _SavedFilter.all || _activeFilter == _SavedFilter.ai) {
+      for (final s in _savedSessions) {
+        if (matchesQuery(<String?>[s.title, s.lastMessagePreview])) {
+          items.add(_SavedChatSessionItem(s));
+        }
+      }
+      for (final t in _savedTurns) {
+        if (matchesQuery(
+          <String?>[t.sessionTitle, t.questionText, t.replyText],
+        )) {
+          items.add(_SavedChatTurnItem(t));
+        }
+      }
+    }
+
+    items.sort((a, b) => b.timestampUtc.compareTo(a.timestampUtc));
+    return items;
   }
 
   Future<void> _createEncryptedBackup() async {
     final recoveryCode = widget.vaultCryptoPort.generateRecoveryCode();
-    final snapshotJson = jsonEncode(<String, Object?>{
-      'bookmarks': _bookmarks
-          .map(
-            (b) => <String, Object?>{
-              'bookmark_id': b.bookmarkId,
-              'passage_id': b.passageId.value,
-              'edition_id': b.editionId,
-              'label': b.label,
-            },
-          )
-          .toList(growable: false),
-    });
+    final snapshotJson = await SavedVaultBackupCodec.encodeBackupPayload(
+      bookmarks: _bookmarks,
+      savedBooks: _savedBooks,
+      savedChatTurns: _savedTurns,
+      savedChatSessions: _savedSessions,
+      chatHistoryPort: widget.chatHistoryPort,
+    );
 
     final vaultId = 'vault-${DateTime.now().millisecondsSinceEpoch}';
     final encRes = await widget.vaultCryptoPort.encryptSnapshot(
@@ -103,7 +277,10 @@ class _SavedPageState extends State<SavedPage> {
     );
 
     if (!mounted) return;
-    if (encRes case FailureResult<EncryptedVaultEnvelope, DomainFailure>(:final failure)) {
+    if (encRes
+        case FailureResult<EncryptedVaultEnvelope, DomainFailure>(
+          :final failure,
+        )) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Şifreleme hatası: ${failure.message}')),
       );
@@ -194,8 +371,10 @@ class _SavedPageState extends State<SavedPage> {
       builder: (_) => _RestoreEncryptedVaultDialog(
         vaultCryptoPort: widget.vaultCryptoPort,
         vaultPort: widget.vaultPort,
+        chatHistoryPort: widget.chatHistoryPort,
         e2eeSyncClient: widget.e2eeSyncClient,
         onRestored: () async {
+          _notifyVaultChanged();
           await _refresh();
           if (!mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
@@ -208,167 +387,706 @@ class _SavedPageState extends State<SavedPage> {
     );
   }
 
+  Widget _buildFilterChip({
+    required Key key,
+    required String label,
+    required _SavedFilter filter,
+  }) {
+    return ChoiceChip(
+      key: key,
+      visualDensity: VisualDensity.compact,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      label: Text(label),
+      selected: _activeFilter == filter,
+      onSelected: (_) => setState(() => _activeFilter = filter),
+    );
+  }
+
+  Widget _buildTypeBadge(ThemeData theme, String label, {Color? bg, Color? fg}) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+      decoration: BoxDecoration(
+        color: bg ?? theme.colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: theme.textTheme.labelSmall?.copyWith(
+          fontSize: 10.5,
+          fontWeight: FontWeight.w700,
+          color: fg ?? theme.colorScheme.onSurfaceVariant,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFeedCard(ThemeData theme, _SavedFeedItem item) {
+    switch (item) {
+      case _SavedBookItem(:final book):
+        return Card(
+          key: Key('saved_book_item_${book.workId}_${book.langCode}'),
+          child: ListTile(
+            dense: true,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 4,
+            ),
+            leading: Icon(
+              Icons.menu_book_rounded,
+              color: theme.colorScheme.onSurface,
+            ),
+            title: Text(
+              book.workTitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            subtitle: Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: _buildTypeBadge(
+                  theme,
+                  'Kitap · ${book.langCode.toUpperCase()}',
+                  bg: theme.colorScheme.primaryContainer,
+                  fg: theme.colorScheme.onPrimaryContainer,
+                ),
+              ),
+            ),
+            onTap: () => widget.onOpenReader(
+              workId: book.workId,
+              langCode: book.langCode,
+            ),
+            trailing: IconButton(
+              tooltip: 'Kaldır',
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.delete_outline_rounded, size: 20),
+              onPressed: () => _deleteSavedBook(book.bookBookmarkId),
+            ),
+          ),
+        );
+      case _SavedPassageItem(:final bookmark):
+        return Card(
+          key: Key('saved_passage_item_${bookmark.passageId.value}'),
+          child: ListTile(
+            dense: true,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 4,
+            ),
+            leading: Icon(
+              Icons.bookmark_rounded,
+              color: theme.colorScheme.onSurface,
+            ),
+            title: Text(
+              bookmark.label ?? bookmark.passageId.value,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            subtitle: Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: _buildTypeBadge(theme, 'Bölüm'),
+              ),
+            ),
+            onTap: () => _openBookmark(bookmark),
+            trailing: IconButton(
+              tooltip: 'Kaldır',
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.delete_outline_rounded, size: 20),
+              onPressed: () => _deleteBookmark(bookmark.bookmarkId),
+            ),
+          ),
+        );
+      case _SavedChatSessionItem(:final session):
+        return Card(
+          key: Key('saved_chat_session_item_${session.sessionId}'),
+          child: ListTile(
+            dense: true,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 4,
+            ),
+            leading: Icon(
+              Icons.forum_rounded,
+              color: theme.colorScheme.onSurface,
+            ),
+            title: Text(
+              session.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            subtitle: Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  _buildTypeBadge(
+                    theme,
+                    'AI Sohbeti · ${session.turnCount} mesaj',
+                    bg: theme.colorScheme.secondaryContainer,
+                    fg: theme.colorScheme.onSecondaryContainer,
+                  ),
+                  if (session.lastMessagePreview.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 3),
+                    Text(
+                      session.lastMessagePreview,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            onTap: widget.onOpenChatSession == null
+                ? null
+                : () => widget.onOpenChatSession!(sessionId: session.sessionId),
+            trailing: IconButton(
+              tooltip: 'Kaldır',
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.delete_outline_rounded, size: 20),
+              onPressed: () => _deleteSavedChatSession(session.sessionId),
+            ),
+          ),
+        );
+      case _SavedChatTurnItem(:final turn):
+        return Card(
+          key: Key('saved_chat_turn_item_${turn.savedTurnId}'),
+          child: ListTile(
+            dense: true,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 4,
+            ),
+            leading: Icon(
+              Icons.auto_awesome_rounded,
+              color: theme.colorScheme.onSurface,
+            ),
+            title: Text(
+              turn.questionText.trim().isNotEmpty
+                  ? turn.questionText
+                  : (turn.sessionTitle ?? 'Kayıtlı AI Yanıtı'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            subtitle: Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  _buildTypeBadge(
+                    theme,
+                    'AI Yanıtı',
+                    bg: theme.colorScheme.secondaryContainer,
+                    fg: theme.colorScheme.onSecondaryContainer,
+                  ),
+                  if (turn.replyText.trim().isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 3),
+                    Text(
+                      turn.replyText,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            onTap: () => _openSavedTurnDetail(turn),
+            trailing: IconButton(
+              tooltip: 'Kaldır',
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.delete_outline_rounded, size: 20),
+              onPressed: () => _deleteSavedChatTurn(turn.savedTurnId),
+            ),
+          ),
+        );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final layout = AppResponsive.of(context);
+    final filteredItems = _buildFilteredItems();
+
     return CalmContentFrame(
       maxWidth: 860,
       child: RefreshIndicator(
         onRefresh: _refresh,
         child: ListView(
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          padding: layout.pagePadding,
-            children: <Widget>[
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text(
-                          'Kaydedilenler',
-                          style: theme.textTheme.titleLarge?.copyWith(
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          'Yer imleriniz ve notlarınız yalnızca cihazınızda saklanır.',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.outline,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Yenile',
-                    onPressed: _refresh,
-                    icon: const Icon(Icons.refresh_rounded),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 18),
-              if (_loading)
-                const Center(
-                  child: Padding(
-                    padding: EdgeInsets.all(24),
-                    child: CircularProgressIndicator(),
-                  ),
-                )
-              else if (_bookmarks.isEmpty)
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      children: <Widget>[
-                        Icon(
-                          Icons.bookmark_border_rounded,
-                          size: 36,
-                          color: theme.colorScheme.outline,
-                        ),
-                        const SizedBox(height: 10),
-                        Text(
-                          'Henüz kaydedilmiş bir pasaj yok',
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          'Okuma sırasında Kaydet düğmesine dokunarak önemli yerleri burada toplayabilirsiniz.',
-                          textAlign: TextAlign.center,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.outline,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                )
-              else
-                ..._bookmarks.map(
-                  (bm) => Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: Card(
-                      child: ListTile(
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 8,
-                        ),
-                        leading: Icon(
-                          Icons.bookmark_rounded,
-                          color: theme.colorScheme.primary,
-                        ),
-                        title: Text(
-                          bm.label ?? bm.passageId.value,
-                          style: const TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                        onTap: () => _openBookmark(bm),
-                        trailing: IconButton(
-                          tooltip: 'Kaldır',
-                          icon: const Icon(Icons.delete_outline_rounded),
-                          onPressed: () => _deleteBookmark(bm.bookmarkId),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              const SizedBox(height: 18),
-              Card(
-                child: Padding(
-                  padding: EdgeInsets.all(layout.cardPadding),
+          padding: EdgeInsets.fromLTRB(
+            layout.horizontalPadding,
+            12,
+            layout.horizontalPadding,
+            20,
+          ),
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      Row(
-                        children: <Widget>[
-                          Icon(
-                            Icons.lock_outline_rounded,
-                            size: 18,
-                            color: theme.colorScheme.primary,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'Şifreli Yedekleme',
-                              style: theme.textTheme.titleSmall?.copyWith(
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
                       Text(
-                        'Yer imlerinizi yalnızca sizin kurtarma kodunuzla açılan şifreli yedek olarak dışa aktarabilir veya geri yükleyebilirsiniz.',
-                        style: theme.textTheme.bodySmall,
+                        'Kaydedilenler',
+                        style: theme.textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
-                      const SizedBox(height: 12),
-                      Wrap(
-                        spacing: 10,
-                        runSpacing: 8,
-                        children: <Widget>[
-                          OutlinedButton.icon(
-                            key: const Key('saved_e2ee_backup_button'),
-                            onPressed: _createEncryptedBackup,
-                            icon: const Icon(Icons.enhanced_encryption_outlined, size: 18),
-                            label: const Text('Şifreli Yedek Oluştur'),
-                          ),
-                          OutlinedButton.icon(
-                            key: const Key('saved_e2ee_restore_button'),
-                            onPressed: _openRestoreDialog,
-                            icon: const Icon(Icons.restore_rounded, size: 18),
-                            label: const Text('Yedekten Geri Yükle'),
-                          ),
-                        ],
+                      const SizedBox(height: 2),
+                      Text(
+                        'Kitaplar, bölümler ve AI sohbetleriniz yalnızca cihazınızda saklanır.',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.outline,
+                        ),
                       ),
                     ],
                   ),
                 ),
+                IconButton(
+                  tooltip: 'Yenile',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _refresh,
+                  icon: const Icon(Icons.refresh_rounded),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            if (!_loading && _totalCount > 0) ...<Widget>[
+              TextField(
+                key: const Key('saved_search_input'),
+                controller: _searchController,
+                autofocus: false,
+                textInputAction: TextInputAction.search,
+                onTapOutside: (_) => AppResponsive.dismissKeyboard(),
+                onSubmitted: (_) => AppResponsive.dismissKeyboard(),
+                onChanged: (v) => setState(() => _searchQuery = v),
+                decoration: InputDecoration(
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  hintText: 'Kaydedilenlerde ara...',
+                  prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                  suffixIcon: _searchQuery.isNotEmpty
+                      ? IconButton(
+                          tooltip: 'Temizle',
+                          icon: const Icon(Icons.close_rounded, size: 18),
+                          onPressed: () {
+                            _searchController.clear();
+                            setState(() => _searchQuery = '');
+                          },
+                        )
+                      : null,
+                ),
               ),
+              const SizedBox(height: 8),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: <Widget>[
+                    _buildFilterChip(
+                      key: const Key('saved_filter_all'),
+                      label: 'Tümü ($_totalCount)',
+                      filter: _SavedFilter.all,
+                    ),
+                    const SizedBox(width: 6),
+                    _buildFilterChip(
+                      key: const Key('saved_filter_books'),
+                      label: 'Kitaplar (${_savedBooks.length})',
+                      filter: _SavedFilter.books,
+                    ),
+                    const SizedBox(width: 6),
+                    _buildFilterChip(
+                      key: const Key('saved_filter_passages'),
+                      label: 'Bölümler (${_bookmarks.length})',
+                      filter: _SavedFilter.passages,
+                    ),
+                    const SizedBox(width: 6),
+                    _buildFilterChip(
+                      key: const Key('saved_filter_ai'),
+                      label: 'AI Sohbet & Yanıtları ($_aiCount)',
+                      filter: _SavedFilter.ai,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+            if (_loading)
+              const Center(
+                child: Padding(
+                  padding: EdgeInsets.all(24),
+                  child: CircularProgressIndicator(),
+                ),
+              )
+            else if (_totalCount == 0)
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: Column(
+                    children: <Widget>[
+                      Icon(
+                        Icons.bookmark_border_rounded,
+                        size: 36,
+                        color: theme.colorScheme.outline,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Henüz kaydedilmiş bir içerik yok',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Kitaplar, okuduğunuz bölümler ve AI sohbet yanıtlarında Kaydet simgesine dokunarak burada toplayabilirsiniz.',
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.outline,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            else if (filteredItems.isEmpty)
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(18),
+                  child: Text(
+                    'Bu filtre veya arama için kayıt bulunamadı.',
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.outline,
+                    ),
+                  ),
+                ),
+              )
+            else
+              ...filteredItems.map(
+                (item) => Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: _buildFeedCard(theme, item),
+                ),
+              ),
+            const SizedBox(height: 12),
+            Card(
+              child: Padding(
+                padding: EdgeInsets.all(layout.isExtraCompact ? 12 : 14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        Icon(
+                          Icons.lock_outline_rounded,
+                          size: 18,
+                          color: theme.colorScheme.primary,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Şifreli Yedekleme',
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Kitap, bölüm ve AI kayıtlarınızı yalnızca kurtarma kodunuzla açılan şifreli yedek olarak dışa aktarabilir veya geri yükleyebilirsiniz.',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 8,
+                      children: <Widget>[
+                        OutlinedButton.icon(
+                          key: const Key('saved_e2ee_backup_button'),
+                          onPressed: _createEncryptedBackup,
+                          icon: const Icon(
+                            Icons.enhanced_encryption_outlined,
+                            size: 18,
+                          ),
+                          label: const Text('Şifreli Yedek Oluştur'),
+                        ),
+                        OutlinedButton.icon(
+                          key: const Key('saved_e2ee_restore_button'),
+                          onPressed: _openRestoreDialog,
+                          icon: const Icon(Icons.restore_rounded, size: 18),
+                          label: const Text('Yedekten Geri Yükle'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SavedAiReplyDetailSheet extends StatefulWidget {
+  const _SavedAiReplyDetailSheet({
+    required this.turn,
+    required this.corpusReadPort,
+    required this.onOpenReader,
+    required this.onRemove,
+    this.chatHistoryPort,
+    this.onOpenChatSession,
+  });
+
+  final SavedChatTurn turn;
+  final CorpusReadPort corpusReadPort;
+  final ChatHistoryPort? chatHistoryPort;
+  final void Function({
+    required String workId,
+    PassageId? initialPassageId,
+    String? langCode,
+  }) onOpenReader;
+  final void Function({
+    required String sessionId,
+    int? targetTurnIndex,
+  })? onOpenChatSession;
+  final Future<void> Function() onRemove;
+
+  @override
+  State<_SavedAiReplyDetailSheet> createState() =>
+      _SavedAiReplyDetailSheetState();
+}
+
+class _SavedAiReplyDetailSheetState extends State<_SavedAiReplyDetailSheet> {
+  List<Passage> _citedPassages = const <Passage>[];
+  bool _sourceSessionExists = false;
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadContext();
+  }
+
+  Future<void> _loadContext() async {
+    List<Passage> passages = const <Passage>[];
+    if (widget.turn.citedPassageIds.isNotEmpty) {
+      final pRes = await widget.corpusReadPort
+          .getPassagesByIds(widget.turn.citedPassageIds);
+      if (pRes case Success<List<Passage>, DomainFailure>(:final value)) {
+        passages = value;
+      }
+    }
+
+    var sessionExists = false;
+    final sid = widget.turn.sessionId;
+    if (sid != null && sid.isNotEmpty && widget.chatHistoryPort != null) {
+      final sRes = await widget.chatHistoryPort!.loadChatSession(sid);
+      if (sRes
+          case Success<StoredChatSession?, DomainFailure>(:final value)
+          when value != null) {
+        sessionExists = true;
+      }
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _citedPassages = passages;
+      _sourceSessionExists = sessionExists;
+      _loading = false;
+    });
+  }
+
+  static String _inferLangCode(String editionId) {
+    final upper = editionId.toUpperCase();
+    if (upper.contains('-AR-') || upper.startsWith('ED-AR')) return 'ar';
+    if (upper.contains('-EN-') || upper.startsWith('ED-EN')) return 'en';
+    return 'tr';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final layout = AppResponsive.of(context);
+    final turn = widget.turn;
+    final canOpenInChat = _sourceSessionExists &&
+        turn.sessionId != null &&
+        widget.onOpenChatSession != null;
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: layout.modalMaxHeight(fraction: 0.88),
+        maxWidth: 720,
+      ),
+      child: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(
+            layout.horizontalPadding,
+            4,
+            layout.horizontalPadding,
+            24,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Icon(
+                    Icons.auto_awesome_rounded,
+                    size: 20,
+                    color: theme.colorScheme.primary,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Kayıtlı AI Yanıtı',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Kapat',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              if (turn.questionText.trim().isNotEmpty) ...<Widget>[
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.primaryContainer,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Text(
+                    turn.questionText,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.onPrimaryContainer,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: SelectableText(
+                    turn.replyText,
+                    style: theme.textTheme.bodyLarge?.copyWith(height: 1.62),
+                  ),
+                ),
+              ),
+              if (_loading) ...<Widget>[
+                const SizedBox(height: 14),
+                const Center(child: CircularProgressIndicator()),
+              ] else ...<Widget>[
+                if (_citedPassages.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 14),
+                  Text(
+                    'Dayanak Kaynaklar',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  ..._citedPassages.map(
+                    (p) => Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Card(
+                        color: theme.colorScheme.surfaceContainerLow,
+                        child: ListTile(
+                          dense: true,
+                          title: Text(
+                            p.workTitle,
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              color: theme.colorScheme.primary,
+                            ),
+                          ),
+                          subtitle: Text(
+                            p.chapterPath,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          trailing: TextButton.icon(
+                            onPressed: () {
+                              Navigator.of(context).pop();
+                              widget.onOpenReader(
+                                workId: p.workId,
+                                initialPassageId: p.id,
+                                langCode: _inferLangCode(p.editionId),
+                              );
+                            },
+                            icon: const Icon(Icons.menu_book_outlined, size: 16),
+                            label: const Text('Kitapta Aç'),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                if (canOpenInChat)
+                  FilledButton.icon(
+                    key: const Key('saved_turn_open_in_chat_button'),
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      widget.onOpenChatSession!(
+                        sessionId: turn.sessionId!,
+                        targetTurnIndex: turn.turnIndex,
+                      );
+                    },
+                    icon: const Icon(Icons.forum_outlined, size: 18),
+                    label: const Text('Sohbette Aç'),
+                  )
+                else if (turn.sessionId != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Text(
+                      'Kaynak sohbet Eski Sohbetler\'den silinmiş; bu yanıt bağımsız kopya olarak güvende tutuluyor.',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.outline,
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    Navigator.of(context).pop();
+                    await widget.onRemove();
+                  },
+                  icon: const Icon(Icons.bookmark_remove_outlined, size: 18),
+                  label: const Text('Kayıttan Kaldır'),
+                ),
+              ],
+            ],
+          ),
         ),
       ),
     );
@@ -380,11 +1098,13 @@ class _RestoreEncryptedVaultDialog extends StatefulWidget {
     required this.vaultCryptoPort,
     required this.vaultPort,
     required this.onRestored,
+    this.chatHistoryPort,
     this.e2eeSyncClient,
   });
 
   final VaultCryptoPort vaultCryptoPort;
   final PersonalVaultPort vaultPort;
+  final ChatHistoryPort? chatHistoryPort;
   final E2eeSyncClientPort? e2eeSyncClient;
   final Future<void> Function() onRestored;
 
@@ -414,7 +1134,10 @@ class _RestoreEncryptedVaultDialogState
     final code = _recoveryController.text.trim();
     final input = _payloadOrVaultIdController.text.trim();
     if (code.isEmpty || input.isEmpty) {
-      setState(() => _errorText = 'Kurtarma kodu ve şifreli paket/kasa kimliği gerekli.');
+      setState(
+        () => _errorText =
+            'Kurtarma kodu ve şifreli paket/kasa kimliği gerekli.',
+      );
       return;
     }
 
@@ -448,7 +1171,10 @@ class _RestoreEncryptedVaultDialogState
       final dlRes = await widget.e2eeSyncClient!.downloadEncryptedEnvelope(
         vaultId: input,
       );
-      if (dlRes case FailureResult<EncryptedVaultEnvelope, DomainFailure>(:final failure)) {
+      if (dlRes
+          case FailureResult<EncryptedVaultEnvelope, DomainFailure>(
+            :final failure,
+          )) {
         if (!mounted) return;
         setState(() {
           _restoring = false;
@@ -456,7 +1182,8 @@ class _RestoreEncryptedVaultDialogState
         });
         return;
       }
-      envelope = (dlRes as Success<EncryptedVaultEnvelope, DomainFailure>).value;
+      envelope =
+          (dlRes as Success<EncryptedVaultEnvelope, DomainFailure>).value;
     } else {
       setState(() {
         _restoring = false;
@@ -474,28 +1201,18 @@ class _RestoreEncryptedVaultDialogState
     if (decRes case FailureResult<String, DomainFailure>(:final failure)) {
       setState(() {
         _restoring = false;
-        _errorText = 'Şifre çözülemedi (yanlış kurtarma kodu?): ${failure.message}';
+        _errorText =
+            'Şifre çözülemedi (yanlış kurtarma kodu?): ${failure.message}';
       });
       return;
     }
 
     try {
-      final decoded = jsonDecode(
+      await SavedVaultBackupCodec.restoreBackupPayload(
         (decRes as Success<String, DomainFailure>).value,
-      ) as Map<String, Object?>;
-      final list = (decoded['bookmarks'] as List<Object?>?) ?? const <Object?>[];
-      for (final item in list) {
-        final map = item as Map<String, Object?>;
-        await widget.vaultPort.saveBookmark(
-          UserBookmark(
-            bookmarkId: map['bookmark_id'] as String,
-            passageId: PassageId(map['passage_id'] as String),
-            editionId: map['edition_id'] as String,
-            createdAtUtc: DateTime.now().toUtc(),
-            label: map['label'] as String?,
-          ),
-        );
-      }
+        vaultPort: widget.vaultPort,
+        chatHistoryPort: widget.chatHistoryPort,
+      );
       if (!mounted) return;
       Navigator.of(context).pop();
       await widget.onRestored();
