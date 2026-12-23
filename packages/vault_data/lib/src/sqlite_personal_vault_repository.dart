@@ -45,6 +45,18 @@ final class SqlitePersonalVaultRepository
         updated_at_utc TEXT NOT NULL,
         is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1))
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS saved_books (
+        book_bookmark_id TEXT PRIMARY KEY,
+        work_id TEXT NOT NULL,
+        lang_code TEXT NOT NULL,
+        work_title TEXT NOT NULL,
+        edition_id TEXT,
+        created_at_utc TEXT NOT NULL,
+        updated_at_utc TEXT NOT NULL,
+        is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1))
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS idx_saved_books_created
+        ON saved_books(is_deleted, created_at_utc DESC);
       CREATE TABLE IF NOT EXISTS chat_sessions (
         session_id TEXT PRIMARY KEY,
         title TEXT NOT NULL,
@@ -52,6 +64,30 @@ final class SqlitePersonalVaultRepository
         updated_at_utc TEXT NOT NULL,
         is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1))
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS saved_chat_sessions (
+        session_id TEXT PRIMARY KEY,
+        saved_at_utc TEXT NOT NULL,
+        updated_at_utc TEXT NOT NULL,
+        is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
+        FOREIGN KEY (session_id) REFERENCES chat_sessions(session_id) ON DELETE CASCADE
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS idx_saved_chat_sessions_saved
+        ON saved_chat_sessions(is_deleted, saved_at_utc DESC);
+      CREATE TABLE IF NOT EXISTS saved_chat_turns (
+        saved_turn_id TEXT PRIMARY KEY,
+        session_id TEXT,
+        turn_index INTEGER,
+        session_title TEXT,
+        question_text TEXT NOT NULL,
+        reply_text TEXT NOT NULL,
+        answer_kind TEXT NOT NULL DEFAULT 'verified_bridge',
+        cited_passage_ids_json TEXT NOT NULL,
+        saved_at_utc TEXT NOT NULL,
+        updated_at_utc TEXT NOT NULL,
+        is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1))
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS idx_saved_chat_turns_saved
+        ON saved_chat_turns(is_deleted, saved_at_utc DESC);
       CREATE TABLE IF NOT EXISTS chat_turns (
         turn_id TEXT PRIMARY KEY,
         session_id TEXT NOT NULL,
@@ -209,6 +245,282 @@ final class SqlitePersonalVaultRepository
     } catch (e) {
       return FailureResult<void, DomainFailure>(
         CorpusNotFoundFailure('Failed to save note: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<Result<List<SavedBook>, DomainFailure>> listSavedBooks() async {
+    try {
+      final rows = _db.select(
+        'SELECT * FROM saved_books WHERE is_deleted = 0 ORDER BY created_at_utc DESC',
+      );
+      final books = rows
+          .map(
+            (row) => SavedBook(
+              bookBookmarkId: row['book_bookmark_id'] as String,
+              workId: row['work_id'] as String,
+              langCode: row['lang_code'] as String,
+              workTitle: row['work_title'] as String,
+              editionId: row['edition_id'] as String?,
+              createdAtUtc: DateTime.parse(row['created_at_utc'] as String),
+            ),
+          )
+          .toList(growable: false);
+      return Success<List<SavedBook>, DomainFailure>(books);
+    } catch (e) {
+      return FailureResult<List<SavedBook>, DomainFailure>(
+        CorpusNotFoundFailure('Failed to read saved books: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<Result<void, DomainFailure>> saveBook(SavedBook book) async {
+    try {
+      final iso = book.createdAtUtc.toUtc().toIso8601String();
+      _db.execute(
+        '''
+        INSERT INTO saved_books(
+          book_bookmark_id, work_id, lang_code, work_title, edition_id,
+          created_at_utc, updated_at_utc, is_deleted
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0)
+        ON CONFLICT(book_bookmark_id) DO UPDATE SET
+          work_id = excluded.work_id,
+          lang_code = excluded.lang_code,
+          work_title = excluded.work_title,
+          edition_id = excluded.edition_id,
+          created_at_utc = excluded.created_at_utc,
+          updated_at_utc = excluded.updated_at_utc,
+          is_deleted = 0
+        ''',
+        <Object?>[
+          book.bookBookmarkId,
+          book.workId,
+          book.langCode.toLowerCase(),
+          book.workTitle,
+          book.editionId,
+          iso,
+          iso,
+        ],
+      );
+      return const Success<void, DomainFailure>(null);
+    } catch (e) {
+      return FailureResult<void, DomainFailure>(
+        CorpusNotFoundFailure('Failed to save book: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<Result<void, DomainFailure>> deleteSavedBook(
+    String bookBookmarkId,
+  ) async {
+    try {
+      _db.execute(
+        'UPDATE saved_books SET is_deleted = 1, updated_at_utc = ? WHERE book_bookmark_id = ?',
+        <Object?>[DateTime.now().toUtc().toIso8601String(), bookBookmarkId],
+      );
+      return const Success<void, DomainFailure>(null);
+    } catch (e) {
+      return FailureResult<void, DomainFailure>(
+        CorpusNotFoundFailure('Failed to delete saved book: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<Result<List<SavedChatSession>, DomainFailure>>
+      listSavedChatSessions() async {
+    try {
+      final rows = _db.select(
+        '''
+        SELECT
+          sc.session_id,
+          sc.saved_at_utc,
+          s.title,
+          s.updated_at_utc AS session_updated_at_utc,
+          COUNT(t.turn_id) AS turn_count,
+          COALESCE(
+            (
+              SELECT CASE
+                WHEN length(trim(lt.reply_text)) > 0 THEN lt.reply_text
+                ELSE lt.question_text
+              END
+              FROM chat_turns lt
+              WHERE lt.session_id = s.session_id
+              ORDER BY lt.turn_index DESC
+              LIMIT 1
+            ),
+            ''
+          ) AS last_preview
+        FROM saved_chat_sessions sc
+        JOIN chat_sessions s ON s.session_id = sc.session_id AND s.is_deleted = 0
+        LEFT JOIN chat_turns t ON t.session_id = s.session_id
+        WHERE sc.is_deleted = 0
+        GROUP BY sc.session_id
+        ORDER BY sc.saved_at_utc DESC
+        ''',
+      );
+      final sessions = rows
+          .map(
+            (row) => SavedChatSession(
+              sessionId: row['session_id'] as String,
+              title: row['title'] as String,
+              savedAtUtc: DateTime.parse(row['saved_at_utc'] as String),
+              turnCount: (row['turn_count'] as num).toInt(),
+              lastMessagePreview:
+                  _truncatePreview(row['last_preview'] as String? ?? ''),
+              sessionUpdatedAtUtc:
+                  DateTime.parse(row['session_updated_at_utc'] as String),
+            ),
+          )
+          .toList(growable: false);
+      return Success<List<SavedChatSession>, DomainFailure>(sessions);
+    } catch (e) {
+      return FailureResult<List<SavedChatSession>, DomainFailure>(
+        CorpusNotFoundFailure('Failed to list saved chat sessions: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<Result<void, DomainFailure>> saveChatSessionBookmark({
+    required String sessionId,
+    required DateTime savedAtUtc,
+  }) async {
+    try {
+      final iso = savedAtUtc.toUtc().toIso8601String();
+      _db.execute(
+        '''
+        INSERT INTO saved_chat_sessions(session_id, saved_at_utc, updated_at_utc, is_deleted)
+        VALUES (?, ?, ?, 0)
+        ON CONFLICT(session_id) DO UPDATE SET
+          saved_at_utc = excluded.saved_at_utc,
+          updated_at_utc = excluded.updated_at_utc,
+          is_deleted = 0
+        ''',
+        <Object?>[sessionId, iso, iso],
+      );
+      return const Success<void, DomainFailure>(null);
+    } catch (e) {
+      return FailureResult<void, DomainFailure>(
+        CorpusNotFoundFailure('Failed to save chat session bookmark: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<Result<void, DomainFailure>> deleteChatSessionBookmark(
+    String sessionId,
+  ) async {
+    try {
+      _db.execute(
+        'UPDATE saved_chat_sessions SET is_deleted = 1, updated_at_utc = ? WHERE session_id = ?',
+        <Object?>[DateTime.now().toUtc().toIso8601String(), sessionId],
+      );
+      return const Success<void, DomainFailure>(null);
+    } catch (e) {
+      return FailureResult<void, DomainFailure>(
+        CorpusNotFoundFailure('Failed to delete chat session bookmark: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<Result<List<SavedChatTurn>, DomainFailure>>
+      listSavedChatTurns() async {
+    try {
+      final rows = _db.select(
+        'SELECT * FROM saved_chat_turns WHERE is_deleted = 0 ORDER BY saved_at_utc DESC',
+      );
+      final turns = rows.map((row) {
+        final citedRaw = jsonDecode(row['cited_passage_ids_json'] as String)
+            as List<dynamic>;
+        return SavedChatTurn(
+          savedTurnId: row['saved_turn_id'] as String,
+          sessionId: row['session_id'] as String?,
+          turnIndex: (row['turn_index'] as num?)?.toInt(),
+          sessionTitle: row['session_title'] as String?,
+          questionText: row['question_text'] as String,
+          replyText: row['reply_text'] as String,
+          answerKind: row['answer_kind'] as String? ?? 'verified_bridge',
+          citedPassageIds: citedRaw
+              .map((e) => PassageId(e as String))
+              .toList(growable: false),
+          savedAtUtc: DateTime.parse(row['saved_at_utc'] as String),
+        );
+      }).toList(growable: false);
+      return Success<List<SavedChatTurn>, DomainFailure>(turns);
+    } catch (e) {
+      return FailureResult<List<SavedChatTurn>, DomainFailure>(
+        CorpusNotFoundFailure('Failed to list saved chat turns: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<Result<void, DomainFailure>> saveChatTurnBookmark(
+    SavedChatTurn turn,
+  ) async {
+    try {
+      final iso = turn.savedAtUtc.toUtc().toIso8601String();
+      final citedJson = jsonEncode(
+        turn.citedPassageIds.map((id) => id.value).toList(growable: false),
+      );
+      _db.execute(
+        '''
+        INSERT INTO saved_chat_turns(
+          saved_turn_id, session_id, turn_index, session_title,
+          question_text, reply_text, answer_kind, cited_passage_ids_json,
+          saved_at_utc, updated_at_utc, is_deleted
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+        ON CONFLICT(saved_turn_id) DO UPDATE SET
+          session_id = excluded.session_id,
+          turn_index = excluded.turn_index,
+          session_title = excluded.session_title,
+          question_text = excluded.question_text,
+          reply_text = excluded.reply_text,
+          answer_kind = excluded.answer_kind,
+          cited_passage_ids_json = excluded.cited_passage_ids_json,
+          saved_at_utc = excluded.saved_at_utc,
+          updated_at_utc = excluded.updated_at_utc,
+          is_deleted = 0
+        ''',
+        <Object?>[
+          turn.savedTurnId,
+          turn.sessionId,
+          turn.turnIndex,
+          turn.sessionTitle,
+          turn.questionText,
+          turn.replyText,
+          turn.answerKind,
+          citedJson,
+          iso,
+          iso,
+        ],
+      );
+      return const Success<void, DomainFailure>(null);
+    } catch (e) {
+      return FailureResult<void, DomainFailure>(
+        CorpusNotFoundFailure('Failed to save chat turn bookmark: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<Result<void, DomainFailure>> deleteSavedChatTurn(
+    String savedTurnId,
+  ) async {
+    try {
+      _db.execute(
+        'UPDATE saved_chat_turns SET is_deleted = 1, updated_at_utc = ? WHERE saved_turn_id = ?',
+        <Object?>[DateTime.now().toUtc().toIso8601String(), savedTurnId],
+      );
+      return const Success<void, DomainFailure>(null);
+    } catch (e) {
+      return FailureResult<void, DomainFailure>(
+        CorpusNotFoundFailure('Failed to delete saved chat turn: $e'),
       );
     }
   }
@@ -484,6 +796,10 @@ final class SqlitePersonalVaultRepository
       try {
         _db.execute(
           'UPDATE chat_sessions SET is_deleted = 1, updated_at_utc = ? WHERE session_id = ?',
+          <Object?>[nowIso, sessionId],
+        );
+        _db.execute(
+          'UPDATE saved_chat_sessions SET is_deleted = 1, updated_at_utc = ? WHERE session_id = ?',
           <Object?>[nowIso, sessionId],
         );
         _db.execute(

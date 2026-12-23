@@ -56,6 +56,68 @@ final class EncryptedVaultEnvelope {
   final int schemaVersion;
 }
 
+final class SavedBook {
+  const SavedBook({
+    required this.bookBookmarkId,
+    required this.workId,
+    required this.langCode,
+    required this.workTitle,
+    required this.createdAtUtc,
+    this.editionId,
+  });
+
+  final String bookBookmarkId;
+  final String workId;
+  final String langCode;
+  final String workTitle;
+  final DateTime createdAtUtc;
+  final String? editionId;
+}
+
+final class SavedChatSession {
+  const SavedChatSession({
+    required this.sessionId,
+    required this.title,
+    required this.savedAtUtc,
+    required this.turnCount,
+    required this.lastMessagePreview,
+    required this.sessionUpdatedAtUtc,
+  });
+
+  final String sessionId;
+  final String title;
+  final DateTime savedAtUtc;
+  final int turnCount;
+  final String lastMessagePreview;
+  final DateTime sessionUpdatedAtUtc;
+}
+
+/// Independent snapshot of a saved AI Q&A turn.
+/// Survives deletion of the source session from chat history.
+final class SavedChatTurn {
+  const SavedChatTurn({
+    required this.savedTurnId,
+    required this.questionText,
+    required this.replyText,
+    required this.citedPassageIds,
+    required this.savedAtUtc,
+    this.sessionId,
+    this.turnIndex,
+    this.sessionTitle,
+    this.answerKind = 'verified_bridge',
+  });
+
+  final String savedTurnId;
+  final String questionText;
+  final String replyText;
+  final List<PassageId> citedPassageIds;
+  final DateTime savedAtUtc;
+  final String? sessionId;
+  final int? turnIndex;
+  final String? sessionTitle;
+  final String answerKind;
+}
+
 /// Strictly isolated local vault port: never merged into AI prompt context or corpus packs.
 abstract interface class PersonalVaultPort {
   Future<Result<List<UserBookmark>, DomainFailure>> listBookmarks();
@@ -65,6 +127,24 @@ abstract interface class PersonalVaultPort {
     PassageId passageId,
   );
   Future<Result<void, DomainFailure>> saveNote(UserNote note);
+
+  Future<Result<List<SavedBook>, DomainFailure>> listSavedBooks();
+  Future<Result<void, DomainFailure>> saveBook(SavedBook book);
+  Future<Result<void, DomainFailure>> deleteSavedBook(String bookBookmarkId);
+
+  Future<Result<List<SavedChatSession>, DomainFailure>>
+      listSavedChatSessions();
+  Future<Result<void, DomainFailure>> saveChatSessionBookmark({
+    required String sessionId,
+    required DateTime savedAtUtc,
+  });
+  Future<Result<void, DomainFailure>> deleteChatSessionBookmark(
+    String sessionId,
+  );
+
+  Future<Result<List<SavedChatTurn>, DomainFailure>> listSavedChatTurns();
+  Future<Result<void, DomainFailure>> saveChatTurnBookmark(SavedChatTurn turn);
+  Future<Result<void, DomainFailure>> deleteSavedChatTurn(String savedTurnId);
 }
 
 /// ISP Port: Client-side E2EE vault encryption using user-held recovery code (PDF Section 11.2).

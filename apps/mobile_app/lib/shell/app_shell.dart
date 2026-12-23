@@ -62,6 +62,8 @@ class _AppShellState extends State<AppShell> {
   final ValueNotifier<int> _vaultRevision = ValueNotifier<int>(0);
   final ValueNotifier<String?> _pendingGuidancePrompt =
       ValueNotifier<String?>(null);
+  final ValueNotifier<GuidanceOpenSessionRequest?> _pendingGuidanceSession =
+      ValueNotifier<GuidanceOpenSessionRequest?>(null);
 
   @override
   void initState() {
@@ -80,6 +82,7 @@ class _AppShellState extends State<AppShell> {
     widget.openLearningTabListenable?.removeListener(_onExternalOpenLearning);
     _vaultRevision.dispose();
     _pendingGuidancePrompt.dispose();
+    _pendingGuidanceSession.dispose();
     _guidanceBloc.close();
     _learningBloc.close();
     super.dispose();
@@ -155,6 +158,18 @@ class _AppShellState extends State<AppShell> {
     }
   }
 
+  void _openGuidanceSession({
+    required String sessionId,
+    int? targetTurnIndex,
+  }) {
+    _unfocusActiveInput();
+    setState(() => _selectedIndex = _guidanceTabIndex);
+    _pendingGuidanceSession.value = GuidanceOpenSessionRequest(
+      sessionId: sessionId,
+      targetTurnIndex: targetTurnIndex,
+    );
+  }
+
   void _openReader({
     required String workId,
     PassageId? initialPassageId,
@@ -186,6 +201,7 @@ class _AppShellState extends State<AppShell> {
                       .value
                       .isCloudActiveAndReady,
           feedbackClient: widget.locator<ZeroPiiFeedbackClientPort>(),
+          vaultRevision: _vaultRevision,
           onVaultChanged: _notifyVaultChanged,
         ),
       ),
@@ -231,6 +247,9 @@ class _AppShellState extends State<AppShell> {
         settingsController: widget.settingsController,
         onOpenReader: _openReader,
         onOpenSettings: _openSettings,
+        vaultPort: widget.locator<PersonalVaultPort>(),
+        vaultRevision: _vaultRevision,
+        onVaultChanged: _notifyVaultChanged,
       ),
       LearningHubPage(
         settingsController: widget.settingsController,
@@ -243,6 +262,10 @@ class _AppShellState extends State<AppShell> {
       GuidancePage(
         onOpenReader: _openReader,
         chatHistoryPort: widget.locator<ChatHistoryPort>(),
+        vaultPort: widget.locator<PersonalVaultPort>(),
+        vaultRevision: _vaultRevision,
+        onVaultChanged: _notifyVaultChanged,
+        pendingSessionRequestListenable: _pendingGuidanceSession,
         corpusReadPort: widget.locator<CorpusReadPort>(),
         speechInputPort: widget.locator<OnDeviceSpeechInputPort>(),
         telemetryPort: widget.locator<DeviceTelemetryPort>(),
@@ -266,12 +289,11 @@ class _AppShellState extends State<AppShell> {
         vaultPort: widget.locator<PersonalVaultPort>(),
         vaultCryptoPort: widget.locator<VaultCryptoPort>(),
         corpusReadPort: widget.locator<CorpusReadPort>(),
+        chatHistoryPort: widget.locator<ChatHistoryPort>(),
         vaultRevision: _vaultRevision,
-        onOpenReader: ({required String workId, PassageId? initialPassageId}) =>
-            _openReader(
-          workId: workId,
-          initialPassageId: initialPassageId,
-        ),
+        onVaultChanged: _notifyVaultChanged,
+        onOpenReader: _openReader,
+        onOpenChatSession: _openGuidanceSession,
         e2eeSyncClient: widget.locator<E2eeSyncClientPort>(),
       ),
     ];

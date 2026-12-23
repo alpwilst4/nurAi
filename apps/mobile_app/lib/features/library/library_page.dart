@@ -1,11 +1,14 @@
 import 'package:core_domain/core_domain.dart';
 import 'package:corpus_data/corpus_data.dart';
 import 'package:corpus_domain/corpus_domain.dart';
+import 'package:flutter/foundation.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:vault_domain/vault_domain.dart';
 
 import '../../theme/app_theme.dart';
 import '../../theme/responsive_layout.dart';
+import '../common/bookmark_toggle_button.dart';
 
 enum _LibraryCategory { all, core, smallTreatises, lettersAndHistory }
 
@@ -16,6 +19,9 @@ class LibraryPage extends StatefulWidget {
     required this.settingsController,
     required this.onOpenReader,
     this.onOpenSettings,
+    this.vaultPort,
+    this.vaultRevision,
+    this.onVaultChanged,
   });
 
   final CorpusReadPort corpusReadPort;
@@ -26,6 +32,9 @@ class LibraryPage extends StatefulWidget {
     String? langCode,
   }) onOpenReader;
   final VoidCallback? onOpenSettings;
+  final PersonalVaultPort? vaultPort;
+  final ValueListenable<int>? vaultRevision;
+  final VoidCallback? onVaultChanged;
 
   @override
   State<LibraryPage> createState() => _LibraryPageState();
@@ -41,6 +50,7 @@ class _LibraryPageState extends State<LibraryPage> {
   _LibraryCategory _selectedCategory = _LibraryCategory.all;
   String _searchQuery = '';
   bool _loading = true;
+  Map<String, String> _savedBookIdByKey = <String, String>{};
 
   static const Set<String> _coreWorkIds = <String>{
     'WORK-SOZLER',
@@ -68,14 +78,102 @@ class _LibraryPageState extends State<LibraryPage> {
   void initState() {
     super.initState();
     widget.settingsController.addListener(_onSettingsChanged);
+    widget.vaultRevision?.addListener(_loadSavedBooks);
     _load();
+    _loadSavedBooks();
+  }
+
+  @override
+  void didUpdateWidget(covariant LibraryPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.vaultRevision != widget.vaultRevision) {
+      oldWidget.vaultRevision?.removeListener(_loadSavedBooks);
+      widget.vaultRevision?.addListener(_loadSavedBooks);
+    }
+    if (oldWidget.vaultPort != widget.vaultPort) {
+      _loadSavedBooks();
+    }
   }
 
   @override
   void dispose() {
     widget.settingsController.removeListener(_onSettingsChanged);
+    widget.vaultRevision?.removeListener(_loadSavedBooks);
     _searchController.dispose();
     super.dispose();
+  }
+
+  static String _bookKey(String workId, String langCode) =>
+      '$workId|${langCode.toLowerCase()}';
+
+  Future<void> _loadSavedBooks() async {
+    final port = widget.vaultPort;
+    if (port == null) return;
+    final res = await port.listSavedBooks();
+    if (!mounted) return;
+    if (res case Success<List<SavedBook>, DomainFailure>(:final value)) {
+      setState(() {
+        _savedBookIdByKey = <String, String>{
+          for (final b in value) _bookKey(b.workId, b.langCode): b.bookBookmarkId,
+        };
+      });
+    }
+  }
+
+  Future<void> _toggleBookBookmark(WorkSummary work) async {
+    final port = widget.vaultPort;
+    if (port == null) return;
+    final lang = work.langCode.toLowerCase();
+    final key = _bookKey(work.workId, lang);
+    final existingId = _savedBookIdByKey[key];
+    if (existingId != null) {
+      final res = await port.deleteSavedBook(existingId);
+      if (res.isFailure) return;
+      if (mounted) {
+        setState(() {
+          _savedBookIdByKey = Map<String, String>.from(_savedBookIdByKey)
+            ..remove(key);
+        });
+      }
+      widget.onVaultChanged?.call();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Kitap kaydedilenlerden kaldırıldı.'),
+            duration: Duration(seconds: 2),
+          ),
+        );
+      return;
+    }
+
+    final saved = SavedBook(
+      bookBookmarkId: 'book-${work.workId}-$lang',
+      workId: work.workId,
+      langCode: lang,
+      workTitle: work.canonicalTitle,
+      editionId: work.editionId,
+      createdAtUtc: DateTime.now().toUtc(),
+    );
+    final res = await port.saveBook(saved);
+    if (res.isFailure) return;
+    if (mounted) {
+      setState(() {
+        _savedBookIdByKey = Map<String, String>.from(_savedBookIdByKey)
+          ..[key] = saved.bookBookmarkId;
+      });
+    }
+    widget.onVaultChanged?.call();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('Kitap kaydedilenlere eklendi.'),
+          duration: Duration(seconds: 2),
+        ),
+      );
   }
 
   void _onSettingsChanged() {
@@ -304,6 +402,12 @@ class _LibraryPageState extends State<LibraryPage> {
                               availableLangs:
                                   _availableLangsByWork[work.workId] ??
                                       <String>[work.langCode],
+                              isSaved: _savedBookIdByKey.containsKey(
+                                _bookKey(work.workId, work.langCode),
+                              ),
+                              onToggleBookmark: widget.vaultPort != null
+                                  ? () => _toggleBookBookmark(work)
+                                  : null,
                               onTap: () => widget.onOpenReader(
                                 workId: work.workId,
                                 langCode: activeLang,
@@ -333,6 +437,12 @@ class _LibraryPageState extends State<LibraryPage> {
                       work: work,
                       availableLangs: _availableLangsByWork[work.workId] ??
                           <String>[work.langCode],
+                      isSaved: _savedBookIdByKey.containsKey(
+                        _bookKey(work.workId, work.langCode),
+                      ),
+                      onToggleBookmark: widget.vaultPort != null
+                          ? () => _toggleBookBookmark(work)
+                          : null,
                       onTap: () => widget.onOpenReader(
                         workId: work.workId,
                         langCode: activeLang,
@@ -369,11 +479,15 @@ class _BookCard extends StatelessWidget {
     required this.work,
     required this.availableLangs,
     required this.onTap,
+    this.isSaved = false,
+    this.onToggleBookmark,
   });
 
   final WorkSummary work;
   final List<String> availableLangs;
   final VoidCallback onTap;
+  final bool isSaved;
+  final VoidCallback? onToggleBookmark;
 
   @override
   Widget build(BuildContext context) {
@@ -384,7 +498,7 @@ class _BookCard extends StatelessWidget {
         key: Key('book_card_${work.workId}_${work.langCode}'),
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          padding: const EdgeInsets.fromLTRB(16, 14, 10, 14),
           child: Row(
             children: <Widget>[
               Container(
@@ -417,10 +531,14 @@ class _BookCard extends StatelessWidget {
                     const SizedBox(height: 4),
                     Row(
                       children: <Widget>[
-                        Text(
-                          '${work.passageCount} bölüm',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.outline,
+                        Flexible(
+                          child: Text(
+                            '${work.passageCount} bölüm',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.outline,
+                            ),
                           ),
                         ),
                         if (availableLangs.length > 1) ...<Widget>[
@@ -456,6 +574,17 @@ class _BookCard extends StatelessWidget {
                   ],
                 ),
               ),
+              if (onToggleBookmark != null)
+                BookmarkToggleButton(
+                  key: Key('bookmark_book_${work.workId}_${work.langCode}'),
+                  isSaved: isSaved,
+                  visualDensity: VisualDensity.compact,
+                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                  padding: EdgeInsets.zero,
+                  unsavedTooltip: 'Kitabı Kaydet',
+                  savedTooltip: 'Kitabı Kayıttan Kaldır',
+                  onPressed: onToggleBookmark,
+                ),
               Icon(
                 Icons.chevron_right_rounded,
                 color: theme.colorScheme.outline,

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:vault_domain/vault_domain.dart';
 
 import '../../theme/responsive_layout.dart';
+import '../common/bookmark_toggle_button.dart';
 
 /// Result returned when the user selects a saved chat, a specific search hit,
 /// or taps "Yeni Sohbet" inside [ChatHistorySheet].
@@ -29,9 +30,11 @@ final class ChatHistoryOpenSession extends ChatHistorySheetResult {
 Future<ChatHistorySheetResult?> showChatHistorySheet({
   required BuildContext context,
   required ChatHistoryPort chatHistoryPort,
+  PersonalVaultPort? vaultPort,
   String? activeSessionId,
   bool initialFocusSearch = false,
   VoidCallback? onSessionsChanged,
+  VoidCallback? onVaultChanged,
   ValueChanged<String>? onSessionDeleted,
 }) {
   return showModalBottomSheet<ChatHistorySheetResult>(
@@ -41,9 +44,11 @@ Future<ChatHistorySheetResult?> showChatHistorySheet({
     showDragHandle: true,
     builder: (_) => ChatHistorySheet(
       chatHistoryPort: chatHistoryPort,
+      vaultPort: vaultPort,
       activeSessionId: activeSessionId,
       initialFocusSearch: initialFocusSearch,
       onSessionsChanged: onSessionsChanged,
+      onVaultChanged: onVaultChanged,
       onSessionDeleted: onSessionDeleted,
     ),
   );
@@ -53,16 +58,20 @@ class ChatHistorySheet extends StatefulWidget {
   const ChatHistorySheet({
     super.key,
     required this.chatHistoryPort,
+    this.vaultPort,
     this.activeSessionId,
     this.initialFocusSearch = false,
     this.onSessionsChanged,
+    this.onVaultChanged,
     this.onSessionDeleted,
   });
 
   final ChatHistoryPort chatHistoryPort;
+  final PersonalVaultPort? vaultPort;
   final String? activeSessionId;
   final bool initialFocusSearch;
   final VoidCallback? onSessionsChanged;
+  final VoidCallback? onVaultChanged;
   final ValueChanged<String>? onSessionDeleted;
 
   @override
@@ -75,6 +84,7 @@ class _ChatHistorySheetState extends State<ChatHistorySheet> {
 
   List<ChatSessionSummary> _sessions = const <ChatSessionSummary>[];
   List<ChatSearchHit> _searchHits = const <ChatSearchHit>[];
+  Set<String> _savedSessionIds = <String>{};
   bool _loadingSessions = true;
   bool _searching = false;
   int _searchSeq = 0;
@@ -85,7 +95,50 @@ class _ChatHistorySheetState extends State<ChatHistorySheet> {
   void initState() {
     super.initState();
     _loadSessions();
+    _loadSavedSessions();
     _searchController.addListener(_onQueryChanged);
+  }
+
+  Future<void> _loadSavedSessions() async {
+    final port = widget.vaultPort;
+    if (port == null) return;
+    final res = await port.listSavedChatSessions();
+    if (!mounted) return;
+    if (res
+        case Success<List<SavedChatSession>, DomainFailure>(:final value)) {
+      setState(() {
+        _savedSessionIds = value.map((s) => s.sessionId).toSet();
+      });
+    }
+  }
+
+  Future<void> _toggleSaveSession(ChatSessionSummary session) async {
+    final port = widget.vaultPort;
+    if (port == null) return;
+    final isSaved = _savedSessionIds.contains(session.sessionId);
+    if (isSaved) {
+      final res = await port.deleteChatSessionBookmark(session.sessionId);
+      if (res.isFailure) return;
+      if (mounted) {
+        setState(() {
+          _savedSessionIds = Set<String>.from(_savedSessionIds)
+            ..remove(session.sessionId);
+        });
+      }
+    } else {
+      final res = await port.saveChatSessionBookmark(
+        sessionId: session.sessionId,
+        savedAtUtc: DateTime.now().toUtc(),
+      );
+      if (res.isFailure) return;
+      if (mounted) {
+        setState(() {
+          _savedSessionIds = Set<String>.from(_savedSessionIds)
+            ..add(session.sessionId);
+        });
+      }
+    }
+    widget.onVaultChanged?.call();
   }
 
   @override
@@ -134,7 +187,39 @@ class _ChatHistorySheetState extends State<ChatHistorySheet> {
 
   Future<void> _deleteSession(ChatSessionSummary session) async {
     AppResponsive.dismissKeyboard(_searchFocusNode);
+    final isBookmarked = _savedSessionIds.contains(session.sessionId);
+    if (isBookmarked) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Kayıtlı Sohbeti Sil?'),
+          content: const Text(
+            'Bu sohbet Kaydedilenler\'e eklendi. Silerseniz Kaydedilenler\'den de kaldırılır; tek tek kaydettiğiniz AI yanıtları ise güvende kalır.',
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Vazgeç'),
+            ),
+            FilledButton(
+              key: const Key('confirm_delete_saved_chat_button'),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Sil'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+
     await widget.chatHistoryPort.deleteChatSession(session.sessionId);
+    if (isBookmarked) {
+      setState(() {
+        _savedSessionIds = Set<String>.from(_savedSessionIds)
+          ..remove(session.sessionId);
+      });
+      widget.onVaultChanged?.call();
+    }
     widget.onSessionDeleted?.call(session.sessionId);
     widget.onSessionsChanged?.call();
     if (!mounted) return;
@@ -431,6 +516,16 @@ class _ChatHistorySheetState extends State<ChatHistorySheet> {
                           ],
                         ),
                       ),
+                      if (widget.vaultPort != null)
+                        BookmarkToggleButton(
+                          key: Key('bookmark_chat_${session.sessionId}'),
+                          isSaved: _savedSessionIds.contains(session.sessionId),
+                          iconSize: 20,
+                          visualDensity: VisualDensity.compact,
+                          unsavedTooltip: 'Sohbeti Kaydet',
+                          savedTooltip: 'Sohbeti Kayıttan Kaldır',
+                          onPressed: () => _toggleSaveSession(session),
+                        ),
                       IconButton(
                         key: Key('delete_chat_${session.sessionId}'),
                         tooltip: 'Sohbeti Sil',

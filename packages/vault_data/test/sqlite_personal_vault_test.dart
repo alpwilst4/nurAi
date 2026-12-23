@@ -304,4 +304,164 @@ void main() {
         .value;
     expect(searchAfter, isEmpty);
   });
+
+  test('saves, lists, re-saves, and soft-deletes whole books', () async {
+    final t1 = DateTime.utc(2026, 12, 20, 9, 0);
+    final book = SavedBook(
+      bookBookmarkId: 'book-WORK-SOZLER-tr',
+      workId: 'WORK-SOZLER',
+      langCode: 'TR',
+      workTitle: 'Sözler',
+      editionId: 'ED-TR-SOZLER',
+      createdAtUtc: t1,
+    );
+
+    expect((await vault.saveBook(book)).isSuccess, isTrue);
+    final list1 =
+        ((await vault.listSavedBooks()) as Success<List<SavedBook>, DomainFailure>)
+            .value;
+    expect(list1.length, 1);
+    expect(list1.first.langCode, 'tr');
+    expect(list1.first.workTitle, 'Sözler');
+
+    expect((await vault.deleteSavedBook(book.bookBookmarkId)).isSuccess, isTrue);
+    final afterDelete =
+        ((await vault.listSavedBooks()) as Success<List<SavedBook>, DomainFailure>)
+            .value;
+    expect(afterDelete, isEmpty);
+
+    // Re-saving after soft delete restores it cleanly
+    final t2 = DateTime.utc(2026, 12, 20, 10, 0);
+    expect(
+      (await vault.saveBook(
+        SavedBook(
+          bookBookmarkId: book.bookBookmarkId,
+          workId: book.workId,
+          langCode: 'tr',
+          workTitle: 'Sözler (Güncel)',
+          editionId: book.editionId,
+          createdAtUtc: t2,
+        ),
+      ))
+          .isSuccess,
+      isTrue,
+    );
+    final list2 =
+        ((await vault.listSavedBooks()) as Success<List<SavedBook>, DomainFailure>)
+            .value;
+    expect(list2.length, 1);
+    expect(list2.first.workTitle, 'Sözler (Güncel)');
+    expect(list2.first.createdAtUtc, t2);
+  });
+
+  test('saved chat sessions cascade on session deletion while saved chat turns survive independently', () async {
+    final t1 = DateTime.utc(2026, 12, 21, 8, 0);
+    final t2 = DateTime.utc(2026, 12, 21, 8, 5);
+    await vault.upsertChatSession(
+      sessionId: 'sess-life',
+      title: 'Sabır ve Şükür Sohbeti',
+      createdAtUtc: t1,
+      updatedAtUtc: t1,
+    );
+    await vault.saveChatTurn(
+      StoredChatTurn(
+        turnId: 'sess-life-0',
+        sessionId: 'sess-life',
+        turnIndex: 0,
+        questionText: 'Zorlukta nasıl sabrederim?',
+        replyText: 'Sabır, elemi büyütmeden bugünün gücüne odaklanmaktır.',
+        answerKind: 'verified_bridge',
+        citedPassageIds: <PassageId>[PassageId('TR-LEM-25-001')],
+        anchorThemeCodes: const <String>['sabr'],
+        anchorUserText: 'Zorlukta nasıl sabrederim?',
+        shownPassageIds: <PassageId>[PassageId('TR-LEM-25-001')],
+        shownCardIds: const <String>[],
+        createdAtUtc: t1,
+      ),
+    );
+
+    // Bookmark whole session & individual turn
+    expect(
+      (await vault.saveChatSessionBookmark(
+        sessionId: 'sess-life',
+        savedAtUtc: t2,
+      ))
+          .isSuccess,
+      isTrue,
+    );
+    expect(
+      (await vault.saveChatTurnBookmark(
+        SavedChatTurn(
+          savedTurnId: 'saved-turn-sess-life-0',
+          sessionId: 'sess-life',
+          turnIndex: 0,
+          sessionTitle: 'Sabır ve Şükür Sohbeti',
+          questionText: 'Zorlukta nasıl sabrederim?',
+          replyText: 'Sabır, elemi büyütmeden bugünün gücüne odaklanmaktır.',
+          citedPassageIds: <PassageId>[PassageId('TR-LEM-25-001')],
+          savedAtUtc: t2,
+        ),
+      ))
+          .isSuccess,
+      isTrue,
+    );
+
+    final savedSessions1 = ((await vault.listSavedChatSessions())
+            as Success<List<SavedChatSession>, DomainFailure>)
+        .value;
+    expect(savedSessions1.length, 1);
+    expect(savedSessions1.first.turnCount, 1);
+    expect(savedSessions1.first.lastMessagePreview, contains('Sabır'));
+
+    // Removing session bookmark keeps chat in history
+    expect((await vault.deleteChatSessionBookmark('sess-life')).isSuccess, isTrue);
+    expect(
+      ((await vault.listSavedChatSessions())
+              as Success<List<SavedChatSession>, DomainFailure>)
+          .value,
+      isEmpty,
+    );
+    expect(
+      ((await vault.loadChatSession('sess-life'))
+              as Success<StoredChatSession?, DomainFailure>)
+          .value,
+      isNotNull,
+    );
+
+    // Re-bookmark session, then delete underlying session -> saved_chat_sessions soft-deleted, saved_chat_turns preserved
+    expect(
+      (await vault.saveChatSessionBookmark(
+        sessionId: 'sess-life',
+        savedAtUtc: t2,
+      ))
+          .isSuccess,
+      isTrue,
+    );
+    expect((await vault.deleteChatSession('sess-life')).isSuccess, isTrue);
+
+    expect(
+      ((await vault.listSavedChatSessions())
+              as Success<List<SavedChatSession>, DomainFailure>)
+          .value,
+      isEmpty,
+    );
+    final savedTurnsAfter = ((await vault.listSavedChatTurns())
+            as Success<List<SavedChatTurn>, DomainFailure>)
+        .value;
+    expect(savedTurnsAfter.length, 1);
+    expect(savedTurnsAfter.first.savedTurnId, 'saved-turn-sess-life-0');
+    expect(savedTurnsAfter.first.citedPassageIds.first.value, 'TR-LEM-25-001');
+
+    // Deleting saved turn explicitly removes it
+    expect(
+      (await vault.deleteSavedChatTurn('saved-turn-sess-life-0')).isSuccess,
+      isTrue,
+    );
+    expect(
+      ((await vault.listSavedChatTurns())
+              as Success<List<SavedChatTurn>, DomainFailure>)
+          .value,
+      isEmpty,
+    );
+  });
 }

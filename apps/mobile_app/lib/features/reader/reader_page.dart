@@ -1,6 +1,7 @@
 import 'package:audio_domain/audio_domain.dart';
 import 'package:core_domain/core_domain.dart';
 import 'package:corpus_domain/corpus_domain.dart';
+import 'package:flutter/foundation.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:vault_domain/vault_domain.dart';
@@ -9,6 +10,7 @@ import '../../services/edge_worker_http_clients.dart';
 import '../../services/passage_plain_turkish_explainer.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/responsive_layout.dart';
+import '../common/bookmark_toggle_button.dart';
 import '../common/plain_turkish_explanation_box.dart';
 import '../feedback/zero_pii_feedback_dialog.dart';
 
@@ -28,6 +30,7 @@ class ReaderPage extends StatefulWidget {
     this.explainer,
     this.isLocalAiReady = false,
     this.feedbackClient,
+    this.vaultRevision,
     this.onVaultChanged,
   });
 
@@ -44,6 +47,7 @@ class ReaderPage extends StatefulWidget {
   final PassagePlainTurkishExplainer? explainer;
   final bool isLocalAiReady;
   final ZeroPiiFeedbackClientPort? feedbackClient;
+  final ValueListenable<int>? vaultRevision;
   final VoidCallback? onVaultChanged;
 
   @override
@@ -63,18 +67,61 @@ class _ReaderPageState extends State<ReaderPage> {
   final Set<String> _loadingExplanations = <String>{};
   final Map<String, PlainTurkishExplanation> _explanations =
       <String, PlainTurkishExplanation>{};
+  Map<String, String> _bookmarkIdByPassageId = <String, String>{};
+  Map<String, String> _savedBookIdByKey = <String, String>{};
 
   @override
   void initState() {
     super.initState();
     _activeLang = widget.initialLangCode.toLowerCase();
+    widget.vaultRevision?.addListener(_loadBookmarkState);
     _loadWorkData(targetPassageId: widget.initialPassageId);
+    _loadBookmarkState();
+  }
+
+  @override
+  void didUpdateWidget(covariant ReaderPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.vaultRevision != widget.vaultRevision) {
+      oldWidget.vaultRevision?.removeListener(_loadBookmarkState);
+      widget.vaultRevision?.addListener(_loadBookmarkState);
+    }
   }
 
   @override
   void dispose() {
+    widget.vaultRevision?.removeListener(_loadBookmarkState);
     _scrollController.dispose();
     super.dispose();
+  }
+
+  static String _bookKey(String workId, String langCode) =>
+      '$workId|${langCode.toLowerCase()}';
+
+  Future<void> _loadBookmarkState() async {
+    final results = await Future.wait<Object>(<Future<Object>>[
+      widget.vaultPort.listBookmarks(),
+      widget.vaultPort.listSavedBooks(),
+    ]);
+    if (!mounted) return;
+    final bmRes = results[0] as Result<List<UserBookmark>, DomainFailure>;
+    final bookRes = results[1] as Result<List<SavedBook>, DomainFailure>;
+    final nextPassages = <String, String>{};
+    if (bmRes case Success<List<UserBookmark>, DomainFailure>(:final value)) {
+      for (final bm in value) {
+        nextPassages[bm.passageId.value] = bm.bookmarkId;
+      }
+    }
+    final nextBooks = <String, String>{};
+    if (bookRes case Success<List<SavedBook>, DomainFailure>(:final value)) {
+      for (final b in value) {
+        nextBooks[_bookKey(b.workId, b.langCode)] = b.bookBookmarkId;
+      }
+    }
+    setState(() {
+      _bookmarkIdByPassageId = nextPassages;
+      _savedBookIdByKey = nextBooks;
+    });
   }
 
   Future<void> _loadWorkData({
@@ -501,7 +548,35 @@ class _ReaderPageState extends State<ReaderPage> {
     );
   }
 
-  Future<void> _saveBookmark(Passage passage) async {
+  void _showSnack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+  }
+
+  Future<void> _togglePassageBookmark(Passage passage) async {
+    final key = passage.id.value;
+    final existingId = _bookmarkIdByPassageId[key];
+    if (existingId != null) {
+      final res = await widget.vaultPort.deleteBookmark(existingId);
+      if (res.isFailure) return;
+      if (mounted) {
+        setState(() {
+          _bookmarkIdByPassageId = Map<String, String>.from(_bookmarkIdByPassageId)
+            ..remove(key);
+        });
+      }
+      widget.onVaultChanged?.call();
+      _showSnack('Kaydedilenlerden kaldırıldı.');
+      return;
+    }
+
     final bookmark = UserBookmark(
       bookmarkId: 'bm-${passage.id.value}',
       passageId: passage.id,
@@ -509,15 +584,55 @@ class _ReaderPageState extends State<ReaderPage> {
       createdAtUtc: DateTime.now().toUtc(),
       label: '${passage.workTitle} · ${passage.chapterPath}',
     );
-    await widget.vaultPort.saveBookmark(bookmark);
+    final res = await widget.vaultPort.saveBookmark(bookmark);
+    if (res.isFailure) return;
+    if (mounted) {
+      setState(() {
+        _bookmarkIdByPassageId = Map<String, String>.from(_bookmarkIdByPassageId)
+          ..[key] = bookmark.bookmarkId;
+      });
+    }
     widget.onVaultChanged?.call();
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Kaydedilenlere eklendi.'),
-        duration: Duration(seconds: 2),
-      ),
+    _showSnack('Kaydedilenlere eklendi.');
+  }
+
+  Future<void> _toggleBookBookmark() async {
+    if (_passages.isEmpty) return;
+    final key = _bookKey(widget.workId, _activeLang);
+    final existingId = _savedBookIdByKey[key];
+    if (existingId != null) {
+      final res = await widget.vaultPort.deleteSavedBook(existingId);
+      if (res.isFailure) return;
+      if (mounted) {
+        setState(() {
+          _savedBookIdByKey = Map<String, String>.from(_savedBookIdByKey)
+            ..remove(key);
+        });
+      }
+      widget.onVaultChanged?.call();
+      _showSnack('Kitap kaydedilenlerden kaldırıldı.');
+      return;
+    }
+
+    final first = _passages.first;
+    final book = SavedBook(
+      bookBookmarkId: 'book-${widget.workId}-$_activeLang',
+      workId: widget.workId,
+      langCode: _activeLang,
+      workTitle: first.workTitle,
+      editionId: first.editionId,
+      createdAtUtc: DateTime.now().toUtc(),
     );
+    final res = await widget.vaultPort.saveBook(book);
+    if (res.isFailure) return;
+    if (mounted) {
+      setState(() {
+        _savedBookIdByKey = Map<String, String>.from(_savedBookIdByKey)
+          ..[key] = book.bookBookmarkId;
+      });
+    }
+    widget.onVaultChanged?.call();
+    _showSnack('Kitap kaydedilenlere eklendi.');
   }
 
   Future<void> _openNotesSheet(Passage passage) {
@@ -596,6 +711,19 @@ class _ReaderPageState extends State<ReaderPage> {
                 ),
               ),
             ),
+          BookmarkToggleButton(
+            key: const Key('reader_bookmark_book_button'),
+            isSaved:
+                _savedBookIdByKey.containsKey(_bookKey(widget.workId, _activeLang)),
+            onPressed: _passages.isEmpty ? null : _toggleBookBookmark,
+            unsavedTooltip: 'Kitabı Kaydet',
+            savedTooltip: 'Kitabı Kayıttan Kaldır',
+            visualDensity: compactActionDensity,
+            constraints: layout.isExtraCompact
+                ? const BoxConstraints(minWidth: 34, minHeight: 34)
+                : null,
+            padding: layout.isExtraCompact ? EdgeInsets.zero : null,
+          ),
           IconButton(
             key: const Key('reader_toc_button'),
             tooltip: 'İçindekiler',
@@ -867,18 +995,19 @@ class _ReaderPageState extends State<ReaderPage> {
                                                   size: 20,
                                                 ),
                                               ),
-                                              IconButton(
+                                              BookmarkToggleButton(
                                                 key: Key(
                                                   'bookmark_${passage.id.value}',
                                                 ),
+                                                isSaved: _bookmarkIdByPassageId
+                                                    .containsKey(
+                                                  passage.id.value,
+                                                ),
                                                 visualDensity:
                                                     compactActionDensity,
-                                                tooltip: 'Kaydet',
                                                 onPressed: () =>
-                                                    _saveBookmark(passage),
-                                                icon: const Icon(
-                                                  Icons.bookmark_add_outlined,
-                                                  size: 20,
+                                                    _togglePassageBookmark(
+                                                  passage,
                                                 ),
                                               ),
                                               IconButton(
