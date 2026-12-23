@@ -1,9 +1,217 @@
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import http from 'node:http';
 
 const MAX_BODY_BYTES = 64 * 1024;
 const ONE_MINUTE_MS = 60 * 1000;
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+
+export const DEFAULT_TTS_MODEL = 'gemini-3.8-flash-tts';
+export const DEFAULT_TTS_VOICE_NAME = 'tr-tr-storyteller-1';
+export const DEFAULT_TTS_STYLE =
+  'Dignified, solemn, deeply moving Turkish religious scholar and preacher (müderris / vaiz) delivering heartfelt spiritual counsel. Slow, measured cadence, rich low baritone gravitas, gentle emotional sincerity, and respectful stillness at pauses.';
+export const MAX_TTS_TEXT_CHARS = 2200;
+
+const OTTOMAN_TTS_ALIASES = Object.freeze([
+  [/ye['’]s/gi, 'yeis'],
+  [/Şuâlar/g, 'Şualar'],
+  [/şuâlar/g, 'şualar'],
+  [/Lâhika/g, 'Lahika'],
+  [/lâhika/g, 'lahika'],
+  [/İhlâs/g, 'İhlas'],
+  [/ihlâs/g, 'ihlas'],
+  [/kâinat/gi, (m) => (m[0] === 'K' ? 'Kainat' : 'kainat')],
+  [/hakîkat/gi, (m) => (m[0] === 'H' ? 'Hakikat' : 'hakikat')],
+  [/âlem/gi, (m) => (m[0] === 'Â' ? 'Alem' : 'alem')],
+  [/duâ/gi, (m) => (m[0] === 'D' ? 'Dua' : 'dua')],
+]);
+
+const CITATION_ID_TAG_REGEX = /[ \t]*\[(?:TR|AR|EN|SYN)-[A-Z0-9-]+\]/g;
+
+export function prepareTtsTranscript(rawText) {
+  let text = String(rawText ?? '').replace(/\r\n/g, '\n');
+  if (!text.trim()) return '';
+
+  text = text.replace(CITATION_ID_TAG_REGEX, '');
+  // Strip basic markdown formatting without eating paragraph newlines
+  text = text
+    .replace(/^[ \t]*#{1,6}[ \t]+/gm, '')
+    .replace(/^[ \t]*[-*•][ \t]+/gm, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*/g, '')
+    .replace(/__/g, '');
+
+  for (const [pattern, replacement] of OTTOMAN_TTS_ALIASES) {
+    text = text.replace(pattern, replacement);
+  }
+
+  text = text
+    .replace(/\n\s*\n+/g, ' <short pause> ')
+    .replace(/\n+/g, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/(?:\s*<short pause>\s*)+/g, ' <short pause> ')
+    .trim();
+
+  if (text.startsWith('<short pause>')) {
+    text = text.slice('<short pause>'.length).trim();
+  }
+  if (text.endsWith('<short pause>')) {
+    text = text.slice(0, -'<short pause>'.length).trim();
+  }
+  return text;
+}
+
+export function isRiffWavBuffer(buf) {
+  return (
+    Buffer.isBuffer(buf) &&
+    buf.length >= 12 &&
+    buf[0] === 0x52 && // R
+    buf[1] === 0x49 && // I
+    buf[2] === 0x46 && // F
+    buf[3] === 0x46 && // F
+    buf[8] === 0x57 && // W
+    buf[9] === 0x41 && // A
+    buf[10] === 0x56 && // V
+    buf[11] === 0x45 // E
+  );
+}
+
+export function parseSampleRateFromMime(mimeType, fallback = 24000) {
+  const match = String(mimeType ?? '').match(/rate=(\d+)/i);
+  if (!match) return fallback;
+  const rate = Number.parseInt(match[1], 10);
+  if (!Number.isFinite(rate) || rate < 8000 || rate > 96000) return fallback;
+  return rate;
+}
+
+export function wrapPcm16AsWavBuffer(pcmBuf, sampleRate = 24000, channels = 1) {
+  const dataLen = pcmBuf.length;
+  const header = Buffer.alloc(44);
+  const byteRate = sampleRate * channels * 2;
+  const blockAlign = channels * 2;
+
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + dataLen, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16); // PCM chunk size
+  header.writeUInt16LE(1, 20); // AudioFormat = PCM
+  header.writeUInt16LE(channels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(16, 34); // BitsPerSample
+  header.write('data', 36);
+  header.writeUInt32LE(dataLen, 40);
+
+  return Buffer.concat([header, pcmBuf]);
+}
+
+export async function transcodeAudioToMp3(
+  rawBuffer,
+  mimeType = 'audio/wav',
+  { ffmpegBin = 'ffmpeg', timeoutMs = 15_000 } = {},
+) {
+  const inputIsWav = isRiffWavBuffer(rawBuffer);
+  const sampleRate = parseSampleRateFromMime(mimeType, 24000);
+  const wavFallback = () => ({
+    buffer: inputIsWav
+      ? rawBuffer
+      : wrapPcm16AsWavBuffer(rawBuffer, sampleRate, 1),
+    contentType: 'audio/wav',
+  });
+
+  const args = inputIsWav
+    ? [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-f',
+        'wav',
+        '-i',
+        'pipe:0',
+        '-ac',
+        '1',
+        '-b:a',
+        '64k',
+        '-f',
+        'mp3',
+        'pipe:1',
+      ]
+    : [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-f',
+        's16le',
+        '-ar',
+        String(sampleRate),
+        '-ac',
+        '1',
+        '-i',
+        'pipe:0',
+        '-ac',
+        '1',
+        '-b:a',
+        '64k',
+        '-f',
+        'mp3',
+        'pipe:1',
+      ];
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+
+    let child;
+    try {
+      child = spawn(ffmpegBin, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    } catch {
+      finish(wavFallback());
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // Ignore kill failures
+      }
+      finish(wavFallback());
+    }, timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
+
+    const stdoutChunks = [];
+    child.stdout.on('data', (chunk) => stdoutChunks.push(chunk));
+    child.stderr.on('data', () => {
+      // Drain stderr to avoid backpressure hangs
+    });
+    child.on('error', () => finish(wavFallback()));
+    child.stdin.on('error', () => {
+      // Ignore EPIPE when ffmpeg exits early
+    });
+    child.on('close', (code) => {
+      if (code === 0 && stdoutChunks.length > 0) {
+        finish({
+          buffer: Buffer.concat(stdoutChunks),
+          contentType: 'audio/mpeg',
+        });
+        return;
+      }
+      finish(wavFallback());
+    });
+
+    child.stdin.end(rawBuffer);
+  });
+}
 
 const RETRYABLE_UPSTREAM_STATUSES = new Set([400, 403, 404, 429, 500, 502, 503, 504]);
 
@@ -106,7 +314,25 @@ export function createGlobalQuotaGuard({
   maxEgressBytesPerDay = 10 * 1024 * 1024,
   maxConcurrent = 4,
   nowFn = () => Date.now(),
+  messages = null,
 } = {}) {
+  const msg = {
+    concurrent:
+      messages?.concurrent ??
+      'Bulut servisi şu an yoğun, lütfen birkaç saniye sonra tekrar dene.',
+    rpm:
+      messages?.rpm ??
+      'Dakikalık ücretsiz bulut kotasına ulaşıldı. Lütfen bir dakika bekleyip tekrar dene.',
+    dailyRequest:
+      messages?.dailyRequest ??
+      'Günlük ücretsiz bulut istek kotası doldu. Ücret oluşmaması için istekler durduruldu; Ayarlar’dan kendi ChatGPT hesabını bağlayarak devam edebilirsin.',
+    dailyCpu:
+      messages?.dailyCpu ??
+      'Günlük ücretsiz bulut işlem kotası doldu. Ücret oluşmaması için istekler durduruldu; Ayarlar’dan kendi ChatGPT hesabını bağlayarak devam edebilirsin.',
+    dailyEgress:
+      messages?.dailyEgress ??
+      'Günlük ücretsiz bulut veri kotası doldu. Ücret oluşmaması için istekler durduruldu; Ayarlar’dan kendi ChatGPT hesabını bağlayarak devam edebilirsin.',
+  };
   let activeDayUtc = '';
   let dayRequests = 0;
   let dayActiveSeconds = 0;
@@ -134,38 +360,35 @@ export function createGlobalQuotaGuard({
       return {
         allowed: false,
         reason: 'global_concurrency_limit',
-        message: 'Bulut servisi şu an yoğun, lütfen birkaç saniye sonra tekrar dene.',
+        message: msg.concurrent,
       };
     }
     if (minuteTimestamps.length >= maxPerMinute) {
       return {
         allowed: false,
         reason: 'global_rpm_limit',
-        message: 'Dakikalık ücretsiz bulut kotasına ulaşıldı. Lütfen bir dakika bekleyip tekrar dene.',
+        message: msg.rpm,
       };
     }
     if (dayRequests >= maxPerDay) {
       return {
         allowed: false,
         reason: 'global_daily_request_limit',
-        message:
-          'Günlük ücretsiz bulut istek kotası doldu. Ücret oluşmaması için istekler durduruldu; Ayarlar’dan kendi ChatGPT hesabını bağlayarak devam edebilirsin.',
+        message: msg.dailyRequest,
       };
     }
     if (dayActiveSeconds >= maxActiveSecondsPerDay) {
       return {
         allowed: false,
         reason: 'global_daily_cpu_limit',
-        message:
-          'Günlük ücretsiz bulut işlem kotası doldu. Ücret oluşmaması için istekler durduruldu; Ayarlar’dan kendi ChatGPT hesabını bağlayarak devam edebilirsin.',
+        message: msg.dailyCpu,
       };
     }
     if (dayEgressBytes >= maxEgressBytesPerDay) {
       return {
         allowed: false,
         reason: 'global_daily_egress_limit',
-        message:
-          'Günlük ücretsiz bulut veri kotası doldu. Ücret oluşmaması için istekler durduruldu; Ayarlar’dan kendi ChatGPT hesabını bağlayarak devam edebilirsin.',
+        message: msg.dailyEgress,
       };
     }
 
@@ -324,11 +547,35 @@ function extractCandidateText(payload) {
   return extractCandidateDelta(payload).trim();
 }
 
+function extractInlineAudioPart(payload) {
+  const candidates = payload?.candidates;
+  if (!Array.isArray(candidates) || candidates.length === 0) return null;
+  const parts = candidates[0]?.content?.parts;
+  if (!Array.isArray(parts)) return null;
+  for (const part of parts) {
+    const inline = part?.inlineData ?? part?.inline_data;
+    if (inline && typeof inline.data === 'string' && inline.data.length > 0) {
+      return {
+        data: inline.data,
+        mimeType: String(inline.mimeType ?? inline.mime_type ?? 'audio/L16;rate=24000'),
+      };
+    }
+  }
+  return null;
+}
+
 export function createRateLimiter({
   burstPerMinute = 15,
   dailyLimitPerClient = 120,
   nowFn = () => Date.now(),
+  messages = null,
 } = {}) {
+  const dailyMessage =
+    messages?.daily ??
+    'Günlük ücretsiz sohbet limitine ulaştın. İstersen Ayarlar’dan kendi ChatGPT hesabını bağlayarak devam edebilirsin.';
+  const burstMessage =
+    messages?.burst ??
+    'Çok sık mesaj gönderildi. Lütfen birkaç saniye bekleyip tekrar dene.';
   const buckets = new Map();
 
   return function check(clientKey) {
@@ -346,8 +593,7 @@ export function createRateLimiter({
       return {
         allowed: false,
         reason: 'daily_limit',
-        message:
-          'Günlük ücretsiz sohbet limitine ulaştın. İstersen Ayarlar’dan kendi ChatGPT hesabını bağlayarak devam edebilirsin.',
+        message: dailyMessage,
       };
     }
 
@@ -360,7 +606,7 @@ export function createRateLimiter({
       return {
         allowed: false,
         reason: 'burst_limit',
-        message: 'Çok sık mesaj gönderildi. Lütfen birkaç saniye bekleyip tekrar dene.',
+        message: burstMessage,
       };
     }
 
@@ -395,6 +641,23 @@ function buildVertexUrl(projectId, location, model, { stream = false } = {}) {
 function buildGeminiApiUrl(model, { stream = false } = {}) {
   const suffix = stream ? ':streamGenerateContent?alt=sse' : ':generateContent';
   return `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}${suffix}`;
+}
+
+function buildGeminiApiTtsUrl(model) {
+  return `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+}
+
+function buildVertexTtsUrl(projectId, location, model) {
+  const host =
+    location === 'global'
+      ? 'aiplatform.googleapis.com'
+      : `${location}-aiplatform.googleapis.com`;
+  return (
+    `https://${host}/v1beta1/` +
+    `projects/${encodeURIComponent(projectId)}/` +
+    `locations/${encodeURIComponent(location)}/` +
+    `publishers/google/models/${encodeURIComponent(model)}:generateContent`
+  );
 }
 
 async function* iterateUpstreamSsePayloads(upstream) {
@@ -514,6 +777,19 @@ export function createProxyServer({
   globalMaxActiveSecondsPerDay = Number(process.env.GLOBAL_MAX_ACTIVE_SECONDS_PER_DAY ?? 3600),
   globalMaxEgressMbPerDay = Number(process.env.GLOBAL_MAX_EGRESS_MB_PER_DAY ?? 10),
   globalMaxConcurrent = Number(process.env.GLOBAL_MAX_CONCURRENT_REQUESTS ?? 4),
+  ttsModel = process.env.TTS_MODEL ?? DEFAULT_TTS_MODEL,
+  ttsVoiceName = process.env.TTS_VOICE_NAME ?? DEFAULT_TTS_VOICE_NAME,
+  ttsStyle = process.env.TTS_STYLE ?? DEFAULT_TTS_STYLE,
+  ttsUseVertex = String(process.env.TTS_USE_VERTEX ?? 'false').trim().toLowerCase() === 'true',
+  ttsTimeoutMs = Number(process.env.TTS_TIMEOUT_MS ?? 35_000),
+  ttsBurstPerMinute = Number(process.env.TTS_BURST_PER_MINUTE ?? 4),
+  ttsDailyLimitPerClient = Number(process.env.TTS_DAILY_LIMIT_PER_CLIENT ?? 25),
+  ttsGlobalMaxPerMinute = Number(process.env.TTS_GLOBAL_MAX_REQUESTS_PER_MINUTE ?? 6),
+  ttsGlobalMaxPerDay = Number(process.env.TTS_GLOBAL_MAX_REQUESTS_PER_DAY ?? 200),
+  ttsGlobalMaxActiveSecondsPerDay = Number(process.env.TTS_GLOBAL_MAX_ACTIVE_SECONDS_PER_DAY ?? 3600),
+  ttsGlobalMaxEgressMbPerDay = Number(process.env.TTS_GLOBAL_MAX_EGRESS_MB_PER_DAY ?? 60),
+  ttsGlobalMaxConcurrent = Number(process.env.TTS_GLOBAL_MAX_CONCURRENT_REQUESTS ?? 3),
+  transcodeAudio = transcodeAudioToMp3,
   fetchImpl = fetch,
   getAccessToken = createMetadataTokenProvider(fetchImpl),
   nowFn = () => Date.now(),
@@ -531,8 +807,35 @@ export function createProxyServer({
     maxConcurrent: globalMaxConcurrent,
     nowFn,
   });
+  const ttsQuotaExhaustedMsg =
+    "Günlük ücretsiz seslendirme kotası doldu. Ayarlar'dan kendi Gemini API anahtarını bağlayarak devam edebilirsin.";
+  const checkTtsRateLimit = createRateLimiter({
+    burstPerMinute: ttsBurstPerMinute,
+    dailyLimitPerClient: ttsDailyLimitPerClient,
+    nowFn,
+    messages: {
+      daily: ttsQuotaExhaustedMsg,
+      burst: 'Çok sık seslendirme isteği gönderildi. Lütfen birkaç saniye bekleyip tekrar dene.',
+    },
+  });
+  const ttsGlobalGuard = createGlobalQuotaGuard({
+    maxPerMinute: ttsGlobalMaxPerMinute,
+    maxPerDay: ttsGlobalMaxPerDay,
+    maxActiveSecondsPerDay: ttsGlobalMaxActiveSecondsPerDay,
+    maxEgressBytesPerDay: ttsGlobalMaxEgressMbPerDay * 1024 * 1024,
+    maxConcurrent: ttsGlobalMaxConcurrent,
+    nowFn,
+    messages: {
+      concurrent: 'Seslendirme servisi şu an yoğun, lütfen birkaç saniye sonra tekrar dene.',
+      rpm: 'Dakikalık ücretsiz seslendirme kotasına ulaşıldı. Lütfen bir dakika bekleyip tekrar dene.',
+      dailyRequest: ttsQuotaExhaustedMsg,
+      dailyCpu: ttsQuotaExhaustedMsg,
+      dailyEgress: ttsQuotaExhaustedMsg,
+    },
+  });
   const useGeminiApi = geminiApiKey.trim().length > 0;
   const cleanGeminiKey = geminiApiKey.trim();
+  const useVertexForTts = ttsUseVertex || (!useGeminiApi && allowPaidVertex);
 
   function buildUpstreamRequestBody({
     targetCfg,
@@ -672,8 +975,231 @@ export function createProxyServer({
         streaming: true,
         paidVertexBlocked: !allowPaidVertex,
         guards: globalGuard.snapshot(),
+        tts: {
+          enabled:
+            useGeminiApi ||
+            (ttsUseVertex && Boolean(vertexProjectId)) ||
+            allowPaidVertex,
+          provider: useVertexForTts ? 'vertex-ai' : 'gemini-api',
+          voice: ttsVoiceName,
+          guards: ttsGlobalGuard.snapshot(),
+        },
       });
       return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/v1/tts') {
+      if (proxyAppToken.length > 0) {
+        const provided = String(req.headers['x-nurai-app-token'] ?? '').trim();
+        if (!constantTimeEquals(proxyAppToken, provided)) {
+          sendJson(res, 401, {
+            error: 'unauthorized',
+            message: 'Uygulama doğrulaması başarısız.',
+          });
+          return;
+        }
+      }
+
+      if (!useGeminiApi && !useVertexForTts) {
+        sendJson(res, 503, {
+          error: 'paid_vertex_blocked',
+          message:
+            'Ücretli Vertex AI güvenlik nedeniyle kapalıdır; yalnızca ücretsiz Gemini API kotası kullanılabilir.',
+        });
+        return;
+      }
+
+      if (useVertexForTts && !vertexProjectId) {
+        sendJson(res, 500, {
+          error: 'missing_backend_config',
+          message: 'Seslendirme servisi henüz yapılandırılmadı.',
+        });
+        return;
+      }
+
+      const clientKey = extractClientKey(req);
+      const ttsLimit = checkTtsRateLimit(clientKey);
+      if (!ttsLimit.allowed) {
+        sendJson(res, 429, {
+          error: ttsLimit.reason,
+          message: ttsLimit.message,
+        });
+        return;
+      }
+
+      const ttsLease = ttsGlobalGuard.begin();
+      if (!ttsLease.allowed) {
+        sendJson(res, 429, {
+          error: ttsLease.reason,
+          message: ttsLease.message,
+        });
+        return;
+      }
+
+      const ttsStartMs = nowFn();
+      let ttsEgressBytes = 0;
+
+      try {
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          const status = err?.statusCode ?? 400;
+          ttsEgressBytes = sendJson(res, status, {
+            error: err?.message ?? 'invalid_request',
+            message:
+              status === 413
+                ? 'İstek boyutu sınırı aşıldı.'
+                : 'Geçersiz JSON isteği.',
+          });
+          return;
+        }
+
+        const rawText = typeof body.text === 'string' ? body.text.trim() : '';
+        if (!rawText) {
+          ttsEgressBytes = sendJson(res, 400, {
+            error: 'missing_text',
+            message: 'Seslendirilecek metin boş olamaz.',
+          });
+          return;
+        }
+        if (rawText.length > MAX_TTS_TEXT_CHARS) {
+          ttsEgressBytes = sendJson(res, 400, {
+            error: 'text_too_long',
+            message: `Seslendirme metni en fazla ${MAX_TTS_TEXT_CHARS} karakter olabilir.`,
+          });
+          return;
+        }
+
+        const normalizedText = prepareTtsTranscript(rawText);
+        if (!normalizedText) {
+          ttsEgressBytes = sendJson(res, 400, {
+            error: 'empty_transcript',
+            message: 'Seslendirilecek geçerli metin bulunamadı.',
+          });
+          return;
+        }
+
+        const ttsPayload = {
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: normalizedText,
+                  speechMetadata: { style: ttsStyle },
+                },
+              ],
+            },
+          ],
+          generationConfig: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: ttsVoiceName },
+              },
+            },
+          },
+        };
+
+        const controller = new AbortController();
+        const timer = setTimeout(
+          () => controller.abort(new Error(`tts_timeout_${ttsTimeoutMs}ms`)),
+          ttsTimeoutMs,
+        );
+        if (typeof timer.unref === 'function') timer.unref();
+
+        let upstream;
+        try {
+          if (useVertexForTts) {
+            const accessToken = await getAccessToken();
+            upstream = await fetchImpl(
+              buildVertexTtsUrl(vertexProjectId, vertexLocation, ttsModel),
+              {
+                method: 'POST',
+                headers: {
+                  authorization: `Bearer ${accessToken}`,
+                  'content-type': 'application/json',
+                },
+                body: JSON.stringify(ttsPayload),
+                signal: controller.signal,
+              },
+            );
+          } else {
+            upstream = await fetchImpl(buildGeminiApiTtsUrl(ttsModel), {
+              method: 'POST',
+              headers: {
+                'x-goog-api-key': cleanGeminiKey,
+                'content-type': 'application/json',
+              },
+              body: JSON.stringify(ttsPayload),
+              signal: controller.signal,
+            });
+          }
+        } catch (err) {
+          ttsEgressBytes = sendJson(res, 502, {
+            error: 'tts_proxy_failure',
+            message: 'Seslendirme servisine şu an ulaşılamıyor.',
+            detail: String(err?.message ?? '').slice(0, 160),
+          });
+          return;
+        } finally {
+          clearTimeout(timer);
+        }
+
+        if (!upstream.ok) {
+          const errText = await upstream.text().catch(() => '');
+          ttsEgressBytes = sendJson(res, upstream.status === 429 ? 429 : 502, {
+            error: 'tts_upstream_error',
+            status: upstream.status,
+            message:
+              upstream.status === 429
+                ? ttsQuotaExhaustedMsg
+                : `Seslendirme üretilemedi (HTTP ${upstream.status}).`,
+            detail: errText.slice(0, 240),
+          });
+          return;
+        }
+
+        const data = await upstream.json();
+        const audioPart = extractInlineAudioPart(data);
+        if (!audioPart) {
+          ttsEgressBytes = sendJson(res, 502, {
+            error: 'tts_empty_audio',
+            message: 'Seslendirme servisi boş ses döndürdü.',
+          });
+          return;
+        }
+
+        const rawAudioBuffer = Buffer.from(audioPart.data, 'base64');
+        if (rawAudioBuffer.length === 0) {
+          ttsEgressBytes = sendJson(res, 502, {
+            error: 'tts_empty_audio',
+            message: 'Seslendirme verisi boş döndü.',
+          });
+          return;
+        }
+
+        const transcoded = await transcodeAudio(
+          rawAudioBuffer,
+          audioPart.mimeType,
+        );
+        const outBuffer = transcoded.buffer;
+        ttsEgressBytes = outBuffer.length;
+        res.writeHead(200, {
+          'content-type': transcoded.contentType,
+          'content-length': outBuffer.length,
+          'cache-control': 'private, max-age=86400',
+          'x-nurai-tts-voice': ttsVoiceName,
+        });
+        res.end(outBuffer);
+        return;
+      } finally {
+        ttsLease.finish({
+          activeSeconds: Math.max(0, (nowFn() - ttsStartMs) / 1000),
+          egressBytes: ttsEgressBytes,
+        });
+      }
     }
 
     const isStreamRoute = req.method === 'POST' && url.pathname === '/v1/stream';
