@@ -9,6 +9,7 @@ import {
   MAX_TTS_TEXT_CHARS,
   createInMemoryAudioCache,
   createProxyServer,
+  createStreamingMp3Transcoder,
   prepareTtsTranscript,
   transcodeAudioToMp3,
   wrapPcm16AsWavBuffer,
@@ -993,6 +994,7 @@ test('createInMemoryAudioCache enforces LRU eviction and TTL expiry', () => {
 test('POST /v1/tts/stream pipes SSE PCM chunks to live 40k MP3 and serves 2nd identical request from RAM cache', async () => {
   let upstreamCalls = 0;
   let seenUrl = '';
+  let seenTranscoderOpts = null;
   const pcmHalfSec = Buffer.alloc(24000 * 2 * 0.5, 0);
   const chunkA = pcmHalfSec.subarray(0, pcmHalfSec.length / 2);
   const chunkB = pcmHalfSec.subarray(pcmHalfSec.length / 2);
@@ -1032,11 +1034,27 @@ test('POST /v1/tts/stream pipes SSE PCM chunks to live 40k MP3 and serves 2nd id
     });
   };
 
+  // Use a deterministic streaming transcoder in CI (works whether or not ffmpeg is on PATH)
+  const deterministicTranscoder = (opts) => {
+    seenTranscoderOpts = opts;
+    return {
+      write(chunk) {
+        opts.onChunk(Buffer.concat([Buffer.from('ID3'), chunk.subarray(0, 12)]));
+        return true;
+      },
+      async end() {
+        return true;
+      },
+      kill() {},
+    };
+  };
+
   await withServer(
     {
       geminiApiKey: 'AIza-stream-tts',
       proxyAppToken: 'stream-tok',
       fetchImpl: fakeFetch,
+      createStreamingTranscoder: deterministicTranscoder,
     },
     async (baseUrl) => {
       const h0 = await (await fetch(`${baseUrl}/health`)).json();
@@ -1057,7 +1075,10 @@ test('POST /v1/tts/stream pipes SSE PCM chunks to live 40k MP3 and serves 2nd id
       assert.equal(r1.headers.get('x-nurai-tts-cache'), 'miss');
       assert.equal(r1.headers.get('x-nurai-tts-voice'), DEFAULT_TTS_VOICE_NAME);
       const bytes1 = Buffer.from(await r1.arrayBuffer());
-      assert.equal(bytes1.length > 0, true);
+      assert.equal(bytes1.length, 30);
+      assert.equal(seenTranscoderOpts?.bitrate, DEFAULT_TTS_MP3_BITRATE);
+      assert.equal(seenTranscoderOpts?.sampleRate, 24000);
+      assert.equal(seenTranscoderOpts?.inputIsWav, false);
       assert.equal(
         seenUrl,
         `https://generativelanguage.googleapis.com/v1beta/models/${DEFAULT_TTS_MODEL}:streamGenerateContent?alt=sse`,
@@ -1085,6 +1106,50 @@ test('POST /v1/tts/stream pipes SSE PCM chunks to live 40k MP3 and serves 2nd id
       assert.equal(h1.tts.cache.entries, 1);
     },
   );
+
+  // Verify missing ffmpeg binary yields HTTP 502 JSON instead of an empty 200 OK stream.
+  await withServer(
+    {
+      geminiApiKey: 'AIza-stream-tts',
+      proxyAppToken: 'stream-tok',
+      fetchImpl: fakeFetch,
+      createStreamingTranscoder: (opts) =>
+        createStreamingMp3Transcoder({ ...opts, ffmpegBin: 'nonexistent-ffmpeg-binary-test' }),
+    },
+    async (baseUrl) => {
+      const rFail = await fetch(`${baseUrl}/v1/tts/stream`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-nurai-app-token': 'stream-tok',
+          'x-nurai-device-id': 'dev-stream-fail',
+        },
+        body: JSON.stringify({ text: 'Eksik ffmpeg testi.' }),
+      });
+      assert.equal(rFail.status, 502);
+      const errJson = await rFail.json();
+      assert.equal(errJson.error, 'tts_transcoder_unavailable');
+    },
+  );
+});
+
+test('createStreamingMp3Transcoder emits live 40k MP3 chunks when ffmpeg is available', async () => {
+  const chunks = [];
+  const transcoder = createStreamingMp3Transcoder({
+    inputIsWav: false,
+    sampleRate: 24000,
+    bitrate: DEFAULT_TTS_MP3_BITRATE,
+    onChunk: (c) => chunks.push(c),
+  });
+  transcoder.write(Buffer.alloc(24000 * 2 * 0.25, 0));
+  const ok = await transcoder.end();
+  if (ok) {
+    const out = Buffer.concat(chunks);
+    assert.equal(out.length > 0, true);
+    const isId3OrFrameSync =
+      out.subarray(0, 3).toString('ascii') === 'ID3' || (out[0] === 0xff && (out[1] & 0xe0) === 0xe0);
+    assert.equal(isId3OrFrameSync, true);
+  }
 });
 
 test('POST /v1/tts/stream aborts upstream, kills transcoder, skips RAM cache on early client disconnect, and maps pre-header errors', async () => {

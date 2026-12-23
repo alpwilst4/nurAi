@@ -1475,8 +1475,7 @@ export function createProxyServer({
               const rawChunk = Buffer.from(audioPart.data, 'base64');
               if (rawChunk.length === 0) continue;
 
-              if (!headersSent) {
-                clearTimeout(firstChunkTimer);
+              if (!activeTranscoder) {
                 const inputIsWav = isRiffWavBuffer(rawChunk);
                 const sampleRate = parseSampleRateFromMime(audioPart.mimeType, 24000);
                 activeTranscoder = createStreamingTranscoder({
@@ -1484,7 +1483,26 @@ export function createProxyServer({
                   sampleRate,
                   bitrate: resolvedTtsBitrate,
                   onChunk: (mp3Chunk) => {
-                    if (clientClosed || res.writableEnded) return;
+                    if (clientClosed || res.writableEnded || !mp3Chunk || mp3Chunk.length === 0) {
+                      return;
+                    }
+                    if (!headersSent) {
+                      clearTimeout(firstChunkTimer);
+                      req.socket?.setNoDelay?.(true);
+                      res.socket?.setNoDelay?.(true);
+                      res.writeHead(200, {
+                        'content-type': 'audio/mpeg',
+                        'content-encoding': 'identity',
+                        'cache-control': 'no-store',
+                        'x-accel-buffering': 'no',
+                        'x-nurai-tts-cache': 'miss',
+                        'x-nurai-tts-voice': ttsVoiceName,
+                      });
+                      if (typeof res.flushHeaders === 'function') {
+                        res.flushHeaders();
+                      }
+                      headersSent = true;
+                    }
                     ttsEgressBytes += mp3Chunk.length;
                     res.write(mp3Chunk);
                     if (!cacheOverflow) {
@@ -1498,37 +1516,33 @@ export function createProxyServer({
                     }
                   },
                 });
-
-                req.socket?.setNoDelay?.(true);
-                res.socket?.setNoDelay?.(true);
-                res.writeHead(200, {
-                  'content-type': 'audio/mpeg',
-                  'content-encoding': 'identity',
-                  'cache-control': 'no-store',
-                  'x-accel-buffering': 'no',
-                  'x-nurai-tts-cache': 'miss',
-                  'x-nurai-tts-voice': ttsVoiceName,
-                });
-                if (typeof res.flushHeaders === 'function') {
-                  res.flushHeaders();
-                }
-                headersSent = true;
               }
 
-              activeTranscoder?.write(rawChunk);
+              activeTranscoder.write(rawChunk);
             }
 
-            if (headersSent) {
+            if (activeTranscoder) {
               if (clientClosed) {
-                activeTranscoder?.kill();
+                activeTranscoder.kill();
                 return;
               }
               const ok = await activeTranscoder.end();
-              if (!clientClosed && !res.writableEnded) {
-                res.end();
+              if (headersSent) {
+                if (!clientClosed && !res.writableEnded) {
+                  res.end();
+                }
+                if (ok && !clientClosed && !cacheOverflow && cacheChunks.length > 0) {
+                  ttsRamCache.set(cacheKey, Buffer.concat(cacheChunks), 'audio/mpeg');
+                }
+                return;
               }
-              if (ok && !clientClosed && !cacheOverflow && cacheChunks.length > 0) {
-                ttsRamCache.set(cacheKey, Buffer.concat(cacheChunks), 'audio/mpeg');
+              if (!clientClosed) {
+                ttsEgressBytes = sendJson(res, 502, {
+                  error: ok ? 'tts_empty_audio' : 'tts_transcoder_unavailable',
+                  message: ok
+                    ? 'Seslendirme servisi boş ses döndürdü.'
+                    : 'Seslendirme dönüştürücüsü şu an kullanılamıyor.',
+                });
               }
               return;
             }
