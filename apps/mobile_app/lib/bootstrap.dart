@@ -21,6 +21,7 @@ import 'package:vault_domain/vault_domain.dart';
 
 import 'services/ai_provider_config.dart';
 import 'services/app_endpoints_config.dart';
+import 'services/bubble_tts_service.dart';
 import 'services/chatgpt_oauth_service.dart';
 import 'services/cloud_inference_adapters.dart';
 import 'services/edge_worker_http_clients.dart';
@@ -97,6 +98,9 @@ final class MobileBootstrap {
     LearningProgressPort? learningProgressOverride,
     CuratedQuestionBankPort? curatedQuestionBankOverride,
     LocalNotificationSchedulerPort? notificationSchedulerOverride,
+    BubbleTtsController? bubbleTtsControllerOverride,
+    BubbleTtsAudioEnginePort? bubbleTtsEngineOverride,
+    Directory? bubbleTtsCacheDirOverride,
     ClockPort? clockOverride,
   }) {
     final locator = GetIt.asNewInstance();
@@ -151,11 +155,27 @@ final class MobileBootstrap {
       clockOverride: clockOverride,
     );
 
+    final bubbleTtsCacheDir = bubbleTtsCacheDirOverride ??
+        Directory(
+          '${Directory.systemTemp.path}${Platform.pathSeparator}nurai_bubble_tts',
+        );
+    final bubbleTtsController = bubbleTtsControllerOverride ??
+        BubbleTtsController(
+          synthesizer: GeminiBubbleTtsSynthesizer(
+            cache: BubbleTtsAudioCache(directory: bubbleTtsCacheDir),
+            endpoints: endpoints,
+            providerController: providerController,
+          ),
+          engine: bubbleTtsEngineOverride ?? SimulatedBubbleTtsEngine(),
+          kulliyatAudioPort: locator<AudioPlaybackPort>(),
+        );
+
     locator
       ..registerSingleton<AppEndpointsConfig>(endpoints)
       ..registerSingleton<AiProviderController>(providerController)
       ..registerSingleton<ChatGptOAuthService>(oauthService)
       ..registerSingleton<SwitchableInferenceEngine>(switchableEngine)
+      ..registerSingleton<BubbleTtsController>(bubbleTtsController)
       ..registerSingleton<PassagePlainTurkishExplainer>(
         PassagePlainTurkishExplainer(
           inferenceEngine: switchableEngine,
@@ -220,6 +240,7 @@ final class MobileBootstrap {
     OnDeviceSpeechInputPort? speechInputOverride,
     CuratedQuestionBankPort? curatedQuestionBankOverride,
     LocalNotificationSchedulerPort? notificationSchedulerOverride,
+    BubbleTtsController? bubbleTtsControllerOverride,
   }) async {
     final endpoints = endpointsConfig ?? AppEndpointsConfig.fromEnvironment();
     final telemetry =
@@ -364,6 +385,12 @@ final class MobileBootstrap {
       learningProgressOverride: learningRepo,
       curatedQuestionBankOverride: resolvedQuestionBank,
       notificationSchedulerOverride: notificationSchedulerOverride,
+      bubbleTtsControllerOverride: bubbleTtsControllerOverride,
+      bubbleTtsEngineOverride:
+          bubbleTtsControllerOverride == null ? JustAudioBubbleTtsEngine() : null,
+      bubbleTtsCacheDirOverride: Directory(
+        '${resolvedAudioCacheDir.path}${Platform.pathSeparator}bubble_tts',
+      ),
       telemetryOverride: telemetry,
       speechInputOverride: speechInputOverride,
       feedbackClientOverride: HttpZeroPiiFeedbackClient(

@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createProxyServer } from '../src/proxy.mjs';
+import {
+  DEFAULT_TTS_MODEL,
+  DEFAULT_TTS_STYLE,
+  DEFAULT_TTS_VOICE_NAME,
+  MAX_TTS_TEXT_CHARS,
+  createProxyServer,
+  prepareTtsTranscript,
+  transcodeAudioToMp3,
+  wrapPcm16AsWavBuffer,
+} from '../src/proxy.mjs';
 
 async function withServer(options, fn) {
   const server = createProxyServer(options);
@@ -645,4 +654,312 @@ test('POST /v1/stream enforces auth, paid_vertex_blocked, and releases concurren
       assert.equal(upstreamAborted, true);
     },
   );
+});
+
+test('prepareTtsTranscript strips citation tags and markdown, applies Ottoman aliases, and pauses between paragraphs', () => {
+  const input =
+    "## **Kardeşim** [TR-SOZ-001-P001], ye's içinde kalma!\n\n" +
+    '- *Şuâlar*, *Lâhika* ve **İhlâs** risaleleri kâinat hakîkatini ve duâ âlemini anlatır [SYN-01].\n\n';
+  const out = prepareTtsTranscript(input);
+  assert.equal(out.includes('TR-SOZ-001-P001'), false);
+  assert.equal(out.includes('SYN-01'), false);
+  assert.equal(out.includes('**'), false);
+  assert.equal(out.includes('##'), false);
+  assert.equal(out.includes('yeis'), true);
+  assert.equal(out.includes('Şualar'), true);
+  assert.equal(out.includes('Lahika'), true);
+  assert.equal(out.includes('İhlas'), true);
+  assert.equal(out.includes('kainat'), true);
+  assert.equal(out.includes('hakikatini'), true);
+  assert.equal(out.includes('dua'), true);
+  assert.equal(out.includes('alemini'), true);
+  assert.equal(out.includes('<short pause>'), true);
+  assert.equal(out.endsWith('<short pause>'), false);
+});
+
+test('POST /v1/tts validates auth/body, calls Gemini v1beta with winning #06 voice and style, and returns audio/mpeg', async () => {
+  const seen = [];
+  const fakeWav = wrapPcm16AsWavBuffer(Buffer.alloc(4800, 0), 24000, 1);
+  const fakeFetch = async (url, init) => {
+    seen.push({ url, headers: init.headers, body: JSON.parse(init.body) });
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: 'audio/wav',
+                    data: fakeWav.toString('base64'),
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  };
+  const fakeTranscode = async (buf, mimeType) => {
+    assert.equal(mimeType, 'audio/wav');
+    assert.equal(buf.length, fakeWav.length);
+    return { buffer: Buffer.from('ID3fake-mp3-bytes'), contentType: 'audio/mpeg' };
+  };
+
+  await withServer(
+    {
+      geminiApiKey: 'AIza-tts-key',
+      proxyAppToken: 'tts-secret',
+      fetchImpl: fakeFetch,
+      transcodeAudio: fakeTranscode,
+    },
+    async (baseUrl) => {
+      const health = await (await fetch(`${baseUrl}/health`)).json();
+      assert.equal(health.tts.enabled, true);
+      assert.equal(health.tts.provider, 'gemini-api');
+      assert.equal(health.tts.voice, DEFAULT_TTS_VOICE_NAME);
+
+      const unauth = await fetch(`${baseUrl}/v1/tts`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text: 'Merhaba kardeşim.' }),
+      });
+      assert.equal(unauth.status, 401);
+
+      const emptyResp = await fetch(`${baseUrl}/v1/tts`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-nurai-app-token': 'tts-secret',
+        },
+        body: JSON.stringify({ text: '   ' }),
+      });
+      assert.equal(emptyResp.status, 400);
+
+      const tooLongResp = await fetch(`${baseUrl}/v1/tts`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-nurai-app-token': 'tts-secret',
+        },
+        body: JSON.stringify({ text: 'a'.repeat(MAX_TTS_TEXT_CHARS + 1) }),
+      });
+      assert.equal(tooLongResp.status, 400);
+
+      const okResp = await fetch(`${baseUrl}/v1/tts`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-nurai-app-token': 'tts-secret',
+          'x-nurai-device-id': 'dev-tts-1',
+        },
+        body: JSON.stringify({
+          text: "**Kardeşim** [TR-SOZ-001-P001], ye's içinde kalma.\n\nTevekkül et.",
+        }),
+      });
+      assert.equal(okResp.status, 200);
+      assert.equal(okResp.headers.get('content-type'), 'audio/mpeg');
+      assert.equal(okResp.headers.get('x-nurai-tts-voice'), 'tr-tr-storyteller-1');
+      assert.equal(Buffer.from(await okResp.arrayBuffer()).toString('utf8'), 'ID3fake-mp3-bytes');
+
+      assert.equal(seen.length, 1);
+      assert.equal(
+        seen[0].url,
+        `https://generativelanguage.googleapis.com/v1beta/models/${DEFAULT_TTS_MODEL}:generateContent`,
+      );
+      assert.equal(seen[0].headers['x-goog-api-key'], 'AIza-tts-key');
+      const part = seen[0].body.contents[0].parts[0];
+      assert.equal(part.text, 'Kardeşim, yeis içinde kalma. <short pause> Tevekkül et.');
+      assert.equal(part.speechMetadata.style, DEFAULT_TTS_STYLE);
+      assert.deepEqual(seen[0].body.generationConfig.responseModalities, ['AUDIO']);
+      assert.equal(
+        seen[0].body.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName,
+        'tr-tr-storyteller-1',
+      );
+    },
+  );
+});
+
+test('POST /v1/tts supports Vertex v1beta1 via ttsUseVertex even when allowPaidVertex is false', async () => {
+  const seen = [];
+  const fakeFetch = async (url, init) => {
+    seen.push({ url, auth: init.headers.authorization });
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: 'audio/L16;rate=24000',
+                    data: Buffer.alloc(1200, 0).toString('base64'),
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  };
+
+  await withServer(
+    {
+      geminiApiKey: '',
+      vertexProjectId: 'reconditum-hq',
+      vertexLocation: 'global',
+      allowPaidVertex: false,
+      ttsUseVertex: true,
+      fetchImpl: fakeFetch,
+      getAccessToken: async () => 'vertex-bearer-tok',
+      transcodeAudio: async () => ({
+        buffer: Buffer.from('mp3-ok'),
+        contentType: 'audio/mpeg',
+      }),
+    },
+    async (baseUrl) => {
+      const resp = await fetch(`${baseUrl}/v1/tts`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text: 'Selamünaleyküm kardeşim.' }),
+      });
+      assert.equal(resp.status, 200);
+      assert.equal(seen[0].auth, 'Bearer vertex-bearer-tok');
+      assert.equal(
+        seen[0].url,
+        `https://aiplatform.googleapis.com/v1beta1/projects/reconditum-hq/locations/global/publishers/google/models/${DEFAULT_TTS_MODEL}:generateContent`,
+      );
+
+      // Chat route remains blocked by paidVertexBlocked
+      const chatBlocked = await fetch(`${baseUrl}/v1/generate`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ promptPayload: 'hi' }),
+      });
+      assert.equal(chatBlocked.status, 503);
+    },
+  );
+});
+
+test('POST /v1/tts enforces isolated quota limits and maps upstream errors cleanly', async () => {
+  let mode = 'ok';
+  const fakeFetch = async (url) => {
+    if (url.includes(DEFAULT_TTS_MODEL)) {
+      if (mode === '429') return new Response('rate limit', { status: 429 });
+      if (mode === '500') return new Response('boom', { status: 500 });
+      if (mode === 'empty') {
+        return new Response(
+          JSON.stringify({ candidates: [{ content: { parts: [{ text: 'oops' }] } }] }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType: 'audio/wav',
+                      data: wrapPcm16AsWavBuffer(Buffer.alloc(400, 0)).toString('base64'),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        candidates: [{ content: { parts: [{ text: 'chat-ok' }] } }],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  };
+
+  await withServer(
+    {
+      geminiApiKey: 'AIza-quota-test',
+      ttsBurstPerMinute: 4,
+      ttsDailyLimitPerClient: 10,
+      ttsGlobalMaxPerDay: 4,
+      fetchImpl: fakeFetch,
+      transcodeAudio: async (buf) => ({ buffer: buf, contentType: 'audio/mpeg' }),
+    },
+    async (baseUrl) => {
+      mode = '429';
+      const r429 = await fetch(`${baseUrl}/v1/tts`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-nurai-device-id': 'dev-q1' },
+        body: JSON.stringify({ text: 'Deneme' }),
+      });
+      assert.equal(r429.status, 429);
+
+      mode = '500';
+      const r500 = await fetch(`${baseUrl}/v1/tts`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-nurai-device-id': 'dev-q1' },
+        body: JSON.stringify({ text: 'Deneme' }),
+      });
+      assert.equal(r500.status, 502);
+
+      mode = 'empty';
+      const rEmpty = await fetch(`${baseUrl}/v1/tts`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-nurai-device-id': 'dev-q1' },
+        body: JSON.stringify({ text: 'Deneme' }),
+      });
+      assert.equal(rEmpty.status, 502);
+
+      mode = 'ok';
+      const rOk = await fetch(`${baseUrl}/v1/tts`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-nurai-device-id': 'dev-q1' },
+        body: JSON.stringify({ text: 'Deneme' }),
+      });
+      assert.equal(rOk.status, 200);
+
+      // 5th TTS request hits isolated global TTS daily cap (4)
+      const rCapped = await fetch(`${baseUrl}/v1/tts`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-nurai-device-id': 'dev-q2' },
+        body: JSON.stringify({ text: 'Deneme' }),
+      });
+      assert.equal(rCapped.status, 429);
+      const cappedBody = await rCapped.json();
+      assert.equal(cappedBody.error, 'global_daily_request_limit');
+      assert.equal(cappedBody.message.includes('Gemini'), true);
+
+      // Chat /v1/generate remains completely unaffected
+      const chatOk = await fetch(`${baseUrl}/v1/generate`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-nurai-device-id': 'dev-q2' },
+        body: JSON.stringify({ promptPayload: 'Selam' }),
+      });
+      assert.equal(chatOk.status, 200);
+    },
+  );
+});
+
+test('transcodeAudioToMp3 converts a valid WAV buffer to MP3 when ffmpeg is available', async () => {
+  // 0.25s silence at 24 kHz mono 16-bit PCM
+  const pcm = Buffer.alloc(24000 * 2 * 0.25, 0);
+  const wav = wrapPcm16AsWavBuffer(pcm, 24000, 1);
+  const out = await transcodeAudioToMp3(wav, 'audio/wav');
+  assert.equal(out.buffer.length > 0, true);
+  assert.equal(out.contentType === 'audio/mpeg' || out.contentType === 'audio/wav', true);
+  if (out.contentType === 'audio/mpeg') {
+    const isId3OrFrameSync =
+      out.buffer.subarray(0, 3).toString('ascii') === 'ID3' ||
+      (out.buffer[0] === 0xff && (out.buffer[1] & 0xe0) === 0xe0);
+    assert.equal(isId3OrFrameSync, true);
+  }
 });

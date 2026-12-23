@@ -11,6 +11,7 @@ import 'package:guidance_domain/guidance_domain.dart';
 import 'package:vault_domain/vault_domain.dart';
 
 import '../../services/ai_provider_config.dart';
+import '../../services/bubble_tts_service.dart';
 import '../../services/chatgpt_oauth_service.dart';
 import '../../services/edge_worker_http_clients.dart';
 import '../../services/native_device_runtime_bridge.dart';
@@ -78,6 +79,7 @@ class GuidancePage extends StatefulWidget {
     this.lexiconPort,
     this.aiProviderController,
     this.chatGptOAuthService,
+    this.bubbleTtsController,
     this.onOpenSettings,
     this.onOpenPackManager,
     this.initialLocalModelInstalled = false,
@@ -101,6 +103,7 @@ class GuidancePage extends StatefulWidget {
   final LexiconLookupPort? lexiconPort;
   final AiProviderController? aiProviderController;
   final ChatGptOAuthService? chatGptOAuthService;
+  final BubbleTtsController? bubbleTtsController;
   final VoidCallback? onOpenSettings;
   final VoidCallback? onOpenPackManager;
   final bool initialLocalModelInstalled;
@@ -337,6 +340,7 @@ class _GuidancePageState extends State<GuidancePage>
     _voicePhase = VoiceInputPhase.idle;
     _voiceStatusMessage = null;
     widget.speechInputPort?.stopListening();
+    unawaited(widget.bubbleTtsController?.stop());
     _inputFocusNode.dispose();
     _inputController.dispose();
     _scrollController.dispose();
@@ -489,6 +493,7 @@ class _GuidancePageState extends State<GuidancePage>
     }
 
     final mySession = ++_voiceUiSessionId;
+    unawaited(widget.bubbleTtsController?.pause());
     _cancelVoiceTimers();
     _voiceBasePrefix = _inputController.text.trimRight();
     var receivedTypedPhase = false;
@@ -921,6 +926,7 @@ class _GuidancePageState extends State<GuidancePage>
     if (_isDuplicateTap(trimmed, fromQuickAction: true)) return;
 
     _dismissKeyboard();
+    unawaited(widget.bubbleTtsController?.stop());
     final hadVoiceActivity = _isListeningVoice ||
         (widget.speechInputPort?.isListening ?? false) ||
         _voiceStatusMessage != null;
@@ -1118,6 +1124,7 @@ class _GuidancePageState extends State<GuidancePage>
 
   void _resetChat() {
     _dismissKeyboard();
+    unawaited(widget.bubbleTtsController?.stop());
     _voiceUiSessionId++;
     _cancelVoiceTimers();
     widget.speechInputPort?.stopListening();
@@ -2421,71 +2428,186 @@ class _GuidancePageState extends State<GuidancePage>
         ],
 
         // 1. Warm Human-Like Chat Bubble (Primary surface — NOT a search-engine dump)
-        Card(
-          key: Key('companion_bubble_$turnIndex'),
-          shape: const RoundedRectangleBorder(
-            borderRadius: BorderRadius.only(
-              topLeft: Radius.circular(4),
-              topRight: Radius.circular(18),
-              bottomLeft: Radius.circular(18),
-              bottomRight: Radius.circular(18),
-            ),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    CircleAvatar(
-                      radius: 13,
-                      backgroundColor: theme.colorScheme.primaryContainer,
-                      child: Icon(
-                        Icons.auto_awesome_rounded,
-                        size: 15,
-                        color: theme.colorScheme.primary,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      'NurAI',
-                      style: theme.textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
-                        color: theme.colorScheme.primary,
-                      ),
-                    ),
-                    if (modeTag != null) ...<Widget>[
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: theme.colorScheme.secondaryContainer
-                              .withValues(alpha: 0.5),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          modeTag,
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: theme.colorScheme.secondary,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-                const SizedBox(height: 12),
-                for (var i = 0; i < paragraphs.length; i++) ...<Widget>[
-                  Text(
-                    paragraphs[i],
-                    style: theme.textTheme.bodyLarge?.copyWith(height: 1.66),
+        Builder(
+          builder: (context) {
+            final tts = widget.bubbleTtsController;
+            final speakableText = paragraphs.join('\n\n').trim();
+            final bubbleId =
+                '${_activeSessionId ?? 'live'}_turn_${turnIndex}_${speakableText.hashCode}';
+            final canSpeak = tts != null && speakableText.isNotEmpty;
+
+            Widget buildBubbleCard(BubbleTtsPlaybackState? ttsState) {
+              final isThisBubble =
+                  ttsState != null && ttsState.activeBubbleId == bubbleId;
+              final isLoadingThis =
+                  isThisBubble && ttsState.phase == BubbleTtsPhase.loading;
+              final isPlayingThis =
+                  isThisBubble && ttsState.phase == BubbleTtsPhase.playing;
+              final isPausedThis =
+                  isThisBubble && ttsState.phase == BubbleTtsPhase.paused;
+              final showPlayerBar = isPlayingThis || isPausedThis;
+              final showErrorBar = ttsState != null &&
+                  ttsState.phase == BubbleTtsPhase.error &&
+                  ttsState.errorBubbleId == bubbleId &&
+                  (ttsState.errorMessage?.isNotEmpty ?? false);
+
+              final buttonIcon = isPlayingThis
+                  ? Icons.pause_rounded
+                  : (isPausedThis
+                      ? Icons.play_arrow_rounded
+                      : Icons.volume_up_rounded);
+              final buttonLabel = isLoadingThis
+                  ? 'Hazırlanıyor'
+                  : (isPlayingThis
+                      ? 'Duraklat'
+                      : (isPausedThis ? 'Devam' : 'Dinle'));
+
+              return Card(
+                key: Key('companion_bubble_$turnIndex'),
+                shape: const RoundedRectangleBorder(
+                  borderRadius: BorderRadius.only(
+                    topLeft: Radius.circular(4),
+                    topRight: Radius.circular(18),
+                    bottomLeft: Radius.circular(18),
+                    bottomRight: Radius.circular(18),
                   ),
-                  if (i < paragraphs.length - 1) const SizedBox(height: 10),
-                ],
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          CircleAvatar(
+                            radius: 13,
+                            backgroundColor: theme.colorScheme.primaryContainer,
+                            child: Icon(
+                              Icons.auto_awesome_rounded,
+                              size: 15,
+                              color: theme.colorScheme.primary,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            'NurAI',
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              color: theme.colorScheme.primary,
+                            ),
+                          ),
+                          if (modeTag != null) ...<Widget>[
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: theme.colorScheme.secondaryContainer
+                                      .withValues(alpha: 0.5),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  modeTag,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: theme.colorScheme.secondary,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                          if (canSpeak) ...<Widget>[
+                            const Spacer(),
+                            const SizedBox(width: 6),
+                            Material(
+                              color: isPlayingThis || isPausedThis
+                                  ? theme.colorScheme.primaryContainer
+                                  : theme.colorScheme.surfaceContainerHighest
+                                      .withValues(alpha: 0.65),
+                              borderRadius: BorderRadius.circular(999),
+                              child: InkWell(
+                                key: Key('bubble_tts_button_$turnIndex'),
+                                borderRadius: BorderRadius.circular(999),
+                                onTap: () => unawaited(
+                                  tts.toggleBubble(
+                                    bubbleId: bubbleId,
+                                    rawText: speakableText,
+                                  ),
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 5,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: <Widget>[
+                                      if (isLoadingThis)
+                                        SizedBox(
+                                          width: 13,
+                                          height: 13,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: theme.colorScheme.primary,
+                                          ),
+                                        )
+                                      else
+                                        Icon(
+                                          buttonIcon,
+                                          size: 16,
+                                          color: theme.colorScheme.primary,
+                                        ),
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        buttonLabel,
+                                        style: theme.textTheme.labelSmall
+                                            ?.copyWith(
+                                          color: theme.colorScheme.primary,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      if (showPlayerBar && tts != null) ...<Widget>[
+                        const SizedBox(height: 10),
+                        _buildBubbleTtsPlayerBar(
+                          context: context,
+                          theme: theme,
+                          tts: tts,
+                          state: ttsState,
+                          turnIndex: turnIndex,
+                        ),
+                      ],
+                      if (showErrorBar && tts != null) ...<Widget>[
+                        const SizedBox(height: 10),
+                        _buildBubbleTtsErrorBar(
+                          theme: theme,
+                          tts: tts,
+                          state: ttsState,
+                          turnIndex: turnIndex,
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      for (var i = 0; i < paragraphs.length; i++) ...<Widget>[
+                        Text(
+                          paragraphs[i],
+                          style:
+                              theme.textTheme.bodyLarge?.copyWith(height: 1.66),
+                        ),
+                        if (i < paragraphs.length - 1)
+                          const SizedBox(height: 10),
+                      ],
 
                 // Compact source pills + expandable Sources Drawer toggle right inside the bubble footer
                 if (citations.isNotEmpty) ...<Widget>[
@@ -2569,6 +2691,17 @@ class _GuidancePageState extends State<GuidancePage>
               ],
             ),
           ),
+        );
+            }
+
+            if (!canSpeak) {
+              return buildBubbleCard(null);
+            }
+            return ValueListenableBuilder<BubbleTtsPlaybackState>(
+              valueListenable: tts,
+              builder: (context, ttsState, _) => buildBubbleCard(ttsState),
+            );
+          },
         ),
 
         // 2. Collapsible Verified Risale-i Nur Source Cards + Plain Turkish Explanations
@@ -2634,6 +2767,201 @@ class _GuidancePageState extends State<GuidancePage>
           ),
         ],
       ],
+    );
+  }
+
+  String _formatTtsDuration(Duration d) {
+    final totalSeconds = d.inSeconds < 0 ? 0 : d.inSeconds;
+    final minutes = totalSeconds ~/ 60;
+    final seconds = (totalSeconds % 60).toString().padLeft(2, '0');
+    return '$minutes:$seconds';
+  }
+
+  String _formatTtsSpeed(double speed) {
+    if ((speed - 0.85).abs() < 0.02) return '0.85x';
+    if ((speed - 1.25).abs() < 0.02) return '1.25x';
+    return '1.0x';
+  }
+
+  Widget _buildBubbleTtsPlayerBar({
+    required BuildContext context,
+    required ThemeData theme,
+    required BubbleTtsController tts,
+    required BubbleTtsPlaybackState state,
+    required int turnIndex,
+  }) {
+    final isPlaying = state.phase == BubbleTtsPhase.playing;
+    final durationMs = state.duration.inMilliseconds;
+    final maxMs = durationMs > 0 ? durationMs.toDouble() : 1.0;
+    final posMs =
+        state.position.inMilliseconds.clamp(0, maxMs.round()).toDouble();
+
+    return Container(
+      key: Key('bubble_tts_player_bar_$turnIndex'),
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.primaryContainer.withValues(alpha: 0.35),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: theme.colorScheme.primary.withValues(alpha: 0.2),
+        ),
+      ),
+      child: Row(
+        children: <Widget>[
+          IconButton(
+            key: Key('bubble_tts_toggle_$turnIndex'),
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+            tooltip: isPlaying ? 'Duraklat' : 'Devam et',
+            onPressed: isPlaying
+                ? () => unawaited(tts.pause())
+                : () {
+                    final activeId = state.activeBubbleId;
+                    if (activeId != null) {
+                      unawaited(
+                        tts.toggleBubble(bubbleId: activeId, rawText: ''),
+                      );
+                    }
+                  },
+            icon: Icon(
+              isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+              size: 19,
+              color: theme.colorScheme.primary,
+            ),
+          ),
+          Expanded(
+            child: SliderTheme(
+              data: SliderTheme.of(context).copyWith(
+                trackHeight: 2.5,
+                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5.5),
+                overlayShape: const RoundSliderOverlayShape(overlayRadius: 9),
+              ),
+              child: Slider(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                value: posMs,
+                min: 0,
+                max: maxMs,
+                onChanged: durationMs > 0
+                    ? (val) => unawaited(
+                          tts.seek(Duration(milliseconds: val.round())),
+                        )
+                    : null,
+              ),
+            ),
+          ),
+          Text(
+            durationMs > 0
+                ? '${_formatTtsDuration(state.position)}/${_formatTtsDuration(state.duration)}'
+                : _formatTtsDuration(state.position),
+            style: theme.textTheme.labelSmall?.copyWith(
+              fontSize: 10.5,
+              color: theme.colorScheme.onSurfaceVariant,
+              fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+            ),
+          ),
+          const SizedBox(width: 4),
+          InkWell(
+            key: Key('bubble_tts_speed_$turnIndex'),
+            borderRadius: BorderRadius.circular(6),
+            onTap: () => unawaited(tts.cycleSpeed()),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surface.withValues(alpha: 0.75),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: theme.colorScheme.outlineVariant,
+                ),
+              ),
+              child: Text(
+                _formatTtsSpeed(state.speed),
+                style: theme.textTheme.labelSmall?.copyWith(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
+                  color: theme.colorScheme.primary,
+                ),
+              ),
+            ),
+          ),
+          IconButton(
+            key: Key('bubble_tts_stop_$turnIndex'),
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+            tooltip: 'Durdur',
+            onPressed: () => unawaited(tts.stop()),
+            icon: Icon(
+              Icons.stop_rounded,
+              size: 18,
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBubbleTtsErrorBar({
+    required ThemeData theme,
+    required BubbleTtsController tts,
+    required BubbleTtsPlaybackState state,
+    required int turnIndex,
+  }) {
+    return Container(
+      key: Key('bubble_tts_error_$turnIndex'),
+      padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.errorContainer.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: theme.colorScheme.error.withValues(alpha: 0.3),
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: <Widget>[
+          Icon(
+            Icons.volume_off_rounded,
+            size: 16,
+            color: theme.colorScheme.error,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              state.errorMessage ?? 'Seslendirme başlatılamadı.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurface,
+                height: 1.35,
+              ),
+            ),
+          ),
+          if (state.suggestSettings && widget.onOpenSettings != null)
+            TextButton(
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+              onPressed: () {
+                tts.clearError();
+                widget.onOpenSettings?.call();
+              },
+              child: const Text('Ayarlar'),
+            ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+            tooltip: 'Kapat',
+            onPressed: tts.clearError,
+            icon: Icon(
+              Icons.close_rounded,
+              size: 16,
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
     );
   }
 

@@ -22,6 +22,7 @@ import '../features/saved/saved_page.dart';
 import '../features/settings/settings_page.dart';
 import '../services/ai_provider_config.dart';
 import '../services/app_endpoints_config.dart';
+import '../services/bubble_tts_service.dart';
 import '../services/chatgpt_oauth_service.dart';
 import '../services/edge_worker_http_clients.dart';
 import '../services/native_device_runtime_bridge.dart';
@@ -250,6 +251,7 @@ class _AppShellState extends State<AppShell> {
         lexiconPort: widget.locator<LexiconLookupPort>(),
         aiProviderController: widget.locator<AiProviderController>(),
         chatGptOAuthService: widget.locator<ChatGptOAuthService>(),
+        bubbleTtsController: widget.locator<BubbleTtsController>(),
         onOpenSettings: _openSettings,
         onOpenPackManager: _openPackManager,
         initialLocalModelInstalled: manager.isLocalModelReady,
