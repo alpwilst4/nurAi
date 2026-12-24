@@ -584,14 +584,166 @@ final class GeminiApiInferenceAdapter
   GeminiApiInferenceAdapter({
     required this.apiKey,
     this.model = 'gemini-3.5-flash-lite',
-    this.timeout = const Duration(seconds: 35),
+    List<GeminiModelTarget>? targets,
+    this.thinkingLevel,
+    this.thinkingBudget,
+    this.thinkingHeadroom = 0,
+    this.timeout = const Duration(seconds: 45),
     http.Client? client,
-  }) : _client = client ?? http.Client();
+  })  : _targets = (targets != null && targets.isNotEmpty)
+            ? List<GeminiModelTarget>.unmodifiable(targets)
+            : <GeminiModelTarget>[
+                _inferTarget(
+                  model: model,
+                  thinkingLevel: thinkingLevel,
+                  thinkingBudget: thinkingBudget,
+                  thinkingHeadroom: thinkingHeadroom,
+                ),
+              ],
+        _client = client ?? http.Client();
 
   final String apiKey;
   final String model;
+  final String? thinkingLevel;
+  final int? thinkingBudget;
+  final int thinkingHeadroom;
   final Duration timeout;
+  final List<GeminiModelTarget> _targets;
   final http.Client _client;
+
+  static const Set<int> _retryableFallbackStatuses = <int>{
+    403,
+    404,
+    429,
+    500,
+    502,
+    503,
+    504,
+  };
+
+  static GeminiModelTarget _inferTarget({
+    required String model,
+    String? thinkingLevel,
+    int? thinkingBudget,
+    int thinkingHeadroom = 0,
+  }) {
+    final cleanModel = model.trim().isEmpty ? 'gemini-3.5-flash-lite' : model.trim();
+    if (thinkingLevel != null || thinkingBudget != null) {
+      return GeminiModelTarget(
+        model: cleanModel,
+        thinkingLevel: thinkingLevel,
+        thinkingBudget: thinkingBudget,
+        thinkingHeadroom: thinkingHeadroom,
+      );
+    }
+    final lower = cleanModel.toLowerCase();
+    // Gemini 3 Flash / Gemini 4 Helium default to deep thinking unless bounded,
+    // which can consume short maxOutputTokens budgets with hidden thought tokens.
+    if (lower.startsWith('gemini-3-flash') ||
+        lower.startsWith('gemini-4-helium') ||
+        lower.startsWith('gemini-helium')) {
+      return GeminiModelTarget(
+        model: cleanModel,
+        thinkingLevel: 'minimal',
+        thinkingHeadroom: thinkingHeadroom,
+      );
+    }
+    return GeminiModelTarget(
+      model: cleanModel,
+      thinkingHeadroom: thinkingHeadroom,
+    );
+  }
+
+  static bool _isInvalidApiKeyError(int statusCode, String detail) {
+    if (statusCode == 401) return true;
+    final lower = detail.toLowerCase();
+    return lower.contains('api_key_invalid') ||
+        lower.contains('api key not valid') ||
+        lower.contains('invalid api key') ||
+        lower.contains('api key expired');
+  }
+
+  static bool _isThinkingConfigError(int statusCode, String detail) {
+    if (statusCode != 400) return false;
+    final lower = detail.toLowerCase();
+    return lower.contains('thinking') ||
+        lower.contains('thinkinglevel') ||
+        lower.contains('thinkingbudget') ||
+        lower.contains('thinkingconfig');
+  }
+
+  static bool _canFallbackToNextTarget(int statusCode, String detail) {
+    if (_isInvalidApiKeyError(statusCode, detail)) return false;
+    return _retryableFallbackStatuses.contains(statusCode);
+  }
+
+  static Map<String, Object?> _buildRequestBody({
+    required GeminiModelTarget target,
+    required String systemInstruction,
+    required String promptPayload,
+    required int maxOutputTokens,
+    required double temperature,
+    required bool includeJsonMimeType,
+    required bool includeThinkingConfig,
+  }) {
+    final baseTokens = maxOutputTokens < 1
+        ? 64
+        : (maxOutputTokens > 4096 ? 4096 : maxOutputTokens);
+    final headroom = includeThinkingConfig ? target.thinkingHeadroom : 0;
+    final effectiveMaxTokens = (baseTokens + headroom).clamp(baseTokens, 4096);
+    final generationConfig = <String, Object?>{
+      'temperature': temperature,
+      'maxOutputTokens': effectiveMaxTokens,
+      if (includeJsonMimeType) 'responseMimeType': 'application/json',
+    };
+    if (includeThinkingConfig) {
+      if (target.thinkingLevel != null && target.thinkingLevel!.isNotEmpty) {
+        generationConfig['thinkingConfig'] = <String, Object?>{
+          'thinkingLevel': target.thinkingLevel,
+        };
+      } else if (target.thinkingBudget != null) {
+        generationConfig['thinkingConfig'] = <String, Object?>{
+          'thinkingBudget': target.thinkingBudget,
+        };
+      }
+    }
+
+    return <String, Object?>{
+      'system_instruction': <String, Object?>{
+        'parts': <Map<String, String>>[
+          <String, String>{'text': systemInstruction},
+        ],
+      },
+      'contents': <Map<String, Object?>>[
+        <String, Object?>{
+          'role': 'user',
+          'parts': <Map<String, String>>[
+            <String, String>{'text': promptPayload},
+          ],
+        },
+      ],
+      'generationConfig': generationConfig,
+    };
+  }
+
+  static String _extractVisibleText(Object? decoded) {
+    if (decoded is! Map<String, Object?>) return '';
+    final candidates = decoded['candidates'];
+    if (candidates is! List<Object?> || candidates.isEmpty) return '';
+    final content = (candidates.first as Map<String, Object?>?)?['content'];
+    final parts = content is Map<String, Object?> ? content['parts'] : null;
+    if (parts is! List<Object?> || parts.isEmpty) return '';
+    final buffer = StringBuffer();
+    for (final part in parts) {
+      if (part is! Map<String, Object?>) continue;
+      if (part['thought'] == true) continue;
+      final text = part['text'];
+      if (text is String && text.isNotEmpty) {
+        buffer.write(text);
+      }
+    }
+    return buffer.toString();
+  }
 
   @override
   Future<Result<String, DomainFailure>> generateConstrainedJson({
@@ -622,84 +774,93 @@ final class GeminiApiInferenceAdapter
       );
     }
 
-    final uri = Uri.parse(
-      'https://generativelanguage.googleapis.com/v1beta/models/${Uri.encodeComponent(model)}:generateContent',
-    );
-    try {
-      final resp = await _client
-          .post(
-            uri,
-            headers: <String, String>{
-              'x-goog-api-key': cleanKey,
-              'content-type': 'application/json',
-              'accept': 'application/json',
-            },
-            body: jsonEncode(<String, Object?>{
-              'system_instruction': <String, Object?>{
-                'parts': <Map<String, String>>[
-                  <String, String>{'text': systemInstruction},
-                ],
-              },
-              'contents': <Map<String, Object?>>[
-                <String, Object?>{
-                  'role': 'user',
-                  'parts': <Map<String, String>>[
-                    <String, String>{'text': promptPayload},
-                  ],
-                },
-              ],
-              'generationConfig': <String, Object?>{
-                'temperature': temperature,
-                'maxOutputTokens': maxOutputTokens,
-                'responseMimeType': 'application/json',
-              },
-            }),
-          )
-          .timeout(timeout);
+    DomainFailure? lastFailure;
+    for (var i = 0; i < _targets.length; i++) {
+      final target = _targets[i];
+      final hasMore = i < _targets.length - 1;
+      final uri = Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models/${Uri.encodeComponent(target.model)}:generateContent',
+      );
+      final hasThinking = (target.thinkingLevel != null &&
+              target.thinkingLevel!.isNotEmpty) ||
+          target.thinkingBudget != null;
 
-      if (resp.statusCode != 200) {
-        final detail = _extractApiErrorDetail(resp.bodyBytes);
-        return FailureResult<String, DomainFailure>(
-          InferenceUnavailableFailure(
+      Future<http.Response> sendPost({required bool includeThinking}) {
+        return _client
+            .post(
+              uri,
+              headers: <String, String>{
+                'x-goog-api-key': cleanKey,
+                'content-type': 'application/json',
+                'accept': 'application/json',
+              },
+              body: jsonEncode(
+                _buildRequestBody(
+                  target: target,
+                  systemInstruction: systemInstruction,
+                  promptPayload: promptPayload,
+                  maxOutputTokens: maxOutputTokens,
+                  temperature: temperature,
+                  includeJsonMimeType: true,
+                  includeThinkingConfig: includeThinking,
+                ),
+              ),
+            )
+            .timeout(timeout);
+      }
+
+      try {
+        var resp = await sendPost(includeThinking: hasThinking);
+        if (resp.statusCode == 400 && hasThinking) {
+          final detail = _extractApiErrorDetail(resp.bodyBytes);
+          if (_isThinkingConfigError(resp.statusCode, detail)) {
+            resp = await sendPost(includeThinking: false);
+          }
+        }
+
+        if (resp.statusCode != 200) {
+          final detail = _extractApiErrorDetail(resp.bodyBytes);
+          lastFailure = InferenceUnavailableFailure(
             detail.isNotEmpty
                 ? 'Gemini API HTTP ${resp.statusCode} döndürdü: $detail'
                 : 'Gemini API HTTP ${resp.statusCode} döndürdü.',
-          ),
-        );
-      }
+          );
+          if (hasMore && _canFallbackToNextTarget(resp.statusCode, detail)) {
+            continue;
+          }
+          return FailureResult<String, DomainFailure>(lastFailure);
+        }
 
-      final decoded = jsonDecode(utf8.decode(resp.bodyBytes));
-      if (decoded is! Map<String, Object?>) {
-        return const FailureResult<String, DomainFailure>(
-          InferenceUnavailableFailure('Gemini yanıtı geçersiz JSON.'),
+        final decoded = jsonDecode(utf8.decode(resp.bodyBytes));
+        if (decoded is! Map<String, Object?>) {
+          lastFailure = const InferenceUnavailableFailure(
+            'Gemini yanıtı geçersiz JSON.',
+          );
+          if (hasMore) continue;
+          return FailureResult<String, DomainFailure>(lastFailure);
+        }
+
+        final visible = _extractVisibleText(decoded).trim();
+        if (visible.isNotEmpty) {
+          return Success<String, DomainFailure>(visible);
+        }
+
+        lastFailure = const InferenceUnavailableFailure(
+          'Gemini metin içeriği boş.',
         );
+        if (hasMore) continue;
+        return FailureResult<String, DomainFailure>(lastFailure);
+      } catch (e) {
+        lastFailure = InferenceUnavailableFailure('Gemini bağlantı hatası: $e');
+        if (hasMore) continue;
+        return FailureResult<String, DomainFailure>(lastFailure);
       }
-      final candidates = decoded['candidates'];
-      if (candidates is! List<Object?> || candidates.isEmpty) {
-        return const FailureResult<String, DomainFailure>(
-          InferenceUnavailableFailure('Gemini boş yanıt döndürdü.'),
-        );
-      }
-      final content = (candidates.first as Map<String, Object?>?)?['content'];
-      final parts =
-          content is Map<String, Object?> ? content['parts'] : null;
-      if (parts is! List<Object?> || parts.isEmpty) {
-        return const FailureResult<String, DomainFailure>(
-          InferenceUnavailableFailure('Gemini metin parçası boş.'),
-        );
-      }
-      final text = (parts.first as Map<String, Object?>?)?['text'];
-      if (text is! String || text.trim().isEmpty) {
-        return const FailureResult<String, DomainFailure>(
-          InferenceUnavailableFailure('Gemini metin içeriği boş.'),
-        );
-      }
-      return Success<String, DomainFailure>(text.trim());
-    } catch (e) {
-      return FailureResult<String, DomainFailure>(
-        InferenceUnavailableFailure('Gemini bağlantı hatası: $e'),
-      );
     }
+
+    return FailureResult<String, DomainFailure>(
+      lastFailure ??
+          const InferenceUnavailableFailure('Gemini yanıt üretemedi.'),
+    );
   }
 
   @override
@@ -717,110 +878,140 @@ final class GeminiApiInferenceAdapter
       );
     }
 
-    final uri = Uri.parse(
-      'https://generativelanguage.googleapis.com/v1beta/models/${Uri.encodeComponent(model)}:streamGenerateContent?alt=sse',
-    );
-    try {
-      final req = http.Request('POST', uri)
-        ..headers.addAll(<String, String>{
-          'x-goog-api-key': cleanKey,
-          'content-type': 'application/json',
-          'accept': 'text/event-stream, application/json',
-        })
-        ..body = jsonEncode(<String, Object?>{
-          'system_instruction': <String, Object?>{
-            'parts': <Map<String, String>>[
-              <String, String>{'text': systemInstruction},
-            ],
-          },
-          'contents': <Map<String, Object?>>[
-            <String, Object?>{
-              'role': 'user',
-              'parts': <Map<String, String>>[
-                <String, String>{'text': promptPayload},
-              ],
-            },
-          ],
-          'generationConfig': <String, Object?>{
-            'temperature': temperature,
-            'maxOutputTokens': maxOutputTokens,
-          },
-        });
+    DomainFailure? lastFailure;
+    for (var i = 0; i < _targets.length; i++) {
+      final target = _targets[i];
+      final hasMore = i < _targets.length - 1;
+      final uri = Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models/${Uri.encodeComponent(target.model)}:streamGenerateContent?alt=sse',
+      );
+      final hasThinking = (target.thinkingLevel != null &&
+              target.thinkingLevel!.isNotEmpty) ||
+          target.thinkingBudget != null;
+      var emittedAnyDelta = false;
 
-      final resp = await _client.send(req).timeout(timeout);
-      if (resp.statusCode != 200) {
-        final bytes = await collectStreamBytes(resp, timeout: timeout);
-        final detail = _extractApiErrorDetail(bytes);
-        return FailureResult<String, DomainFailure>(
-          InferenceUnavailableFailure(
+      Future<http.StreamedResponse> sendStreamPost({
+        required bool includeThinking,
+      }) {
+        final req = http.Request('POST', uri)
+          ..headers.addAll(<String, String>{
+            'x-goog-api-key': cleanKey,
+            'content-type': 'application/json',
+            'accept': 'text/event-stream, application/json',
+          })
+          ..body = jsonEncode(
+            _buildRequestBody(
+              target: target,
+              systemInstruction: systemInstruction,
+              promptPayload: promptPayload,
+              maxOutputTokens: maxOutputTokens,
+              temperature: temperature,
+              includeJsonMimeType: false,
+              includeThinkingConfig: includeThinking,
+            ),
+          );
+        return _client.send(req).timeout(timeout);
+      }
+
+      try {
+        var resp = await sendStreamPost(includeThinking: hasThinking);
+        List<int>? errorBytes;
+        if (resp.statusCode == 400 && hasThinking) {
+          errorBytes = await collectStreamBytes(resp, timeout: timeout);
+          final detail = _extractApiErrorDetail(errorBytes);
+          if (_isThinkingConfigError(resp.statusCode, detail)) {
+            resp = await sendStreamPost(includeThinking: false);
+            errorBytes = null;
+          }
+        }
+
+        if (resp.statusCode != 200) {
+          final bytes =
+              errorBytes ?? await collectStreamBytes(resp, timeout: timeout);
+          final detail = _extractApiErrorDetail(bytes);
+          lastFailure = InferenceUnavailableFailure(
             detail.isNotEmpty
                 ? 'Gemini API HTTP ${resp.statusCode} döndürdü: $detail'
                 : 'Gemini API HTTP ${resp.statusCode} döndürdü.',
-          ),
-        );
-      }
+          );
+          if (hasMore && _canFallbackToNextTarget(resp.statusCode, detail)) {
+            continue;
+          }
+          return FailureResult<String, DomainFailure>(lastFailure);
+        }
 
-      final deltaBuffer = StringBuffer();
-      final rawFallback = StringBuffer();
-      var sawDataLine = false;
+        final deltaBuffer = StringBuffer();
+        final rawFallback = StringBuffer();
+        var sawDataLine = false;
 
-      void consumeGeminiEvent(Object? decoded) {
-        if (decoded is! Map<String, Object?>) return;
-        final candidates = decoded['candidates'];
-        if (candidates is! List<Object?> || candidates.isEmpty) return;
-        final content = (candidates.first as Map<String, Object?>?)?['content'];
-        final parts = content is Map<String, Object?> ? content['parts'] : null;
-        if (parts is! List<Object?>) return;
-        for (final part in parts) {
-          if (part is! Map<String, Object?>) continue;
-          if (part['thought'] == true) continue;
-          final text = part['text'];
-          if (text is String && text.isNotEmpty) {
-            deltaBuffer.write(text);
-            onRawDelta(text);
+        void consumeGeminiEvent(Object? decoded) {
+          final visible = _extractVisibleText(decoded);
+          if (visible.isNotEmpty) {
+            emittedAnyDelta = true;
+            deltaBuffer.write(visible);
+            onRawDelta(visible);
           }
         }
-      }
 
-      await readStreamLines(
-        byteStream: resp.stream,
-        timeout: timeout,
-        onLine: (rawLine) {
-          final line = rawLine.trim();
-          if (line.isEmpty) return;
-          if (line.startsWith('data:')) {
-            sawDataLine = true;
-            final payload = line.substring(5).trim();
-            if (payload.isEmpty || payload == '[DONE]') return;
-            try {
-              consumeGeminiEvent(jsonDecode(payload));
-            } catch (_) {}
-            return;
-          }
-          if (!sawDataLine) {
-            rawFallback.writeln(rawLine);
-          }
-        },
-      );
-
-      if (!sawDataLine && rawFallback.isNotEmpty) {
-        try {
-          consumeGeminiEvent(jsonDecode(rawFallback.toString().trim()));
-        } catch (_) {}
-      }
-
-      final out = deltaBuffer.toString().trim();
-      if (out.isEmpty) {
-        return const FailureResult<String, DomainFailure>(
-          InferenceUnavailableFailure('Gemini akışından metin alınamadı.'),
+        await readStreamLines(
+          byteStream: resp.stream,
+          timeout: timeout,
+          onLine: (rawLine) {
+            final line = rawLine.trim();
+            if (line.isEmpty) return;
+            if (line.startsWith('data:')) {
+              sawDataLine = true;
+              final payload = line.substring(5).trim();
+              if (payload.isEmpty || payload == '[DONE]') return;
+              try {
+                consumeGeminiEvent(jsonDecode(payload));
+              } catch (_) {}
+              return;
+            }
+            if (!sawDataLine) {
+              rawFallback.writeln(rawLine);
+            }
+          },
         );
+
+        if (!sawDataLine && rawFallback.isNotEmpty) {
+          try {
+            final parsedFallback = jsonDecode(rawFallback.toString().trim());
+            if (parsedFallback is List<Object?>) {
+              for (final item in parsedFallback) {
+                consumeGeminiEvent(item);
+              }
+            } else {
+              consumeGeminiEvent(parsedFallback);
+            }
+          } catch (_) {}
+        }
+
+        final out = deltaBuffer.toString().trim();
+        if (out.isNotEmpty) {
+          return Success<String, DomainFailure>(out);
+        }
+
+        lastFailure = const InferenceUnavailableFailure(
+          'Gemini akışından metin alınamadı.',
+        );
+        if (hasMore && !emittedAnyDelta) {
+          continue;
+        }
+        return FailureResult<String, DomainFailure>(lastFailure);
+      } catch (e) {
+        lastFailure = InferenceUnavailableFailure('Gemini bağlantı hatası: $e');
+        if (hasMore && !emittedAnyDelta) {
+          continue;
+        }
+        return FailureResult<String, DomainFailure>(lastFailure);
       }
-      return Success<String, DomainFailure>(out);
-    } catch (e) {
-      return FailureResult<String, DomainFailure>(
-        InferenceUnavailableFailure('Gemini bağlantı hatası: $e'),
-      );
     }
+
+    return FailureResult<String, DomainFailure>(
+      lastFailure ??
+          const InferenceUnavailableFailure('Gemini akışından metin alınamadı.'),
+    );
   }
 }
 
@@ -1319,9 +1510,12 @@ String _extractApiErrorDetail(List<int> bodyBytes) {
       }
       final err = decoded['error'];
       if (err is Map<String, Object?>) {
-        final code = (err['code'] as String?)?.trim() ?? '';
+        final rawCode = err['code'];
+        final code = rawCode == null ? '' : rawCode.toString().trim();
+        final status = (err['status'] as String?)?.trim() ?? '';
         final msg = (err['message'] as String?)?.trim() ?? '';
-        return <String>[code, msg].where((s) => s.isNotEmpty).join(': ');
+        final prefix = status.isNotEmpty ? status : code;
+        return <String>[prefix, msg].where((s) => s.isNotEmpty).join(': ');
       }
       if (err is String && err.trim().isNotEmpty) {
         return err.trim();

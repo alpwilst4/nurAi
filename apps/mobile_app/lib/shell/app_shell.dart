@@ -284,6 +284,8 @@ class _AppShellState extends State<AppShell> {
         isActiveTab: _selectedIndex == _guidanceTabIndex,
         onWarmUpCloudProxy: () =>
             widget.locator<SwitchableInferenceEngine>().warmUpIfCloudProxy(),
+        lastInferenceFailureProvider: () =>
+            widget.locator<SwitchableInferenceEngine>().lastFailureMessage,
       ),
       SavedPage(
         vaultPort: widget.locator<PersonalVaultPort>(),

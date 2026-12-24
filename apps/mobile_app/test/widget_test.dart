@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:core_domain/core_domain.dart';
@@ -8,7 +9,10 @@ import 'package:corpus_domain/corpus_domain.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidance_data/guidance_data.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:nurai_mobile/bootstrap.dart';
+import 'package:nurai_mobile/features/settings/settings_page.dart';
 import 'package:nurai_mobile/main.dart';
 import 'package:nurai_mobile/services/ai_provider_config.dart';
 import 'package:nurai_mobile/services/app_endpoints_config.dart';
@@ -624,6 +628,170 @@ void main() {
       expect(find.byKey(const Key('streaming_companion_bubble')), findsNothing);
       expect(find.byKey(const Key('companion_bubble_0')), findsOneWidget);
       expect(find.byKey(const Key('toggle_sources_0')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Settings auto-saves Gemini key on test without locking tier, chat surfaces failure notice, and key update resets circuit breaker',
+    (WidgetTester tester) async {
+      final seenUrls = <String>[];
+      var failGemini = false;
+
+      final mockHttp = MockClient.streaming((request, bodyStream) async {
+        await bodyStream.toBytes();
+        seenUrls.add(request.url.toString());
+        if (failGemini) {
+          return http.StreamedResponse(
+            Stream<List<int>>.value(
+              utf8.encode(
+                jsonEncode(<String, Object?>{
+                  'error': <String, Object?>{
+                    'code': 400,
+                    'status': 'INVALID_ARGUMENT',
+                    'message': 'API key not valid.',
+                  },
+                }),
+              ),
+            ),
+            400,
+          );
+        }
+        if (request.url.path.endsWith(':streamGenerateContent')) {
+          return http.StreamedResponse(
+            Stream<List<int>>.fromIterable(<List<int>>[
+              utf8.encode(
+                'data: {"candidates":[{"content":{"parts":[{"text":"Bediüzzaman Said Nursî Hazretleri umutsuzluk yerine tevekküle sarılmayı hatırlatır.\\n<NURAI_META>{\\"detected_theme_codes\\":[\\"umutsuzluk_basarisizlik\\"],\\"cited_passage_ids\\":[\\"SYN-TR-YEIS-001\\"],\\"abstain\\":false}</NURAI_META>"}]}}]}\n\n',
+              ),
+            ]),
+            200,
+            headers: const <String, String>{'content-type': 'text/event-stream'},
+          );
+        }
+        return http.StreamedResponse(
+          Stream<List<int>>.value(
+            utf8.encode(
+              jsonEncode(<String, Object?>{
+                'candidates': <Map<String, Object?>>[
+                  <String, Object?>{
+                    'content': <String, Object?>{
+                      'parts': <Map<String, Object?>>[
+                        <String, Object?>{'thought': true, 'text': 'thinking'},
+                        <String, Object?>{'text': '{"ok":true,"message":"Bağlantı başarılı"}'},
+                      ],
+                    },
+                  },
+                ],
+              }),
+            ),
+          ),
+          200,
+        );
+      });
+
+      final locator = MobileBootstrap.createLocator(
+        inferenceHttpClientOverride: mockHttp,
+      );
+      await tester.pumpWidget(RisaleNurAiApp(locator: locator));
+      await tester.pumpAndSettle();
+
+      // 1. Open Settings -> Anahtarım -> enter Gemini key -> tap Test directly (no Save tap needed)
+      await tester.tap(find.byKey(const Key('home_settings_button')));
+      await tester.pumpAndSettle();
+
+      final settingsScrollable = find
+          .descendant(
+            of: find.byType(SettingsPage),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('settings_ai_mode_selector')),
+        200,
+        scrollable: settingsScrollable,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Anahtarım'));
+      await tester.pumpAndSettle();
+
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('settings_test_ai_button')),
+        200,
+        scrollable: settingsScrollable,
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const Key('settings_byok_key_input')),
+        'AIza-widget-test-key',
+      );
+      await tester.pump();
+      expect(find.byKey(const Key('settings_byok_unsaved_hint')), findsOneWidget);
+
+      await tester.ensureVisible(
+        find.byKey(const Key('settings_test_ai_button')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('settings_test_ai_button')));
+      await tester.pumpAndSettle();
+
+      final cfg = locator<AiProviderController>().value;
+      expect(cfg.mode, equals(AiProviderMode.byokApiKey));
+      expect(cfg.byokApiKey, equals('AIza-widget-test-key'));
+      expect(cfg.isUsingAutoByokModel, isTrue);
+      expect(seenUrls.last, contains('gemini-3-flash-preview:generateContent'));
+      expect(find.textContaining('Bağlantı başarılı'), findsOneWidget);
+
+      Navigator.of(tester.element(find.text('Ayarlar'))).pop();
+      await tester.pumpAndSettle();
+
+      // 2. Simulate Gemini failure in chat -> trips circuit breaker after 2 turns and shows failure notice
+      failGemini = true;
+      await tester.tap(find.text('Sor'));
+      await tester.pumpAndSettle();
+
+      const failurePrompts = <String>[
+        'İşimi kaybettim, geçim korkusu ve umutsuzluk içindeyim.',
+        'Hastalığım yüzünden sabrım tükeniyor, kendimi çok yorgun hissediyorum.',
+      ];
+      for (final prompt in failurePrompts) {
+        await tester.enterText(
+          find.byKey(const Key('guidance_narrative_input')),
+          prompt,
+        );
+        await tester.tap(find.byKey(const Key('guidance_submit_button')));
+        await tester.pumpAndSettle();
+      }
+      expect(
+        locator<CircuitBreakingGroundedResponder>().healthSnapshot.isCircuitOpen,
+        isTrue,
+      );
+      expect(find.byKey(const Key('guidance_provider_failure_banner')), findsWidgets);
+      expect(find.textContaining('API key not valid'), findsWidgets);
+
+      // 3. Updating API key immediately resets circuit breaker so next chat turn calls Gemini cleanly
+      failGemini = false;
+      await locator<AiProviderController>().saveByokConfig(
+        vendor: ByokVendor.gemini,
+        apiKey: 'AIza-recovered-key',
+        model: '',
+        switchToByok: true,
+      );
+      expect(
+        locator<CircuitBreakingGroundedResponder>().healthSnapshot.isCircuitOpen,
+        isFalse,
+      );
+
+      await tester.enterText(
+        find.byKey(const Key('guidance_narrative_input')),
+        'Sınavda başarısız oldum, umutsuzluk içindeyim.',
+      );
+      await tester.tap(find.byKey(const Key('guidance_submit_button')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.textContaining('umutsuzluk yerine tevekküle sarılmayı hatırlatır'),
+        findsOneWidget,
+      );
     },
   );
 }

@@ -12,6 +12,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:get_it/get_it.dart';
 import 'package:guidance_data/guidance_data.dart';
+import 'package:http/http.dart' as http;
 import 'package:learning_data/learning_data.dart';
 import 'package:learning_domain/learning_domain.dart';
 import 'package:path_provider/path_provider.dart';
@@ -95,6 +96,7 @@ final class MobileBootstrap {
     AppEndpointsConfig? endpointsConfig,
     LocalInferenceEnginePort? cloudProxyEngineOverride,
     bool Function()? isLocalReadyProvider,
+    http.Client? inferenceHttpClientOverride,
     LearningProgressPort? learningProgressOverride,
     CuratedQuestionBankPort? curatedQuestionBankOverride,
     LocalNotificationSchedulerPort? notificationSchedulerOverride,
@@ -134,6 +136,7 @@ final class MobileBootstrap {
       cloudProxyEngine: cloudProxyEngine,
       isLocalReadyProvider: isLocalReadyProvider ??
           () => baseLocalEngine is! UninstalledLocalLlmEngine,
+      httpClient: inferenceHttpClientOverride,
     );
 
     AppDiContainer.registerGuidanceModule(
@@ -154,6 +157,9 @@ final class MobileBootstrap {
       notificationSchedulerOverride: notificationSchedulerOverride,
       clockOverride: clockOverride,
     );
+
+    final llmCircuitBreaker = locator<CircuitBreakingGroundedResponder>();
+    providerController.addListener(llmCircuitBreaker.resetCircuit);
 
     final bubbleTtsCacheDir = bubbleTtsCacheDirOverride ??
         Directory(

@@ -69,6 +69,21 @@ final class AppDiContainer {
     final audioCatalog =
         audioCatalogOverride ?? SyntheticAudioCatalogRepository();
 
+    final isConversationalEngine =
+        inferenceEngine is ConversationalInferenceEnginePort;
+    final llmCircuitBreaker = CircuitBreakingGroundedResponder(
+      primaryLlmResponder: LocalLlmGroundedResponder(
+        engine: inferenceEngine,
+        entailmentGate: const ClosedWorldEntailmentGate(),
+      ),
+      safeFallbackResponder: const EditorCardOnlyResponder(
+        defaultReason: 'circuit_breaker_safe_source_mode',
+      ),
+      maxAcceptableLatencyMs: isConversationalEngine ? 180000 : 8000,
+      cooldownDuration:
+          isConversationalEngine ? const Duration(seconds: 45) : null,
+    );
+
     locator
       ..registerSingleton<CitationIntegrityVerifier>(
         const CitationIntegrityVerifier(),
@@ -107,20 +122,9 @@ final class AppDiContainer {
         const EditorCardOnlyResponder(),
         instanceName: 'editorCardOnly',
       )
+      ..registerSingleton<CircuitBreakingGroundedResponder>(llmCircuitBreaker)
       ..registerSingleton<GroundedResponderPort>(
-        CircuitBreakingGroundedResponder(
-          primaryLlmResponder: LocalLlmGroundedResponder(
-            engine: locator<LocalInferenceEnginePort>(),
-            entailmentGate: locator<ClosedWorldEntailmentGate>(),
-          ),
-          safeFallbackResponder: const EditorCardOnlyResponder(
-            defaultReason: 'circuit_breaker_safe_source_mode',
-          ),
-          maxAcceptableLatencyMs:
-              inferenceEngine is ConversationalInferenceEnginePort
-                  ? 180000
-                  : 8000,
-        ),
+        llmCircuitBreaker,
         instanceName: 'localLlm',
       )
       ..registerFactory<AnswerNarrativeUseCase>(

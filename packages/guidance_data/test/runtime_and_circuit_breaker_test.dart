@@ -192,5 +192,105 @@ void main() {
     final r3 = await breaker.composeAnswer(request);
     expect(r3.isSuccess, isTrue);
     expect(failing.calls, 2);
+    expect(breaker.healthSnapshot.lastFailureMessage, 'Simulated OOM/timeout');
+
+    // Explicit resetCircuit() clears tripped state immediately
+    breaker.resetCircuit();
+    expect(breaker.healthSnapshot.isCircuitOpen, isFalse);
+    expect(breaker.healthSnapshot.lastFailureMessage, isNull);
+    await breaker.composeAnswer(request);
+    expect(failing.calls, 3);
   });
+
+  test('CircuitBreakingGroundedResponder half-open cooldown probes primary and recovers on success', () async {
+    var shouldFail = true;
+    var calls = 0;
+    var now = DateTime.utc(2026, 12, 24, 12, 0, 0);
+
+    final responder = _ToggleResponder(
+      onCall: () {
+        calls++;
+        if (shouldFail) {
+          return const FailureResult<GroundedAnswer, DomainFailure>(
+            InferenceUnavailableFailure('Gemini API HTTP 429'),
+          );
+        }
+        return const Success<GroundedAnswer, DomainFailure>(
+          VerifiedBridgeAnswer(
+            detectedThemeCodes: <String>['umutsuzluk_basarisizlik'],
+            verifiedCitations: <VerifiedCitation>[],
+            verifiedClaims: <VerifiedClaim>[],
+            editorCards: <VerifiedBridgeCard>[],
+            companionReply: 'Recovered reply',
+          ),
+        );
+      },
+    );
+
+    final breaker = CircuitBreakingGroundedResponder(
+      primaryLlmResponder: responder,
+      safeFallbackResponder: const EditorCardOnlyResponder(
+        defaultReason: 'circuit_breaker_safe_source_mode',
+      ),
+      maxConsecutiveFailures: 2,
+      cooldownDuration: const Duration(seconds: 45),
+      nowProvider: () => now,
+    );
+
+    const request = GroundedResponseRequest(
+      userText: 'Test narrative',
+      detectedThemeCodes: <String>['umutsuzluk_basarisizlik'],
+      verifiedCitations: <VerifiedCitation>[],
+      approvedEditorCards: <VerifiedBridgeCard>[],
+    );
+
+    // 2 failures trip circuit
+    await breaker.composeAnswer(request);
+    await breaker.composeAnswer(request);
+    expect(breaker.healthSnapshot.isCircuitOpen, isTrue);
+    expect(calls, 2);
+
+    // Before cooldown elapses: bypassed
+    now = now.add(const Duration(seconds: 20));
+    final bypassed = await breaker.composeAnswer(request);
+    expect(
+      (bypassed as Success<GroundedAnswer, DomainFailure>).value,
+      isA<EditorCardOnlyAnswer>(),
+    );
+    expect(calls, 2);
+
+    // After cooldown elapses with primary still failing: probes once and stays open
+    now = now.add(const Duration(seconds: 30));
+    final stillFailing = await breaker.composeAnswer(request);
+    expect(
+      (stillFailing as Success<GroundedAnswer, DomainFailure>).value,
+      isA<EditorCardOnlyAnswer>(),
+    );
+    expect(calls, 3);
+    expect(breaker.healthSnapshot.isCircuitOpen, isTrue);
+
+    // After second cooldown with primary recovered: probes, succeeds, closes circuit
+    shouldFail = false;
+    now = now.add(const Duration(seconds: 46));
+    final recovered = await breaker.composeAnswer(request);
+    expect(
+      (recovered as Success<GroundedAnswer, DomainFailure>).value,
+      isA<VerifiedBridgeAnswer>(),
+    );
+    expect(calls, 4);
+    expect(breaker.healthSnapshot.isCircuitOpen, isFalse);
+    expect(breaker.healthSnapshot.lastFailureMessage, isNull);
+  });
+}
+
+final class _ToggleResponder implements GroundedResponderPort {
+  _ToggleResponder({required this.onCall});
+
+  final Result<GroundedAnswer, DomainFailure> Function() onCall;
+
+  @override
+  Future<Result<GroundedAnswer, DomainFailure>> composeAnswer(
+    GroundedResponseRequest request,
+  ) async =>
+      onCall();
 }
