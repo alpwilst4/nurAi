@@ -49,6 +49,22 @@ final class ChatGptModelTarget {
   final String? reasoningEffort;
 }
 
+/// Resolved Google Gemini Developer API target with thinking parameters aligned
+/// with `services/cloud-ai-proxy/src/proxy.mjs`.
+final class GeminiModelTarget {
+  const GeminiModelTarget({
+    required this.model,
+    this.thinkingLevel,
+    this.thinkingBudget,
+    this.thinkingHeadroom = 0,
+  });
+
+  final String model;
+  final String? thinkingLevel;
+  final int? thinkingBudget;
+  final int thinkingHeadroom;
+}
+
 final class AiProviderSettings {
   const AiProviderSettings({
     this.mode = AiProviderMode.localOnDevice,
@@ -112,11 +128,7 @@ final class AiProviderSettings {
   /// Internal BYOK vendor model mapping per anonymous tier.
   static String byokModelForTier(ByokVendor vendor, ChatModelTier tier) {
     return switch (vendor) {
-      ByokVendor.gemini => switch (tier) {
-          ChatModelTier.instant => 'gemini-3.5-flash-lite',
-          ChatModelTier.medium => 'gemini-3-flash-preview',
-          ChatModelTier.high => 'gemini-4-helium',
-        },
+      ByokVendor.gemini => geminiTargetsForTier(tier).first.model,
       ByokVendor.openAi => switch (tier) {
           ChatModelTier.instant => 'gpt-4.1-mini',
           ChatModelTier.medium => 'gpt-4.1',
@@ -127,6 +139,50 @@ final class AiProviderSettings {
           ChatModelTier.medium => 'claude-sonnet-4-20250514',
           ChatModelTier.high => 'claude-opus-4-20250514',
         },
+    };
+  }
+
+  /// Ordered primary + fallback Gemini API targets per anonymous tier, matching
+  /// the live-verified free-tier chain in `services/cloud-ai-proxy/src/proxy.mjs`.
+  static List<GeminiModelTarget> geminiTargetsForTier(ChatModelTier tier) {
+    return switch (tier) {
+      ChatModelTier.instant => const <GeminiModelTarget>[
+          GeminiModelTarget(model: 'gemini-3.5-flash-lite'),
+          GeminiModelTarget(model: 'gemini-3.1-flash-lite', thinkingBudget: 0),
+          GeminiModelTarget(model: 'gemini-flash-lite-latest'),
+        ],
+      ChatModelTier.medium => const <GeminiModelTarget>[
+          GeminiModelTarget(
+            model: 'gemini-3-flash-preview',
+            thinkingLevel: 'minimal',
+          ),
+          GeminiModelTarget(
+            model: 'gemini-4-helium',
+            thinkingLevel: 'minimal',
+          ),
+          GeminiModelTarget(
+            model: 'gemini-3.5-flash-lite',
+            thinkingBudget: 256,
+            thinkingHeadroom: 256,
+          ),
+        ],
+      ChatModelTier.high => const <GeminiModelTarget>[
+          GeminiModelTarget(
+            model: 'gemini-4-helium',
+            thinkingLevel: 'low',
+            thinkingHeadroom: 768,
+          ),
+          GeminiModelTarget(
+            model: 'gemini-3-flash-preview',
+            thinkingLevel: 'low',
+            thinkingHeadroom: 512,
+          ),
+          GeminiModelTarget(
+            model: 'gemini-3.5-flash-lite',
+            thinkingBudget: 512,
+            thinkingHeadroom: 512,
+          ),
+        ],
     };
   }
 
@@ -359,14 +415,18 @@ final class AiProviderSettings {
     };
   }
 
-  String get effectiveByokModel {
+  bool get isUsingAutoByokModel {
     final trimmed = byokModel.trim();
+    return trimmed.isEmpty || trimmed == defaultModelFor(byokVendor);
+  }
+
+  String get effectiveByokModel {
     // If user left the field empty or on the vendor's standard default, let the active
     // chat tier (Instant / Medium / High) select the matching real model automatically.
-    if (trimmed.isEmpty || trimmed == defaultModelFor(byokVendor)) {
+    if (isUsingAutoByokModel) {
       return byokModelForTier(byokVendor, modelTier);
     }
-    return trimmed;
+    return byokModel.trim();
   }
 
   String get effectiveChatGptModel =>
@@ -736,10 +796,14 @@ final class AiProviderController extends ValueNotifier<AiProviderSettings> {
         const JsonEncoder.withIndent('  ').convert(value.toJson()),
         flush: true,
       );
-      if (!Platform.isWindows) {
-        await Process.run('chmod', <String>['600', tmp.path]);
-      }
       await tmp.rename(file.path);
+      if (Platform.isLinux || Platform.isMacOS) {
+        try {
+          await Process.run('chmod', <String>['600', file.path]);
+        } catch (_) {
+          // Sandboxed desktop builds may disallow spawning chmod; prefs are already saved.
+        }
+      }
     } catch (_) {
       // Best-effort local persistence.
     }

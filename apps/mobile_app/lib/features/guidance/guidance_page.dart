@@ -52,6 +52,7 @@ final class _GuidanceTurn {
     required this.question,
     this.answer,
     this.error,
+    this.providerFailureNotice,
     this.isPending = false,
     this.isInterrupted = false,
     this.storedTurnIndex,
@@ -60,6 +61,7 @@ final class _GuidanceTurn {
   final String question;
   final GroundedAnswer? answer;
   final String? error;
+  final String? providerFailureNotice;
   final bool isPending;
   final bool isInterrupted;
   final int? storedTurnIndex;
@@ -67,6 +69,7 @@ final class _GuidanceTurn {
   _GuidanceTurn copyWith({
     GroundedAnswer? answer,
     String? error,
+    String? providerFailureNotice,
     bool? isPending,
     bool? isInterrupted,
     int? storedTurnIndex,
@@ -75,6 +78,8 @@ final class _GuidanceTurn {
       question: question,
       answer: answer ?? this.answer,
       error: error ?? this.error,
+      providerFailureNotice:
+          providerFailureNotice ?? this.providerFailureNotice,
       isPending: isPending ?? this.isPending,
       isInterrupted: isInterrupted ?? this.isInterrupted,
       storedTurnIndex: storedTurnIndex ?? this.storedTurnIndex,
@@ -107,6 +112,7 @@ class GuidancePage extends StatefulWidget {
     this.pendingPromptListenable,
     this.isActiveTab = true,
     this.onWarmUpCloudProxy,
+    this.lastInferenceFailureProvider,
   });
 
   final void Function({
@@ -136,6 +142,7 @@ class GuidancePage extends StatefulWidget {
   final ValueListenable<String?>? pendingPromptListenable;
   final bool isActiveTab;
   final VoidCallback? onWarmUpCloudProxy;
+  final String? Function()? lastInferenceFailureProvider;
 
   @override
   State<GuidancePage> createState() => _GuidancePageState();
@@ -1453,6 +1460,7 @@ class _GuidancePageState extends State<GuidancePage>
           _scrollToBottomIfNearEnd();
         }
       case GuidanceAnswered(:final answer):
+        final providerFailureNotice = _resolveProviderFailureNotice(answer);
         late int resolvedTurnIndex;
         late String resolvedQuestion;
         setState(() {
@@ -1468,6 +1476,7 @@ class _GuidancePageState extends State<GuidancePage>
             }
             _turns[resolvedTurnIndex] = _turns.last.copyWith(
               answer: answer,
+              providerFailureNotice: providerFailureNotice,
               isPending: false,
               storedTurnIndex: resolvedTurnIndex,
             );
@@ -1485,6 +1494,7 @@ class _GuidancePageState extends State<GuidancePage>
               _GuidanceTurn(
                 question: '',
                 answer: answer,
+                providerFailureNotice: providerFailureNotice,
                 storedTurnIndex: resolvedTurnIndex,
               ),
             );
@@ -1546,6 +1556,27 @@ class _GuidancePageState extends State<GuidancePage>
           });
         }
     }
+  }
+
+  String? _resolveProviderFailureNotice(GroundedAnswer answer) {
+    if (answer is! EditorCardOnlyAnswer ||
+        answer.degradationReason != 'circuit_breaker_safe_source_mode') {
+      return null;
+    }
+    final cfg = widget.aiProviderController?.value;
+    if (cfg == null || !cfg.isCloudActiveAndReady) return null;
+    final providerName = switch (cfg.mode) {
+      AiProviderMode.byokApiKey =>
+        AiProviderSettings.vendorDisplayName(cfg.byokVendor),
+      AiProviderMode.chatGptOAuth => 'ChatGPT',
+      AiProviderMode.localOnDevice => '',
+    };
+    if (providerName.isEmpty) return null;
+    final rawDetail = widget.lastInferenceFailureProvider?.call()?.trim() ?? '';
+    if (rawDetail.isNotEmpty) {
+      return '$providerName bağlantısı kurulamadı ($rawDetail). Bu yanıt yalnızca doğrulanmış yerel kaynaklarla gösterildi.';
+    }
+    return '$providerName bağlantısı kurulamadı; bu yanıt yalnızca doğrulanmış yerel kaynaklarla gösterildi. Ayarlar\'dan anahtarını ve bağlantını test edebilirsin.';
   }
 
   List<VerifiedCitation> _extractCitations(GroundedAnswer answer) {
@@ -2355,6 +2386,7 @@ class _GuidancePageState extends State<GuidancePage>
                 theme,
                 turn.answer!,
                 turnIndex: index,
+                providerFailureNotice: turn.providerFailureNotice,
                 showQuickFollowUps: isLatestTurn && !isProcessing,
               ),
               ],
@@ -2452,6 +2484,7 @@ class _GuidancePageState extends State<GuidancePage>
     ThemeData theme,
     GroundedAnswer answer, {
     required int turnIndex,
+    String? providerFailureNotice,
     required bool showQuickFollowUps,
   }) {
     return switch (answer) {
@@ -2649,6 +2682,7 @@ class _GuidancePageState extends State<GuidancePage>
           answer: answer,
           turnIndex: turnIndex,
           boundaryNotice: boundaryNotice,
+          providerFailureNotice: providerFailureNotice,
           companionReply: null,
           claims: const <VerifiedClaim>[],
           editorCards: editorCards,
@@ -2666,6 +2700,7 @@ class _GuidancePageState extends State<GuidancePage>
     required GroundedAnswer answer,
     required int turnIndex,
     required String? boundaryNotice,
+    String? providerFailureNotice,
     required String? companionReply,
     required List<VerifiedClaim> claims,
     required List<VerifiedBridgeCard> editorCards,
@@ -2721,6 +2756,58 @@ class _GuidancePageState extends State<GuidancePage>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
+        if (providerFailureNotice != null) ...<Widget>[
+          Container(
+            key: const Key('guidance_provider_failure_banner'),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.errorContainer.withValues(alpha: 0.45),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: theme.colorScheme.error.withValues(alpha: 0.3),
+              ),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Icon(
+                  Icons.cloud_off_rounded,
+                  size: 18,
+                  color: theme.colorScheme.error,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        providerFailureNotice,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          height: 1.45,
+                          color: theme.colorScheme.onSurface,
+                        ),
+                      ),
+                      if (widget.onOpenSettings != null) ...<Widget>[
+                        const SizedBox(height: 4),
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            minimumSize: const Size(0, 28),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          onPressed: _openSettingsSafely,
+                          child: const Text('Ayarları Aç'),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+        ],
         if (boundaryNotice != null) ...<Widget>[
           Container(
             padding: const EdgeInsets.all(12),

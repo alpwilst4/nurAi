@@ -1391,4 +1391,256 @@ void main() {
       expect((res2 as Success<String, DomainFailure>).value, contains('Yedek NurAI Bulut akışı'));
     },
   );
+
+  test(
+    'GeminiApiInferenceAdapter sends thinkingConfig + headroom, skips unary/streaming thought parts, retries thinking errors, and runs multi-hop tier fallbacks',
+    () async {
+      final seenRequests = <({String path, Map<String, Object?> body})>[];
+      var failHighPrimary404 = false;
+      var failHighSecond429 = false;
+      var rejectThinkingParamOnce = false;
+
+      final mock = MockClient.streaming((request, bodyStream) async {
+        final rawBody = utf8.decode(await bodyStream.toBytes());
+        final decoded = jsonDecode(rawBody) as Map<String, Object?>;
+        seenRequests.add((path: request.url.path, body: decoded));
+
+        final genCfg = decoded['generationConfig'] as Map<String, Object?>?;
+        if (rejectThinkingParamOnce && genCfg?.containsKey('thinkingConfig') == true) {
+          rejectThinkingParamOnce = false;
+          return http.StreamedResponse(
+            Stream<List<int>>.value(
+              utf8.encode(
+                jsonEncode(<String, Object?>{
+                  'error': <String, Object?>{
+                    'code': 400,
+                    'status': 'INVALID_ARGUMENT',
+                    'message': 'thinkingConfig.thinkingLevel is not supported',
+                  },
+                }),
+              ),
+            ),
+            400,
+          );
+        }
+
+        if (failHighPrimary404 && request.url.path.contains('gemini-4-helium')) {
+          return http.StreamedResponse(
+            Stream<List<int>>.value(
+              utf8.encode(
+                jsonEncode(<String, Object?>{
+                  'error': <String, Object?>{
+                    'code': 404,
+                    'status': 'NOT_FOUND',
+                    'message': 'models/gemini-4-helium is not found',
+                  },
+                }),
+              ),
+            ),
+            404,
+          );
+        }
+        if (failHighSecond429 && request.url.path.contains('gemini-3-flash-preview')) {
+          return http.StreamedResponse(
+            Stream<List<int>>.value(
+              utf8.encode(
+                jsonEncode(<String, Object?>{
+                  'error': <String, Object?>{
+                    'code': 429,
+                    'status': 'RESOURCE_EXHAUSTED',
+                    'message': 'Quota exceeded for gemini-3-flash-preview',
+                  },
+                }),
+              ),
+            ),
+            429,
+          );
+        }
+
+        if (request.url.path.endsWith(':streamGenerateContent')) {
+          return http.StreamedResponse(
+            Stream<List<int>>.fromIterable(<List<int>>[
+              utf8.encode(
+                'data: {"candidates":[{"content":{"parts":[{"thought":true,"text":"gizli dusunce"}]}}]}\n\n',
+              ),
+              utf8.encode(
+                'data: {"candidates":[{"content":{"parts":[{"text":"Canlı Gemini "}]}}]}\n\n',
+              ),
+              utf8.encode(
+                'data: {"candidates":[{"content":{"parts":[{"text":"cevabı"}]}}]}\n\n',
+              ),
+            ]),
+            200,
+            headers: const <String, String>{'content-type': 'text/event-stream'},
+          );
+        }
+
+        return http.StreamedResponse(
+          Stream<List<int>>.value(
+            utf8.encode(
+              jsonEncode(<String, Object?>{
+                'candidates': <Map<String, Object?>>[
+                  <String, Object?>{
+                    'content': <String, Object?>{
+                      'parts': <Map<String, Object?>>[
+                        <String, Object?>{'thought': true, 'text': 'internal reasoning'},
+                        <String, Object?>{'text': '{"ok":true,'},
+                        <String, Object?>{'text': '"message":"Bağlantı başarılı"}'},
+                      ],
+                    },
+                  },
+                ],
+              }),
+            ),
+          ),
+          200,
+          headers: const <String, String>{'content-type': 'application/json'},
+        );
+      });
+
+      final controller = AiProviderController();
+      await controller.saveByokConfig(vendor: ByokVendor.gemini, apiKey: 'AIza-live-key');
+      await controller.setModelTier(ChatModelTier.medium);
+      final router = SwitchableInferenceEngine(
+        localEngine: _LocalStubEngine(),
+        providerController: controller,
+        httpClient: mock,
+      );
+
+      // 1. Medium unary test sends thinkingLevel=minimal and skips thought parts
+      final unaryRes = await router.generateConversationalJson(
+        systemInstruction: 'sys',
+        promptPayload: 'test',
+        maxOutputTokens: 128,
+      );
+      expect(
+        (unaryRes as Success<String, DomainFailure>).value,
+        equals('{"ok":true,"message":"Bağlantı başarılı"}'),
+      );
+      expect(seenRequests.last.path, contains('gemini-3-flash-preview:generateContent'));
+      final mediumGenCfg =
+          seenRequests.last.body['generationConfig'] as Map<String, Object?>;
+      expect(
+        mediumGenCfg['thinkingConfig'],
+        equals(<String, Object?>{'thinkingLevel': 'minimal'}),
+      );
+
+      // 2. High streaming sends thinkingLevel=low + 768 headroom, falls back across 404 -> 429 -> 200
+      await controller.setModelTier(ChatModelTier.high);
+      failHighPrimary404 = true;
+      failHighSecond429 = true;
+      seenRequests.clear();
+      final deltas = <String>[];
+      final streamRes = await router.generateConversationalJsonStream(
+        systemInstruction: 'sys',
+        promptPayload: 'soru',
+        maxOutputTokens: 1000,
+        onRawDelta: deltas.add,
+      );
+      expect((streamRes as Success<String, DomainFailure>).value, equals('Canlı Gemini cevabı'));
+      expect(deltas, equals(<String>['Canlı Gemini ', 'cevabı']));
+      expect(seenRequests.length, equals(3));
+      expect(seenRequests[0].path, contains('gemini-4-helium:streamGenerateContent'));
+      expect(
+        (seenRequests[0].body['generationConfig'] as Map<String, Object?>)['maxOutputTokens'],
+        equals(1768),
+      );
+      expect(seenRequests[1].path, contains('gemini-3-flash-preview:streamGenerateContent'));
+      expect(seenRequests[2].path, contains('gemini-3.5-flash-lite:streamGenerateContent'));
+
+      // 3. HTTP 400 rejecting thinkingConfig retries once without thinkingConfig on the same model
+      failHighPrimary404 = false;
+      failHighSecond429 = false;
+      rejectThinkingParamOnce = true;
+      seenRequests.clear();
+      final retryRes = await router.generateConversationalJson(
+        systemInstruction: 'sys',
+        promptPayload: 'test',
+        maxOutputTokens: 128,
+      );
+      expect(retryRes.isSuccess, isTrue);
+      expect(seenRequests.length, equals(2));
+      expect(
+        (seenRequests[0].body['generationConfig'] as Map<String, Object?>)
+            .containsKey('thinkingConfig'),
+        isTrue,
+      );
+      expect(
+        (seenRequests[1].body['generationConfig'] as Map<String, Object?>)
+            .containsKey('thinkingConfig'),
+        isFalse,
+      );
+    },
+  );
+
+  test(
+    'GeminiApiInferenceAdapter parses integer error.code, fails fast on invalid key, and SwitchableInferenceEngine clears lastFailureMessage on config change',
+    () async {
+      var callCount = 0;
+      final mock = MockClient((req) async {
+        callCount++;
+        return http.Response(
+          jsonEncode(<String, Object?>{
+            'error': <String, Object?>{
+              'code': 400,
+              'status': 'INVALID_ARGUMENT',
+              'message': 'API key not valid. Please pass a valid API key.',
+            },
+          }),
+          400,
+        );
+      });
+
+      final controller = AiProviderController();
+      await controller.saveByokConfig(vendor: ByokVendor.gemini, apiKey: 'AIza-bad');
+      final router = SwitchableInferenceEngine(
+        localEngine: _LocalStubEngine(),
+        providerController: controller,
+        httpClient: mock,
+      );
+
+      final res = await router.generateConversationalJson(
+        systemInstruction: 'sys',
+        promptPayload: 'hi',
+        maxOutputTokens: 128,
+      );
+      expect(res.isFailure, isTrue);
+      // Invalid API key must fail fast without cycling through fallback models
+      expect(callCount, equals(1));
+      final errMsg = (res as FailureResult<String, DomainFailure>).failure.message;
+      expect(errMsg, contains('INVALID_ARGUMENT'));
+      expect(errMsg, contains('API key not valid'));
+      expect(router.lastFailureMessage, equals(errMsg));
+
+      // Updating provider config immediately clears stale failure message
+      await controller.saveByokConfig(vendor: ByokVendor.gemini, apiKey: 'AIza-fixed');
+      expect(router.lastFailureMessage, isNull);
+    },
+  );
+
+  test('AiProviderController persists Gemini BYOK config cleanly without leftover .tmp file', () async {
+    final dir = await Directory.systemTemp.createTemp('nurai_byok_persist_');
+    try {
+      final file = File('${dir.path}/ai_provider_prefs.json');
+      final controller = await AiProviderController.loadFromFile(storageFile: file);
+      await controller.saveByokConfig(
+        vendor: ByokVendor.gemini,
+        apiKey: 'AIza-persisted-123',
+        model: '',
+        switchToByok: true,
+      );
+
+      expect(file.existsSync(), isTrue);
+      expect(File('${file.path}.tmp').existsSync(), isFalse);
+
+      final reloaded = await AiProviderController.loadFromFile(storageFile: file);
+      expect(reloaded.value.mode, equals(AiProviderMode.byokApiKey));
+      expect(reloaded.value.byokVendor, equals(ByokVendor.gemini));
+      expect(reloaded.value.byokApiKey, equals('AIza-persisted-123'));
+      expect(reloaded.value.isUsingAutoByokModel, isTrue);
+      expect(reloaded.value.effectiveByokModel, equals('gemini-3-flash-preview'));
+    } finally {
+      await dir.delete(recursive: true);
+    }
+  });
 }

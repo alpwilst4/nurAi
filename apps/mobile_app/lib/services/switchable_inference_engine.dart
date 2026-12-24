@@ -36,6 +36,29 @@ final class SwitchableInferenceEngine
   List<String>? _cachedChatGptSlugs;
   final Map<String, DateTime> _blockedChatGptSlugsUntil = <String, DateTime>{};
   DateTime? _chatGptDirectBlockedUntil;
+  String? _lastFailureMessage;
+  AiProviderSettings? _lastFailureConfig;
+
+  /// Latest inference failure message for the active provider configuration, or null
+  /// once a call succeeds or provider settings change.
+  String? get lastFailureMessage =>
+      identical(_lastFailureConfig, _providerController.value)
+          ? _lastFailureMessage
+          : null;
+
+  Result<String, DomainFailure> _recordOutcome(
+    Result<String, DomainFailure> result,
+    AiProviderSettings configAtCall,
+  ) {
+    if (result case FailureResult<String, DomainFailure>(:final failure)) {
+      _lastFailureMessage = failure.message;
+      _lastFailureConfig = configAtCall;
+    } else {
+      _lastFailureMessage = null;
+      _lastFailureConfig = null;
+    }
+    return result;
+  }
 
   void _syncChatGptTokenCache(String accessToken) {
     final clean = accessToken.trim();
@@ -117,6 +140,9 @@ final class SwitchableInferenceEngine
           ByokVendor.gemini => GeminiApiInferenceAdapter(
               apiKey: cfg.byokApiKey,
               model: cfg.effectiveByokModel,
+              targets: cfg.isUsingAutoByokModel
+                  ? AiProviderSettings.geminiTargetsForTier(cfg.modelTier)
+                  : null,
               client: _httpClient,
             ),
           ByokVendor.openAi => OpenAiCompatibleInferenceAdapter(
@@ -409,7 +435,7 @@ final class SwitchableInferenceEngine
     required int maxOutputTokens,
     double temperature = 0.45,
     required void Function(String rawDelta) onRawDelta,
-  }) {
+  }) async {
     var emittedAnyDelta = false;
     void trackedOnRawDelta(String delta) {
       if (delta.isNotEmpty) {
@@ -419,8 +445,9 @@ final class SwitchableInferenceEngine
     }
 
     final cfg = _providerController.value;
+    final Result<String, DomainFailure> res;
     if (cfg.mode == AiProviderMode.chatGptOAuth && cfg.isChatGptConnected) {
-      return _runChatGptWithFallback(
+      res = await _runChatGptWithFallback(
         (engine) => _invokeConversationalStream(
           engine,
           systemInstruction: systemInstruction,
@@ -431,15 +458,17 @@ final class SwitchableInferenceEngine
         ),
         canRetryFallback: () => !emittedAnyDelta,
       );
+    } else {
+      res = await _invokeConversationalStream(
+        _resolveActiveEngine(),
+        systemInstruction: systemInstruction,
+        promptPayload: promptPayload,
+        maxOutputTokens: maxOutputTokens,
+        temperature: temperature,
+        onRawDelta: trackedOnRawDelta,
+      );
     }
-    return _invokeConversationalStream(
-      _resolveActiveEngine(),
-      systemInstruction: systemInstruction,
-      promptPayload: promptPayload,
-      maxOutputTokens: maxOutputTokens,
-      temperature: temperature,
-      onRawDelta: trackedOnRawDelta,
-    );
+    return _recordOutcome(res, cfg);
   }
 
   @override
@@ -448,10 +477,11 @@ final class SwitchableInferenceEngine
     required String promptPayload,
     required String jsonGrammarSchema,
     required int maxOutputTokens,
-  }) {
+  }) async {
     final cfg = _providerController.value;
+    final Result<String, DomainFailure> res;
     if (cfg.mode == AiProviderMode.chatGptOAuth && cfg.isChatGptConnected) {
-      return _runChatGptWithFallback(
+      res = await _runChatGptWithFallback(
         (engine) => _invokeConstrained(
           engine,
           systemInstruction: systemInstruction,
@@ -460,14 +490,16 @@ final class SwitchableInferenceEngine
           maxOutputTokens: maxOutputTokens,
         ),
       );
+    } else {
+      res = await _invokeConstrained(
+        _resolveActiveEngine(),
+        systemInstruction: systemInstruction,
+        promptPayload: promptPayload,
+        jsonGrammarSchema: jsonGrammarSchema,
+        maxOutputTokens: maxOutputTokens,
+      );
     }
-    return _invokeConstrained(
-      _resolveActiveEngine(),
-      systemInstruction: systemInstruction,
-      promptPayload: promptPayload,
-      jsonGrammarSchema: jsonGrammarSchema,
-      maxOutputTokens: maxOutputTokens,
-    );
+    return _recordOutcome(res, cfg);
   }
 
   @override
@@ -476,10 +508,11 @@ final class SwitchableInferenceEngine
     required String promptPayload,
     required int maxOutputTokens,
     double temperature = 0.45,
-  }) {
+  }) async {
     final cfg = _providerController.value;
+    final Result<String, DomainFailure> res;
     if (cfg.mode == AiProviderMode.chatGptOAuth && cfg.isChatGptConnected) {
-      return _runChatGptWithFallback(
+      res = await _runChatGptWithFallback(
         (engine) => _invokeConversational(
           engine,
           systemInstruction: systemInstruction,
@@ -488,14 +521,16 @@ final class SwitchableInferenceEngine
           temperature: temperature,
         ),
       );
+    } else {
+      res = await _invokeConversational(
+        _resolveActiveEngine(),
+        systemInstruction: systemInstruction,
+        promptPayload: promptPayload,
+        maxOutputTokens: maxOutputTokens,
+        temperature: temperature,
+      );
     }
-    return _invokeConversational(
-      _resolveActiveEngine(),
-      systemInstruction: systemInstruction,
-      promptPayload: promptPayload,
-      maxOutputTokens: maxOutputTokens,
-      temperature: temperature,
-    );
+    return _recordOutcome(res, cfg);
   }
 
   /// Lightweight connection test for the Settings "Bağlantıyı Test Et" button.
@@ -554,7 +589,7 @@ final class SwitchableInferenceEngine
       systemInstruction:
           'Yalnızca şu geçerli JSON nesnesini döndür: {"ok":true,"message":"Bağlantı başarılı"}',
       promptPayload: 'Bağlantıyı test et.',
-      maxOutputTokens: 48,
+      maxOutputTokens: 128,
       temperature: 0.0,
     );
     return res.fold(

@@ -55,7 +55,7 @@ class _SettingsPageState extends State<SettingsPage> {
     if (cfg == null) return;
     _oauthClientIdController.text = cfg.openAiOAuthClientId;
     _byokKeyController.text = cfg.byokApiKey;
-    _byokModelController.text = cfg.effectiveByokModel;
+    _byokModelController.text = cfg.isUsingAutoByokModel ? '' : cfg.byokModel;
   }
 
   @override
@@ -129,9 +129,11 @@ class _SettingsPageState extends State<SettingsPage> {
       switchToByok: true,
     );
     if (!mounted) return;
+    final saved = provider.value;
     setState(() {
-      _providerStatusMessage =
-          '${AiProviderSettings.vendorDisplayName(provider.value.byokVendor)} anahtarı yalnızca bu cihaza kaydedildi.';
+      _providerStatusMessage = saved.isUsingAutoByokModel
+          ? '${AiProviderSettings.vendorDisplayName(saved.byokVendor)} anahtarı bu cihaza kaydedildi (Otomatik model: ${saved.effectiveByokModel}).'
+          : '${AiProviderSettings.vendorDisplayName(saved.byokVendor)} anahtarı bu cihaza kaydedildi (Model: ${saved.effectiveByokModel}).';
       _providerStatusIsError = false;
     });
   }
@@ -140,6 +142,24 @@ class _SettingsPageState extends State<SettingsPage> {
     AppResponsive.dismissKeyboard();
     final engine = widget.switchableEngine;
     if (engine == null) return;
+    final provider = widget.aiProviderController;
+    if (provider != null && provider.value.mode == AiProviderMode.byokApiKey) {
+      final pendingKey = _byokKeyController.text.trim();
+      final pendingModel = _byokModelController.text.trim();
+      final savedModel =
+          provider.value.isUsingAutoByokModel ? '' : provider.value.byokModel;
+      if (pendingKey.isNotEmpty &&
+          (pendingKey != provider.value.byokApiKey ||
+              pendingModel != savedModel)) {
+        await provider.saveByokConfig(
+          vendor: provider.value.byokVendor,
+          apiKey: pendingKey,
+          model: pendingModel,
+          switchToByok: true,
+        );
+      }
+    }
+    if (!mounted) return;
     setState(() {
       _testingConnection = true;
       _providerStatusMessage = 'Bağlantı test ediliyor...';
@@ -707,14 +727,14 @@ class _SettingsPageState extends State<SettingsPage> {
                     if (sel.isEmpty) return;
                     AppResponsive.dismissKeyboard();
                     final next = sel.first;
+                    _byokModelController.clear();
+                    setState(() => _providerStatusMessage = null);
                     provider.saveByokConfig(
                       vendor: next,
                       apiKey: _byokKeyController.text.trim(),
-                      model: AiProviderSettings.defaultModelFor(next),
+                      model: '',
                       switchToByok: true,
                     );
-                    _byokModelController.text =
-                        AiProviderSettings.defaultModelFor(next);
                   },
                 ),
               ),
@@ -745,8 +765,10 @@ class _SettingsPageState extends State<SettingsPage> {
                       groupId: _byokTapRegionGroupId,
                       autofocus: false,
                       obscureText: true,
-                      textInputAction: TextInputAction.next,
+                      textInputAction: TextInputAction.done,
                       onTapOutside: (_) => AppResponsive.dismissKeyboard(),
+                      onChanged: (_) => setState(() {}),
+                      onSubmitted: (_) => _saveByok(),
                       decoration: InputDecoration(
                         labelText:
                             '${AiProviderSettings.vendorDisplayName(aiCfg.byokVendor)} API Anahtarı',
@@ -761,11 +783,38 @@ class _SettingsPageState extends State<SettingsPage> {
                       autofocus: false,
                       textInputAction: TextInputAction.done,
                       onTapOutside: (_) => AppResponsive.dismissKeyboard(),
+                      onChanged: (_) => setState(() {}),
                       onSubmitted: (_) => _saveByok(),
-                      decoration: const InputDecoration(
-                        labelText: 'Model Adı',
+                      decoration: InputDecoration(
+                        labelText: 'Özel Model Adı (isteğe bağlı)',
+                        hintText: 'Otomatik (${aiCfg.effectiveByokModel})',
+                        suffixIcon: _byokModelController.text.trim().isNotEmpty
+                            ? IconButton(
+                                tooltip: 'Otomatik modele dön',
+                                icon: const Icon(Icons.close_rounded, size: 18),
+                                onPressed: () {
+                                  _byokModelController.clear();
+                                  setState(() {});
+                                },
+                              )
+                            : null,
                       ),
                     ),
+                    if (_byokKeyController.text.trim().isNotEmpty &&
+                        (_byokKeyController.text.trim() != aiCfg.byokApiKey ||
+                            _byokModelController.text.trim() !=
+                                (aiCfg.isUsingAutoByokModel
+                                    ? ''
+                                    : aiCfg.byokModel))) ...<Widget>[
+                      const SizedBox(height: 6),
+                      Text(
+                        'Değişiklikleri etkinleştirmek için Kaydet veya Bağlantıyı Test Et\'e dokun.',
+                        key: const Key('settings_byok_unsaved_hint'),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.secondary,
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 10),
                     Wrap(
                       spacing: 8,
